@@ -66,7 +66,7 @@ The always-on rule is a hard budget, not a preference. The package test measures
 | Contribution                         | Size        | Cost per model step |
 | ------------------------------------ | ----------- | ------------------- |
 | Packaged lazy-dev ruleset (Ponytail) | 2,721 bytes | ~0.7k tokens        |
-| Working contract                     | 6,299 bytes | ~1.6k tokens        |
+| Working contract                     | 6,300 bytes | ~1.6k tokens        |
 | RTK routing rule                     | 884 bytes   | ~0.2k tokens        |
 | Serena code-surface trigger          | 733 bytes   | ~0.2k tokens        |
 | **All four, active**                 |             | **~2.7k tokens**    |

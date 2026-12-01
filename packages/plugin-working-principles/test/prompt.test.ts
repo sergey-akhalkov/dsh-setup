@@ -126,6 +126,8 @@ describe('effective defaultOnPending in the working contract', () => {
     expect(normalized).toContain('if only one operational option is viable, state it and take it')
     expect(normalized).toContain('records lanes, owners, and scopes in the written plan')
     expect(normalized).toContain('updates the plan at each checkpoint')
+    // The dissent rule must survive into the always-on prompt.
+    expect(normalized).toContain('reopen only for new evidence or harm')
     expect(normalized).toContain('lifecycle behavior, or acceptance scenario')
     expect(normalized).toContain('tests needed for the agreed result')
     expect(normalized).toContain('Do not edit in plan mode')
