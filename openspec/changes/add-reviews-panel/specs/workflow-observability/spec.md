@@ -111,6 +111,11 @@ settlement of each unit. A discarded or fenced run MUST NOT surface as PASS.
 - **WHEN** the panel lists live, due, and settled reviews together
 - **THEN** rows are grouped live, then due, then finished, and each group keeps newest-first order
 
+#### Scenario: Opening moves focus into the panel
+
+- **WHEN** the owner opens the panel with Enter, ArrowDown, or a click
+- **THEN** the first visible enabled control takes focus; a hover-open that only reveals the panel leaves focus on the page
+
 #### Scenario: The panel's one write action
 
 - **WHEN** the owner activates Stop on a live row

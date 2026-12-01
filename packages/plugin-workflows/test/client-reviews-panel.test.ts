@@ -756,7 +756,7 @@ describe('review panel interaction', () => {
     tree = runtime.flush(render)
     const controls = menuNode().querySelectorAll<FakeNode>('button:not(:disabled)')
     expect(controls.length).toBeGreaterThan(1)
-    expect(document.activeElement).toBe(menuNode())
+    expect(document.activeElement).toBe(controls[0])
 
     // Tab wraps from the last control to the first and Shift+Tab back.
     const last = controls[controls.length - 1] as FakeNode

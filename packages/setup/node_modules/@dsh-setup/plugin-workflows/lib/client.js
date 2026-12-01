@@ -14658,9 +14658,10 @@ window.__ModuleLoader__.load({
         if (!open || typeof document === "undefined") return;
         const menu = menuRef.current;
         if (menu === null) return;
+        if (!keyboardOpenRef.current) return;
         const active = document.activeElement;
         if (active !== null && menu.contains(active)) return;
-        const first = keyboardOpenRef.current ? menu.querySelector("[data-review-row]") : null;
+        const first = focusableButtons(menu)[0];
         (first ?? menu).focus();
       }, [open, rows.length, placement]);
       (0, import_react9.useEffect)(() => {
@@ -14783,6 +14784,7 @@ window.__ModuleLoader__.load({
                 "aria-label": view.label,
                 "aria-describedby": view.spinner ? activityId : void 0,
                 onClick: () => {
+                  keyboardOpenRef.current = true;
                   if (open && hoverOpenedRef.current) {
                     hoverOpenedRef.current = false;
                     return;

@@ -238,11 +238,10 @@ export function ReviewsControl(props: {
     if (!open || typeof document === 'undefined') return
     const menu = menuRef.current
     if (menu === null) return
+    if (!keyboardOpenRef.current) return
     const active = document.activeElement
     if (active !== null && menu.contains(active)) return
-    const first = keyboardOpenRef.current
-      ? menu.querySelector<HTMLElement>('[data-review-row]')
-      : null
+    const first = focusableButtons(menu)[0]
     ;(first ?? menu).focus()
   }, [open, rows.length, placement])
 
@@ -388,6 +387,7 @@ export function ReviewsControl(props: {
           aria-label={view.label}
           aria-describedby={view.spinner ? activityId : undefined}
           onClick={() => {
+            keyboardOpenRef.current = true
             if (open && hoverOpenedRef.current) {
               hoverOpenedRef.current = false
               return
