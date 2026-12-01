@@ -15,3 +15,10 @@
 - **Held record removals are dropped on reload.** `loadPendingRestores` accepts only portable
   approval paths, so a persisted record removal never replays; and a pending removal whose file
   another actor deleted retries forever on `ENOENT`. Needs canonical record shapes and ENOENT-as-done.
+- **Deferred fence cleanup can delete a terminal ERROR.** A held record deletion carries no expected
+  run id, digest, or verdict, so the retry unlinks a published ERROR instead of the fenced PASS.
+  Needs the ownership tuple in the held entry and a verdict-aware retry.
+- **A fence during rename can leave a new PASS.** When the approval rename commits and the unlink is
+  rejected by a transient lock, the publication reports the path for rollback only when a prior
+  approval existed; the created approval then survives as archive evidence. Needs the writer to report
+  the committed-but-unclean path with its timestamp.
