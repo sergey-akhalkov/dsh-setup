@@ -14,30 +14,49 @@ function entryPath(workspace: string, child: string): string {
   return join(workspace, DIR, `${digest}.json`)
 }
 
+/** What the durable store knows about one settled child. */
+export type RetiredRootLookup =
+  | { readonly status: 'root'; readonly root: string }
+  | { readonly status: 'missing' }
+  | { readonly status: 'unreadable' }
+
 /** The root a settled child held, from the durable store. */
-export async function retiredRootOf(workspace: string, child: string): Promise<string | undefined> {
+export async function retiredRootOf(workspace: string, child: string): Promise<RetiredRootLookup> {
+  let text: string
   try {
-    const parsed: unknown = JSON.parse(await readFile(entryPath(workspace, child), 'utf8'))
-    if (typeof parsed !== 'object' || parsed === null) return undefined
+    text = await readFile(entryPath(workspace, child), 'utf8')
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === 'ENOENT'
+      ? { status: 'missing' }
+      : { status: 'unreadable' }
+  }
+  try {
+    const parsed: unknown = JSON.parse(text)
+    if (typeof parsed !== 'object' || parsed === null) return { status: 'unreadable' }
     const { root, child: stored } = parsed as { root?: unknown; child?: unknown }
-    return stored === child && typeof root === 'string' && root !== '' ? root : undefined
+    if (stored !== child || typeof root !== 'string' || root === '') {
+      return { status: 'unreadable' }
+    }
+    return { status: 'root', root }
   } catch {
-    return undefined
+    return { status: 'unreadable' }
   }
 }
 
-/** Record that a child settled in a checkout. */
+/** Record that a child settled in a checkout; false means the record is missing. */
 export async function rememberRetiredRoot(
   workspace: string,
   child: string,
   root: string,
-): Promise<void> {
+): Promise<boolean> {
   try {
     const path = entryPath(workspace, child)
     await mkdir(join(workspace, DIR), { recursive: true })
     await writeFile(path, `${JSON.stringify({ child, root })}\n`, 'utf8')
+    return true
   } catch {
-    // A failed write only weakens the reload guard; the session keeps running.
+    // A failed write must not release the root: the settled record is the guard.
+    return false
   }
 }
 

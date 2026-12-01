@@ -13,26 +13,40 @@ function entryPath(workspace, child) {
 }
 /** The root a settled child held, from the durable store. */
 export async function retiredRootOf(workspace, child) {
+    let text;
     try {
-        const parsed = JSON.parse(await readFile(entryPath(workspace, child), 'utf8'));
+        text = await readFile(entryPath(workspace, child), 'utf8');
+    }
+    catch (error) {
+        return error.code === 'ENOENT'
+            ? { status: 'missing' }
+            : { status: 'unreadable' };
+    }
+    try {
+        const parsed = JSON.parse(text);
         if (typeof parsed !== 'object' || parsed === null)
-            return undefined;
+            return { status: 'unreadable' };
         const { root, child: stored } = parsed;
-        return stored === child && typeof root === 'string' && root !== '' ? root : undefined;
+        if (stored !== child || typeof root !== 'string' || root === '') {
+            return { status: 'unreadable' };
+        }
+        return { status: 'root', root };
     }
     catch {
-        return undefined;
+        return { status: 'unreadable' };
     }
 }
-/** Record that a child settled in a checkout. */
+/** Record that a child settled in a checkout; false means the record is missing. */
 export async function rememberRetiredRoot(workspace, child, root) {
     try {
         const path = entryPath(workspace, child);
         await mkdir(join(workspace, DIR), { recursive: true });
         await writeFile(path, `${JSON.stringify({ child, root })}\n`, 'utf8');
+        return true;
     }
     catch {
-        // A failed write only weakens the reload guard; the session keeps running.
+        // A failed write must not release the root: the settled record is the guard.
+        return false;
     }
 }
 /** A resumed child holds its root again: its settled entry is stale. */

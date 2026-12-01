@@ -4164,13 +4164,20 @@ export function apply(ctx, config = {}) {
                         // reservation from the durable store so exit still releases it.
                         void (async () => {
                             const durableRoot = reserved?.root ?? (await laneRootOfChild(workspace, handle));
+                            let saved = durableRoot === undefined;
                             if (durableRoot !== undefined) {
                                 retiredLaneRoots.set(handle, durableRoot);
-                                await rememberRetiredRoot(await laneRootStoreRoot(workspace), handle, durableRoot);
+                                saved = await rememberRetiredRoot(await laneRootStoreRoot(workspace), handle, durableRoot);
                             }
-                            await releaseLaneRootByChild(workspace, handle, reserved?.session);
+                            // Release once, by the exiting run's call id. A child-scoped
+                            // release could remove the reservation a resume just reacquired.
+                            if (!saved)
+                                return;
                             if (reserved !== undefined) {
                                 await releaseLaneRoot(workspace, reserved.callId, reserved.session, reserved.store);
+                            }
+                            else {
+                                await releaseLaneRootByChild(workspace, handle, session);
                             }
                         })().catch(() => undefined);
                     }
@@ -7421,12 +7428,24 @@ export function apply(ctx, config = {}) {
                     }
                 }
                 const guardWorkspace = workspaceFor(services, agent.session);
-                const root = target === undefined
-                    ? undefined
-                    : (retiredLaneRoots.get(target) ??
-                        (guardWorkspace === undefined
-                            ? undefined
-                            : await retiredRootOf(await laneRootStoreRoot(guardWorkspace), target)));
+                if (target !== undefined && laneRootChildren.has(target))
+                    return await next();
+                const remembered = target === undefined ? undefined : retiredLaneRoots.get(target);
+                let root = remembered;
+                let unreadable = false;
+                if (root === undefined && target !== undefined && guardWorkspace !== undefined) {
+                    const lookup = await retiredRootOf(await laneRootStoreRoot(guardWorkspace), target);
+                    if (lookup.status === 'root')
+                        root = lookup.root;
+                    else if (lookup.status === 'unreadable')
+                        unreadable = true;
+                }
+                if (unreadable) {
+                    return {
+                        kind: 'deny',
+                        reason: "lane root guard: the settled writer's checkout record is unreadable, so a cold resume cannot be verified; nothing was sent.",
+                    };
+                }
                 if (root !== undefined) {
                     const held = [...laneRootChildren].some(([handle, entry]) => handle !== target && entry.root === root);
                     if (held) {

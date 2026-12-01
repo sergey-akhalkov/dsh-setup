@@ -6395,19 +6395,20 @@ function installLaneLifecycle(ctx, stateFor) {
                 void (async () => {
                     const exitWorkspace = workspace();
                     const durableRoot = reserved?.root ?? (await laneRootOfChild(exitWorkspace, handle));
+                    let saved = durableRoot === undefined;
                     if (durableRoot !== undefined) {
                         state.retiredLaneRoots.set(handle, durableRoot);
-                        try {
-                            await rememberRetiredRoot(await laneRootStoreRoot(exitWorkspace), handle, durableRoot);
-                        }
-                        catch {
-                            // The settled record is best-effort; the session keeps running.
-                        }
+                        saved = await rememberRetiredRoot(await laneRootStoreRoot(exitWorkspace), handle, durableRoot);
                     }
-                    await releaseLaneRootByChild(exitWorkspace, handle, session()).catch(() => undefined);
+                    // Release once, by the exiting run's call id, and only after the settled
+                    // record is durable; a child-scoped release could hit a resume.
+                    if (!saved)
+                        return;
                     if (reserved !== undefined) {
                         await releaseLaneRoot(exitWorkspace, reserved.callId, reserved.session, reserved.store).catch(() => undefined);
-                        await releaseLaneRootByChild(exitWorkspace, handle, reserved.session, reserved.store).catch(() => undefined);
+                    }
+                    else {
+                        await releaseLaneRootByChild(exitWorkspace, handle, session()).catch(() => undefined);
                     }
                 })().catch(() => undefined);
                 state.retiredLaneChildren.add(handle);
@@ -6616,12 +6617,24 @@ function installLaneRootGuard(ctx, stateFor) {
                         }
                     }
                     const guardWorkspace = workspaceFor(ctx, agent);
-                    const root = target === undefined
-                        ? undefined
-                        : (state.retiredLaneRoots.get(target) ??
-                            (guardWorkspace === undefined
-                                ? undefined
-                                : await retiredRootOf(await laneRootStoreRoot(guardWorkspace), target)));
+                    if (target !== undefined && state.laneRootChildren.has(target))
+                        return next();
+                    const remembered = target === undefined ? undefined : state.retiredLaneRoots.get(target);
+                    let root = remembered;
+                    let unreadable = false;
+                    if (root === undefined && target !== undefined && guardWorkspace !== undefined) {
+                        const lookup = await retiredRootOf(await laneRootStoreRoot(guardWorkspace), target);
+                        if (lookup.status === 'root')
+                            root = lookup.root;
+                        else if (lookup.status === 'unreadable')
+                            unreadable = true;
+                    }
+                    if (unreadable) {
+                        return {
+                            kind: 'deny',
+                            reason: "lane root guard: the settled writer's checkout record is unreadable, so a cold resume cannot be verified; nothing was sent.",
+                        };
+                    }
                     if (root !== undefined) {
                         const held = [...state.laneRootChildren].some(([handle, entry]) => handle !== target && entry.root === root);
                         if (held) {
