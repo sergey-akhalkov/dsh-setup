@@ -147,9 +147,9 @@ Detail: [docs/contributing.md](docs/contributing.md#tests).
 ## 10. CI gate
 
 `.github/workflows/validate.yml` runs on `windows-latest` through build, generation drift, typecheck,
-lint, tests, and the three validators on a push to `main`, a pull request, or manual dispatch; a lane
-branch without a pull request gets no run, so its local scoped checks are authoritative — a narrow
-check per intermediate commit, one full `pnpm check` at the release gate. Any
+lint, tests, and the three validators on a push to `main`, a PR, or dispatch; a lane
+branch without a pull request gets no run, so its local checks are authoritative — a narrow
+check per intermediate commit, one full `pnpm check` for a shared-code handoff or the release gate. Any
 failing step blocks the merge, and `release.yml` repeats the gate on tags. Matrix, step list, and
 local reproduction: [docs/contributing.md](docs/contributing.md#ci-gate-what-blocks-a-merge).
 

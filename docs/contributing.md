@@ -81,9 +81,9 @@ configs, `packages/setup/**`) or a task explicitly requires it. A code or shippe
 passing gate needs a fresh gate; a verdict-only round changes neither and runs nothing.
 
 `.github/workflows/validate.yml` runs only on a push to `main`, a pull request, or manual dispatch, so
-a lane branch without a pull request gets no run and its local scoped checks are its authority; the
-release gate is the local full run, and a command the profile requires in the foreground wins over
-this cadence.
+a lane branch without a pull request gets no run and its local checks are its authority: the narrow
+checks for a plugin-only handoff and one full `pnpm check` for a shared-code handoff; the release gate
+is the local full run, and a command the profile requires in the foreground wins over this cadence.
 
 `pnpm test:runtime <file>` is the per-file Vitest runtime reporter: it prints seconds per file, slowest
 first, and succeeds only when Vitest exited 0, every requested file was measured, and every file is
