@@ -794,7 +794,7 @@ const PANEL_CSS = `
   box-sizing: border-box;
   width: 100%;
   min-height: 40px;
-  padding: 4px 8px;
+  padding: 4px 8px 4px 12px;
   border: 0;
   border-radius: var(--dsw-radius-md);
   background: transparent;
@@ -844,6 +844,7 @@ const PANEL_CSS = `
   width: 7px;
   height: 7px;
   flex: none;
+  margin: 0 6.5px;
   border-radius: 999px;
   background: currentColor;
   color: var(--dsw-alias-state-success-primary);
@@ -864,14 +865,28 @@ const PANEL_CSS = `
 .dsh-wf-reviews-group {
   display: flex;
   align-items: center;
-  gap: 6px;
-  padding: 8px 6px 3px;
+  gap: 8px;
+  box-sizing: border-box;
+  padding: 8px 8px 3px 12px;
   color: var(--dsw-alias-label-secondary);
   font-size: 12px;
   line-height: 16px;
 }
 .dsh-wf-reviews-group-count { color: var(--dsw-alias-label-tertiary); }
 .dsh-wf-reviews-group .dsh-wf-reviews-clear { margin-left: auto; }
+.dsh-wf-reviews-fold {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--dsw-alias-label-tertiary);
+  cursor: pointer;
+}
 .dsh-wf-reviews-stop {
   display: inline-flex;
   flex: none;
