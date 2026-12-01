@@ -12,7 +12,13 @@ import {
 import { isInside } from './fs-change.js'
 import { evaluateLaneParity, evaluateProgressParity, type LaneParityLane } from './gates.js'
 import { defaultGit, type GitRunner, worktreeDigest } from './git.js'
-import { notePathFor, type ProgressNote, readProgressNote } from './notes.js'
+import {
+  notePathFor,
+  type ProgressNote,
+  readProgressNote,
+  readSerialDecisions,
+  serialDecisionPath,
+} from './notes.js'
 import {
   type ReviewUnit,
   type ReviewUnitRun,
@@ -765,8 +771,17 @@ export async function pruneLaneDecisions(
   for (const title of [...decisions.keys()]) if (stale(title)) decisions.delete(title)
   // Another session's note is that session's evidence and stays untouched.
   const saved = await readProgressNote(workspace, change)
-  if (saved?.lane === undefined || saved.session !== note.session || !stale(saved.lane)) return
-  await unlink(join(workspace, notePathFor(change))).catch(() => undefined)
+  if (saved?.lane !== undefined && saved.session === note.session && stale(saved.lane)) {
+    await unlink(join(workspace, notePathFor(change))).catch(() => undefined)
+  }
+  // The note file holds only the newest lane, so each lane's decision expires
+  // on its own: a completed or removed lane leaves no serial evidence behind.
+  for (const decision of await readSerialDecisions(workspace, change, note.session)) {
+    if (!stale(decision.lane)) continue
+    await unlink(join(workspace, serialDecisionPath(change, note.session, decision.lane))).catch(
+      () => undefined,
+    )
+  }
 }
 
 export interface LaneGateInput extends GateEvidence {
@@ -1003,25 +1018,37 @@ export async function lanePlanEvidence(
     }
   }
   const serial = new Set<string>()
-  if (note !== undefined && note.session === session && note.lane !== undefined) {
-    const candidates = [...new Set(headings.flatMap((lane) => lane.resources))]
-    const resource = noteResource(note.reason, candidates)
-    const heading = headings.find((entry) => entry.title === note.lane)
+  const candidates = [...new Set(headings.flatMap((lane) => lane.resources))]
+  const heldTail = heldSerialTail(headings, unfinishedPreambleTasks(plan))
+  /** One lane's decision, revalidated against the current plan. */
+  const decide = (laneTitle: string, reason: string): void => {
+    const resource = noteResource(reason, candidates)
     const resourceEntry = resource === undefined ? undefined : `resource:${resource}`
-    const heldTail = heldSerialTail(headings, unfinishedPreambleTasks(plan))
-    if (resourceEntry && heading?.resources.includes(resourceEntry)) {
-      // The note decides its lane only when another *runnable* peer owns the
-      // same resource: a blocked peer or the held tail is not a serial group.
-      const peer = headings.some(
-        (lane) =>
-          lane.title !== heading.title &&
-          lane.unchecked.length > 0 &&
-          lane.resources.includes(resourceEntry) &&
-          !blocked.has(lane.title) &&
-          lane.title !== heldTail?.title,
-      )
-      if (peer) serial.add(heading.title)
-    }
+    if (resourceEntry === undefined) return
+    const heading = headings.find((entry) => entry.title === laneTitle)
+    // A completed lane's decision expires: reopening it needs fresh evidence.
+    if (heading === undefined || heading.unchecked.length === 0) return
+    if (!heading.resources.includes(resourceEntry)) return
+    // The decision holds only while another *runnable* peer owns the same
+    // resource: a blocked peer or the held tail is not a serial group.
+    const peer = headings.some(
+      (lane) =>
+        lane.title !== heading.title &&
+        lane.unchecked.length > 0 &&
+        lane.resources.includes(resourceEntry) &&
+        !blocked.has(lane.title) &&
+        lane.title !== heldTail?.title,
+    )
+    if (peer) serial.add(heading.title)
+  }
+  // Every current decision is evidence for its own lane; the single note file
+  // would forget an earlier lane as soon as a peer writes its note.
+  for (const decision of await readSerialDecisions(workspace, change, session)) {
+    decide(decision.lane, decision.reason)
+  }
+  // A note written before the decision store existed still decides its lane.
+  if (note !== undefined && note.session === session && note.lane !== undefined) {
+    decide(note.lane, note.reason)
   }
   return { current: [...current], blocked: [...blocked], serial: [...serial] }
 }

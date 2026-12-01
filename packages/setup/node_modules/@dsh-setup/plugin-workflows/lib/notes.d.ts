@@ -35,6 +35,23 @@ export declare function notePathFor(change: string): string;
 export declare function parseProgressNote(value: unknown): ProgressNote | undefined;
 /** The engine's note for a change, or undefined when absent or malformed. */
 export declare function readProgressNote(workspace: string, change: string): Promise<ProgressNote | undefined>;
+/** Where the engine keeps one serial decision per lane, beside the note. */
+export declare const SERIAL_DIR = ".dsh/workflows/notes/serial";
+/** One lane's serial decision; the note file holds only the newest lane. */
+export interface SerialDecision {
+    readonly change: string;
+    readonly session: string;
+    readonly lane: string;
+    readonly taskId: string;
+    readonly reason: string;
+    readonly time: string;
+}
+/** Parse one serial decision; a malformed document is undefined */
+export declare function parseSerialDecision(value: unknown): SerialDecision | undefined;
+/** The workspace-relative path of one session's decision for one lane. */
+export declare function serialDecisionPath(change: string, session: string, lane: string): string;
+/** The calling session's serial decisions for one change. */
+export declare function readSerialDecisions(workspace: string, change: string, session: string): Promise<SerialDecision[]>;
 export interface WrittenNote {
     readonly text: string;
     readonly note: ProgressNote;

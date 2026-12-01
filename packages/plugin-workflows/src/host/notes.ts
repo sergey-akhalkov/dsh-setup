@@ -1,4 +1,5 @@
-import { mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises'
+import { createHash } from 'node:crypto'
+import { mkdir, readFile, readdir, rename, unlink, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { CHANGE_NAME } from './command-parse.js'
 import { defaultGit, type GitRunner, worktreeDigest } from './git.js'
@@ -89,6 +90,86 @@ export async function readProgressNote(
   } catch {
     return undefined
   }
+}
+
+/** Where the engine keeps one serial decision per lane, beside the note. */
+export const SERIAL_DIR = `${NOTES_DIR}/serial`
+
+/** One lane's serial decision; the note file holds only the newest lane. */
+export interface SerialDecision {
+  readonly change: string
+  readonly session: string
+  readonly lane: string
+  readonly taskId: string
+  readonly reason: string
+  readonly time: string
+}
+
+/** Parse one serial decision; a malformed document is undefined */
+export function parseSerialDecision(value: unknown): SerialDecision | undefined {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined
+  const record = value as Record<string, unknown>
+  if (typeof record.change !== 'string' || !CHANGE_NAME.test(record.change)) return undefined
+  if (typeof record.session !== 'string' || record.session === '') return undefined
+  if (typeof record.lane !== 'string' || record.lane === '') return undefined
+  if (typeof record.taskId !== 'string' || !TASK_ID.test(record.taskId)) return undefined
+  if (typeof record.reason !== 'string' || typeof record.time !== 'string') return undefined
+  return {
+    change: record.change,
+    session: record.session,
+    lane: record.lane,
+    taskId: record.taskId,
+    reason: record.reason,
+    time: record.time,
+  }
+}
+
+/** The workspace-relative path of one session's decision for one lane. */
+export function serialDecisionPath(change: string, session: string, lane: string): string {
+  if (!CHANGE_NAME.test(change)) throw new Error(`"${change}" is not a change name`)
+  const key = createHash('sha256').update(`${session}\0${lane}`).digest('hex').slice(0, 32)
+  return `${SERIAL_DIR}/${change}/${key}.json`
+}
+
+/** Write one lane's serial decision atomically. */
+async function writeSerialDecision(workspace: string, decision: SerialDecision): Promise<void> {
+  const path = join(workspace, serialDecisionPath(decision.change, decision.session, decision.lane))
+  await mkdir(dirname(path), { recursive: true })
+  const temporary = `${path}.${String(process.pid)}.${String(Date.now())}.tmp`
+  try {
+    await writeFile(temporary, `${JSON.stringify(decision, null, 2)}\n`, 'utf8')
+    await rename(temporary, path)
+  } finally {
+    await unlink(temporary).catch(() => undefined)
+  }
+}
+
+/** The calling session's serial decisions for one change. */
+export async function readSerialDecisions(
+  workspace: string,
+  change: string,
+  session: string,
+): Promise<SerialDecision[]> {
+  let names: string[]
+  try {
+    names = await readdir(join(workspace, SERIAL_DIR, change))
+  } catch {
+    return []
+  }
+  const decisions: SerialDecision[] = []
+  for (const name of names) {
+    if (!name.endsWith('.json')) continue
+    try {
+      const decision = parseSerialDecision(
+        JSON.parse(await readFile(join(workspace, SERIAL_DIR, change, name), 'utf8')),
+      )
+      if (decision === undefined) continue
+      if (decision.change === change && decision.session === session) decisions.push(decision)
+    } catch {
+      // A malformed decision is not evidence; its lane stays unassigned.
+    }
+  }
+  return decisions
 }
 
 function normalizeTaskText(text: string): string {
@@ -191,6 +272,18 @@ export async function writeProgressNote(
       : { session: options.session }),
   }
   const relative = notePathFor(input.change)
+  if (note.session !== undefined && note.lane !== undefined) {
+    // The one note file holds only the newest lane; the decision beside it keeps
+    // this lane's evidence when a later note names a peer.
+    await writeSerialDecision(workspace, {
+      change: input.change,
+      session: note.session,
+      lane: note.lane,
+      taskId: note.taskId,
+      reason: note.reason,
+      time: note.time,
+    })
+  }
   const path = join(workspace, relative)
   await mkdir(dirname(path), { recursive: true })
   const temporary = `${path}.${String(process.pid)}.${String(Date.now())}.tmp`

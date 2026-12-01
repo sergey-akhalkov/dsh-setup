@@ -1011,6 +1011,47 @@ describe('the owned lane-assignment gate', () => {
     expect(noted.lanes?.map((lane) => lane.n)).toEqual([1, 2])
   })
 
+  it('keeps one serial decision per lane when a peer writes its own note', async () => {
+    const plan = `# Tasks
+
+## 1. Engine (owns \`src/**\`, \`resource:stand\`)
+
+- [ ] 1.1 Engine task
+
+## 2. Docs (owns \`docs/**\`, \`resource:stand\`)
+
+- [ ] 2.1 Doc task
+
+## 3. Notes (owns \`notes/**\`, \`resource:stand\`)
+
+- [ ] 3.1 Note task
+`
+    const root = await workspace(plan)
+    const runGit = fakeGit(() => IMPLEMENTATION_STATUS, root)
+    const note = (task: string) =>
+      writeProgressNote(
+        root,
+        { change: 'change-a', task, status: 'in-progress', reason: 'serial on resource:stand' },
+        { runGit, session: 'session-1' },
+      )
+    const lanes = async (): Promise<number[] | undefined> =>
+      (
+        await evaluateOwnedLaneGate({
+          workspace: root,
+          change: 'change-a',
+          calls: implementation,
+          turn: 1,
+          codeChanged: true,
+          session: 'session-1',
+          runGit,
+        })
+      ).lanes?.map((lane) => lane.n)
+    // One note file would forget the first lane; each keeps its own decision.
+    await note('2.1 Doc task')
+    await note('3.1 Note task')
+    expect(await lanes()).toEqual([1])
+  })
+
   it('revalidates a middle-lane serial note against its current peers', async () => {
     const root = await workspace(
       `# Tasks
