@@ -38,16 +38,20 @@ export async function retiredRootOf(workspace, child) {
 }
 /** Record that a child settled in a checkout; false means the record is missing. */
 export async function rememberRetiredRoot(workspace, child, root) {
-    try {
-        const path = entryPath(workspace, child);
-        await mkdir(join(workspace, DIR), { recursive: true });
-        await writeFile(path, `${JSON.stringify({ child, root })}\n`, 'utf8');
-        return true;
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+        try {
+            const path = entryPath(workspace, child);
+            await mkdir(join(workspace, DIR), { recursive: true });
+            await writeFile(path, `${JSON.stringify({ child, root })}\n`, 'utf8');
+            return true;
+        }
+        catch {
+            // Retry a transient write failure; the reservation stays until it lands.
+            if (attempt < 2)
+                await new Promise((resolve) => setTimeout(resolve, 300));
+        }
     }
-    catch {
-        // A failed write must not release the root: the settled record is the guard.
-        return false;
-    }
+    return false;
 }
 /** A resumed child holds its root again: its settled entry is stale. */
 export async function forgetRetiredRoot(workspace, child) {
