@@ -580,6 +580,7 @@ async function staleCheckoutSuffix(leadRoot, sibling, branch, runGit) {
 /** A steer never prints an absolute machine path: it becomes `[path]`. */
 function redactLanePaths(text) {
     return text
+        .replace(/\\\\[^\s'`)]+/gu, '[path]')
         .replace(/[A-Za-z]:[\\/][^\s'`)]+/gu, '[path]')
         .replace(/(^|[\s`'"(])\/[^\s'`)]+/gu, '$1[path]');
 }
@@ -606,8 +607,11 @@ async function laneWorkerCall(change, lane, sharedResources, options) {
     // The steer is a payload boundary: a workspace-owned absolute path becomes
     // relative, any other absolute path is redacted before it can be printed.
     const ownedPath = (path) => {
-        if (!/^[A-Za-z]:[\\/]/u.test(path) && !path.startsWith('/'))
+        if (!/^[A-Za-z]:[\\/]/u.test(path) &&
+            !path.startsWith('/') &&
+            !path.startsWith('\\\\')) {
             return path;
+        }
         const rel = relative(options.leadRoot, path).replaceAll('\\', '/');
         // `path.relative` returns an absolute path across Windows drives.
         return rel === '' || rel.startsWith('..') || /^[A-Za-z]:[\\/]|^\//u.test(rel) ? '[path]' : rel;
