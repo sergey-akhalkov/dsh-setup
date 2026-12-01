@@ -167,6 +167,15 @@ serial-resource rules. The contract stays within 1,575 estimated tokens.
    expires instead of being replayed as an assignment; a `checkpoint-lane` start remains valid for an
    ad-hoc lane.
 
+## Risk posture
+
+This change is plan-shape metadata: it adds a start tag, a liveness fingerprint, and worktree/mode
+checks around lanes that already exist. Within the envelope, a P0 blocks: a lane start must never be
+replayed with a stale prompt, a write lane must never share the lead tree, and the serial tail must
+never let a predecessor run unwatched. Outside the envelope and deferred: convenience of ad-hoc
+starts, prompt heuristics, and any parallel-execution speedup — those are reviewed findings only, and
+the rollback is the previous package version.
+
 ## Open Questions
 
 None.
