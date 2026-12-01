@@ -307,7 +307,6 @@ function unitOf(step) {
  * drive or UNC path is hidden wherever it appears.
  */
 export function redactReviewLabel(text, workspace) {
-    const root = workspace.replaceAll('\\', '/').replace(/\/+$/u, '');
     // Windows paths match case-insensitively with either slash at each separator.
     const pattern = workspace === '' ? undefined : workspacePattern(workspace);
     let safe = text;
@@ -328,7 +327,6 @@ export function redactReviewLabel(text, workspace) {
  * before the length bound is applied.
  */
 export function sanitizeReviewTextForWorkspace(text, workspace, maximum = 2_000) {
-    const root = workspace.replaceAll('\\', '/').replace(/\/+$/u, '');
     // Windows paths match case-insensitively with either slash at each separator.
     const pattern = workspace === '' ? undefined : workspacePattern(workspace);
     let safe = text;

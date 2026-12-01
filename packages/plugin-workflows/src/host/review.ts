@@ -1094,8 +1094,7 @@ export function workspacePattern(workspace: string): RegExp {
 export function renderReviewPreview(input: ReviewPromptInput, attempt = 1, workspace = ''): string {
   // The exact workspace is replaced before the generic redaction: a path with a
   // space would otherwise be split and leave its directory names in the preview.
-  // Windows paths match case-insensitively and in either slash style.
-  const escapePattern = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&')
+  // Windows paths match case-insensitively with either slash at each separator.
   const redacted = (text: string): string =>
     workspace === '' ? text : text.replace(workspacePattern(workspace), '[path]')
   const lines = [`Rule: ${input.rule}`, `Change: ${input.change}`, `Scope: ${input.scope}`]

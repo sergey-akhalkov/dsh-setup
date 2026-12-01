@@ -545,7 +545,6 @@ function unitOf(step: Step): ReviewLiveEntry['unit'] {
  * drive or UNC path is hidden wherever it appears.
  */
 export function redactReviewLabel(text: string, workspace: string): string | undefined {
-  const root = workspace.replaceAll('\\', '/').replace(/\/+$/u, '')
   // Windows paths match case-insensitively with either slash at each separator.
   const pattern = workspace === '' ? undefined : workspacePattern(workspace)
   let safe = text
@@ -570,7 +569,6 @@ export function sanitizeReviewTextForWorkspace(
   workspace: string,
   maximum = 2_000,
 ): string {
-  const root = workspace.replaceAll('\\', '/').replace(/\/+$/u, '')
   // Windows paths match case-insensitively with either slash at each separator.
   const pattern = workspace === '' ? undefined : workspacePattern(workspace)
   let safe = text
