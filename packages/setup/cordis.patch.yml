@@ -378,9 +378,9 @@
       maxBlocks: 8
     reviewers:
       codex:
-        provider: codex-subagent
-        model: gpt-6.2-astra
-        reasoningEffort: xhigh
+        provider: deepseek-official
+        model: deepseek-flash
+        reasoningEffort: max
     reviewAutostart: false
     reviewQueue:
       enabled: true

@@ -257,9 +257,9 @@
       maxBlocks: 8
     reviewers:
       codex:
-        provider: codex-subagent
-        model: gpt-6.2-astra
-        reasoningEffort: xhigh
+        provider: deepseek-official
+        model: deepseek-flash
+        reasoningEffort: max
     # Reviews start only from an explicit workflows call; the close gate and the
     # panel still report every due unit. Set true to restore automatic starts.
     reviewAutostart: false
