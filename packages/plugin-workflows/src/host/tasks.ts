@@ -165,15 +165,30 @@ export function taskLanes(markdown: string): TaskLaneView[] {
       const owned: string[] = []
       const resources: string[] = []
       let mode: TaskLaneMode = 'write'
-      // A bare "own" in prose ("our own Packet") is not a declaration; only
-      // owns/owned/owning introduces a filename list. Tokens after that keyword
-      // count until the clause's closing parenthesis (or the heading end).
-      let ownsAt = -1
-      for (const keyword of title.matchAll(/\b(?:owns|owned|owning)\b/giu)) {
-        ownsAt = keyword.index ?? ownsAt
+      // The ownership clause is a parenthesized group whose `owns` keyword sits
+      // outside backticks; a keyword inside a filename or a trailing prose verb
+      // never moves the path list. Without a group, `owns` must lead a token.
+      const outsideBackticks = (text: string, at: number): boolean => {
+        const before = text.slice(0, at).split('`').length - 1
+        return before % 2 === 0
       }
-      const ownsClose = ownsAt >= 0 ? title.indexOf(')', ownsAt) : -1
-      const ownsEnd = ownsAt < 0 ? -1 : ownsClose >= 0 ? ownsClose : title.length
+      let ownsAt = -1
+      let ownsEnd = -1
+      for (const group of title.matchAll(/\([^()]*\)/gu)) {
+        const text = group[0]
+        const at = text.search(/\bowns?\b/iu)
+        if (at < 0 || !outsideBackticks(text, at)) continue
+        ownsAt = (group.index ?? 0) + at
+        ownsEnd = (group.index ?? 0) + text.length - 1
+      }
+      if (ownsAt < 0) {
+        const bare = /\bowns\b(?=\s*`)/iu.exec(title)
+        if (bare !== null && outsideBackticks(title, bare.index)) {
+          ownsAt = bare.index
+          ownsEnd = title.indexOf(')', bare.index)
+          if (ownsEnd < 0) ownsEnd = title.length
+        }
+      }
       for (const match of title.matchAll(/`([^`]+)`/gu)) {
         const at = match.index ?? 0
         const declared = ownsAt >= 0 && at > ownsAt && at < ownsEnd

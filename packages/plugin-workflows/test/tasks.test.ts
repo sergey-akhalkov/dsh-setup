@@ -137,6 +137,15 @@ describe('task ids', () => {
       '# Tasks\n\n## 1. Generate build IDs (owns `BUILD_ID`, `src/build.ts`) for our own releases\n\n- [ ] 1.1 Build\n',
     )
     expect(trailing[0]?.owned).toEqual(['BUILD_ID', 'src/build.ts'])
+    const trailingVerb = taskLanes(
+      '# Tasks\n\n## 1. Generate build IDs (owns `BUILD_ID`, `src/build.ts`) for releases the team owns\n\n- [ ] 1.1 Build\n',
+    )
+    expect(trailingVerb[0]?.owned).toEqual(['BUILD_ID', 'src/build.ts'])
+    // A compound adjective "client-owned" is prose, not a declaration.
+    const compound = taskLanes(
+      '# Tasks\n\n## 1. Encode the client-owned `Packet` in `src/a.ts`\n\n- [ ] 1.1 A\n\n## 2. Decode the client-owned `Packet` in `src/b.ts`\n\n- [ ] 2.1 B\n',
+    )
+    expect(compound.map((lane) => lane.owned)).toEqual([['src/a.ts'], ['src/b.ts']])
     // Without a declaration, a bare symbol stays prose and a pathlike token a path.
     const proseOnly = taskLanes(
       '# Tasks\n\n## 1. Encode our own `Packet` in `src/encode.ts`\n\n- [ ] 1.1 A\n\n## 2. Decode our own `Packet` in `src/ui.ts`\n\n- [ ] 2.1 B\n',
