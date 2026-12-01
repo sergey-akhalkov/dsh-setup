@@ -186,10 +186,14 @@ export function taskLanes(markdown: string): TaskLaneView[] {
           /^\(\s*(?:(?:lane\s+\d+|mode:\s*[a-z][a-z-]*|resource:[a-z0-9._-]+|serial|write|read|`(?:mode:\s*[a-z][a-z-]*|resource:[a-z0-9._-]+|serial|read|write)`)\s*,\s*)*(?:owns|owned|owning)\b\s*:?\s*(?:files?:)?\s*`/iu.exec(
             text,
           )
-        if (clause === null || !outsideBackticks(text, clause.index)) continue
+        if (clause === null) continue
         const keyword = /(?:owns|owned|owning)\b/iu.exec(clause[0])
         if (keyword === null) continue
-        ownsAt = (group.index ?? 0) + clause.index + keyword.index
+        // The keyword decides, in title coordinates: a group opened inside a
+        // code span quotes the keyword, so its backticked fields stay prose.
+        const keywordAt = (group.index ?? 0) + clause.index + keyword.index
+        if (!outsideBackticks(title, keywordAt)) continue
+        ownsAt = keywordAt
         ownsEnd = (group.index ?? 0) + text.length - 1
         break
       }
@@ -198,20 +202,20 @@ export function taskLanes(markdown: string): TaskLaneView[] {
         // "(formerly owned by X)" must not shadow "— owns `A`, `B`". Every match
         // is examined, so a quoted `owns` field never hides the real clause.
         const bareSource = title.replace(/\([^()]*\)/gu, (group) => ' '.repeat(group.length))
-        // A bare `owns` may follow whitespace or a dash; "owned"/"owning" need an
-        // explicit boundary so the prose "locally owned X" is not a clause.
-        const barePatterns = [
-          /(^|[\s—–:;]|\s-\s)owns\b\s*:?\s*(?:files?:)?\s*`/giu,
-          /(^|[—–:;]|\s-\s)\s*(?:owned|owning)\b\s*:?\s*(?:files?:)?\s*`/giu,
-        ]
-        const bare = barePatterns
-          .flatMap((pattern) => [...bareSource.matchAll(pattern)])
-          .filter((match) => outsideBackticks(bareSource, match.index ?? -1))
-          .sort((left, right) => (left.index ?? 0) - (right.index ?? 0))[0]
+        // All three verbs need a clause boundary — title start, dash, colon, or
+        // semicolon. A plain space is prose ("the team owns X").
+        const barePattern = /(^|[—–:;]|\s-\s)\s*(?:owns|owned|owning)\b\s*:?\s*(?:files?:)?\s*`/giu
+        const bare = [...bareSource.matchAll(barePattern)].filter((match) =>
+          outsideBackticks(title, match.index ?? -1),
+        )[0]
         if (bare !== undefined && bare.index !== undefined) {
+          const listAt = bare.index + bare[0].length - 1
+          // The list ends with the title, or at the next parenthetical, spaced
+          // dash, or sentence stop; a token past it is prose, not an owned path.
+          const prose = title.replace(/`[^`]*`/gu, (span) => ' '.repeat(span.length))
+          const stop = /[(;!?]|\.(?=\s|$)|\s-\s/u.exec(prose.slice(listAt))
           ownsAt = bare.index
-          ownsEnd = title.indexOf(')', ownsAt)
-          if (ownsEnd < 0) ownsEnd = title.length
+          ownsEnd = stop === null ? title.length : listAt + stop.index
         }
       }
       for (const match of title.matchAll(/`([^`]+)`/gu)) {

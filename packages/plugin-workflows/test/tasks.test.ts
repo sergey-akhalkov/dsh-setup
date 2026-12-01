@@ -192,24 +192,34 @@ describe('task ids', () => {
       ['1. Engine (`mode: read`, owns `VERSION`)', ['VERSION']],
       ['1. Engine (owning: `VERSION`)', ['VERSION']],
       ['1. Engine (owns files: `VERSION`, `build.ts`)', ['VERSION', 'build.ts']],
+      ['1. Engine (serial, owns `VERSION`)', ['VERSION']],
+      ['1. Engine (mode: write, owns `VERSION`)', ['VERSION']],
+      ['1. Version (the old service: owns `BuildConfig`) — owns `VERSION`', ['VERSION']],
+      ['1. Version (formerly owned `VERSION`)', []],
+      ['1. Engine (previously, owns `VERSION`)', []],
+      // A group opened inside a code span quotes the keyword: its fields stay prose.
+      ['1. Code `the (owns ` X `FOO`) done', []],
+      // A quoted `owns` field is never the clause.
+      ['1. Update the `owns` field with `VERSION`', []],
+      ['1. Document the `config: owns` field with `VERSION`', []],
+      ['1. Keep the aria-owns `VERSION` field', []],
+      // A bare clause needs a boundary: title start, dash, colon, or semicolon.
       ['Owns `VERSION`', ['VERSION']],
-      ['1. Version owns `VERSION`', ['VERSION']],
       ['1. Version: owns `VERSION`', ['VERSION']],
       ['1. Version; owns `VERSION`', ['VERSION']],
       ['1. Version - owns `VERSION`', ['VERSION']],
       ['1. Version — owned `VERSION`', ['VERSION']],
       ['1. Version: owning `VERSION`', ['VERSION']],
-      ['1. Version owns files: `VERSION`', ['VERSION']],
-      ['1. Version (formerly owned `VERSION`)', []],
+      ['1. Version — owns files: `VERSION`', ['VERSION']],
+      // The bare list stops at the next parenthetical, not the next ")".
+      ['1. Build — owns `VERSION` (see `BUILD_ID`)', ['VERSION']],
+      ['1. Build — owns `VERSION` (notes) and `BUILD_ID`', ['VERSION']],
+      // Plain whitespace before the verb is prose, not a clause.
+      ['1. Version owns `VERSION`', []],
+      ['1. Version owns files: `VERSION`', []],
       ['1. Version formerly owned `VERSION`', []],
       ['1. Version locally owned `VERSION`', []],
-      ['1. Update the `owns` field with `VERSION`', []],
-      ['1. Document the `config: owns` field with `VERSION`', []],
-      ['1. Version (the old service: owns `BuildConfig`) — owns `VERSION`', ['VERSION']],
-      ['1. Engine (serial, owns `VERSION`)', ['VERSION']],
-      ['1. Engine (mode: write, owns `VERSION`)', ['VERSION']],
-      ['1. Keep the aria-owns `VERSION` field', []],
-      ['1. Engine (previously, owns `VERSION`)', []],
+      ['1. Build IDs the team owns `VERSION`', []],
     ]
     for (const [line, owned] of cases) {
       expect(taskLanes(`# Tasks\n\n## ${line}\n\n- [ ] 1.1 T\n`)[0]?.owned, line).toEqual(owned)
