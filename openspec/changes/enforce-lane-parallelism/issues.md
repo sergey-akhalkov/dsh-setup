@@ -38,9 +38,10 @@ Later task/spec rounds, filed for the fix pass:
 - Path-valued resources: a `resource:` entry that names a drive, UNC, or root path is not a usable
   shared identifier and never becomes a lane resource, so the serial-note reason cannot carry a
   machine path (0ce7f30). Such a lane simply cannot be serialized through that entry.
-- Future-commit checkout: the retry checkout must be chosen against the checkpoint commit the printed
-  command will create, not the current HEAD; otherwise the ancestry guard rejects the sibling after
-  the commit and the fallback reuses an occupied path. Fix in progress.
+- Future-commit checkout: resolved in 1c53ab4 — the steer names the sibling and branch for the HEAD
+  the printed checkpoint commit extends (`-<sha8>`) and creates them from the post-commit HEAD, so an
+  occupied path is reused only when it proves that ancestry; the stale-branch re-add is gone.
 - Ownership clause detection: the clause must start its parenthetical group with the keyword, so a
   prose group like "(the old service formerly owned X)" never hides the declaration; a colon
-  (`owns:`), `files:`, and the `owns/owned/owning` forms all introduce a filename list (ef99523).
+  (`owns:`), `files:`, comma-separated lane metadata, quoted keyword occurrences, and the
+  `owns/owned/owning` forms all resolve to the real list (ef99523, 39bc899, 3b409a4).
