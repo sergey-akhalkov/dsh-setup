@@ -629,7 +629,7 @@ export async function settledFromRecords(workspace, definitions) {
             if (verdict !== 'PASS' && verdict !== 'FINDINGS' && verdict !== 'ERROR')
                 continue;
             const change = nonEmpty(raw.change);
-            const settledAt = nonEmpty(raw.time);
+            const settledAt = nonEmpty(raw.settledAt) ?? nonEmpty(raw.time);
             // Only the producer's canonical ISO timestamp is an identity: Date.parse
             // also accepts dates with arbitrary parenthesized text, which could carry
             // a workspace path into the response.

@@ -118,6 +118,13 @@ describe('live review wire', () => {
         settled: [settled],
       }).map((row) => row.state),
     ).toEqual(['live'])
+    // Another unit of that run stays visible beside the live phase.
+    expect(
+      decodeReviewFeed({
+        live: [entry('session-a', { runId: 'run-settled', unit: 'integration' })],
+        settled: [settled],
+      }).map((row) => row.state),
+    ).toEqual(['live', 'settled'])
     // A malformed settlement is dropped without affecting the live half.
     expect(
       decodeReviewFeed({

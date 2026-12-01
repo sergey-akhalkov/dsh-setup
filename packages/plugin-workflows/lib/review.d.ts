@@ -222,6 +222,8 @@ export interface ReviewRecord {
     readonly failureClass?: string;
     readonly error?: string;
     readonly time: string;
+    /** The actual publication time; older records lack it and fall back to `time`. */
+    readonly settledAt?: string;
 }
 /** Redact machine paths and credentials, then bound the result. */
 export declare function sanitizeReviewText(text: string, maximum?: number): string;

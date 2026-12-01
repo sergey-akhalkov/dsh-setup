@@ -33,8 +33,9 @@ under `.dsh/workflows/records/**`. The two sources are deduplicated by run id pl
 executing review step, so a spec and an integration review in one run stay distinct), selected by
 settlement time, and capped at 200. Each restored row keeps its original run start time from durable
 run metadata, with settlement time as the fallback, so the panel's newest-first order survives a
-restart. The durable record's `time` is the actual publication time (the attempt
-start stays in the run); the panel's `since` is the run creation time recovered
+restart. The durable record's `settledAt` is the actual publication time and `time`
+stays the attempt start; older records fall back to `time`. The panel's `since` is
+the run creation time recovered
 from the bounded, workspace-contained run metadata, with the publication time as
 the fallback. The durable store writes one latest record per unit (`<phase>.json` or
 `tasks/<taskId>.json`), so it can restore only the latest surviving settlement of each unit; the
@@ -62,8 +63,8 @@ The route response grows a `settled` array next to `live` and the existing `due`
 three for every request form; each due row keeps its explicit start command and its obligation
 identity. The list form stays session-attributed; the workspace form includes another session's
 reviews. A
-settled run that is still in `live` during the poll overlap is dropped from `settled`, so a review
-never lists twice. Each live entry may carry `title` (the installed definition's display name) and
+settled run and unit that is still in `live` during the poll overlap is dropped from `settled`, so a
+review never lists twice; another unit of the same run stays visible. Each live entry may carry `title` (the installed definition's display name) and
 `prompt` (a bounded assignment preview built from change/scope/task/digest/attempt before the cap,
 never the instruction body, prior findings, or diff). The scheduler keeps that preview per run id
 only until settlement, clears it when a retry has no new preview, and releases it on settlement, so

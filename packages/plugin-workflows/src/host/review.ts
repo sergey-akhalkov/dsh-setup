@@ -587,6 +587,8 @@ export interface ReviewRecord {
   readonly failureClass?: string
   readonly error?: string
   readonly time: string
+  /** The actual publication time; older records lack it and fall back to `time`. */
+  readonly settledAt?: string
 }
 
 const MAX_FIELD_CHARS = 2_000
@@ -2150,7 +2152,7 @@ async function writeErrorRecord(
   if (superseded !== undefined) return superseded
   const failed: ReviewRecord = {
     ...record,
-    time: new Date(now).toISOString(),
+    settledAt: new Date(now).toISOString(),
     verdict: 'ERROR',
     findings: [],
     failureClass,
@@ -2875,9 +2877,9 @@ export async function publishReviewOutcome(
   }
   const published: ReviewRecord = {
     ...recordWithThread,
-    // The base record's time is the attempt start; retention ranks by the
-    // actual publication time.
-    time: new Date(now).toISOString(),
+    // Retention ranks by the publication time; the attempt start stays in
+    // `time` for the session timeline.
+    settledAt: new Date(now).toISOString(),
     verdict: result.verdict,
     findings: result.findings,
     ...(result.previous === undefined ? {} : { previous: result.previous }),
