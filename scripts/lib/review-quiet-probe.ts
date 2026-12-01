@@ -4,20 +4,26 @@
  *
  * Task 1.3 requires the real forwarder to deliver a notice and wake an ordinary
  * idle parent before any drain observation can qualify a host. A caller start
- * must create no catalog row, no service notice, and a non-empty child id; a
- * parent start must create exactly one `delegation:<rule>` row and one service
- * notice. Any failed control reports no outcome and the delivery mechanism must
- * change (task 1.4). The drain is observed only after every control passes.
+ * must create no catalog row, no service notice, a non-empty child id, and the
+ * expected settlement result; a parent start must create exactly the
+ * `delegation:<rule>` row for the rule under test and one service notice. Any
+ * failed control reports no outcome and the delivery mechanism must change
+ * (task 1.4). The drain is observed only after every control passes.
  */
 
 export interface ProbeHost {
   readonly version: string
+  /** The review rule the probe activates, e.g. `task-review`. */
+  readonly rule: string
+  /** The successful caller activation's expected stop reason. */
+  readonly expectedResult: string
   /** The live subagent catalog labels; a second read may return the same array. */
   catalog(): readonly string[]
   /** Service-authored settlement notices so far. */
   notices(): number
   start(delivery: 'caller' | 'parent'): Promise<{ childId: string; stopReason: string }>
-  forwardToIdleParent(): Promise<boolean>
+  /** Whether the forwarded notice woke the idle parent and reached it. */
+  forwardToIdleParent(): Promise<{ readonly woke: boolean; readonly noticed: boolean }>
   drainDuringPending(): Promise<boolean>
 }
 
@@ -32,11 +38,20 @@ export const DELEGATION_LABEL = /^delegation:[a-z][a-z0-9-]*$/u
 /** Failures of the caller activation's delivery controls, checked immediately. */
 export function callerFailures(
   activation: CallerActivation,
-  facts: { readonly callerCatalogLabels: readonly string[]; readonly callerServiceNotices: number },
+  facts: {
+    readonly callerCatalogLabels: readonly string[]
+    readonly callerServiceNotices: number
+    readonly expectedResult: string
+  },
 ): string[] {
   const failures: string[] = []
   if (activation.childId.trim() === '') {
     failures.push('caller delivery returned an empty child id')
+  }
+  if (activation.stopReason !== facts.expectedResult) {
+    failures.push(
+      `caller delivery settled with "${activation.stopReason}"; expected "${facts.expectedResult}"`,
+    )
   }
   if (facts.callerCatalogLabels.length > 0) {
     failures.push(
@@ -53,18 +68,21 @@ export function callerFailures(
 
 /** Failures of the parent activation and the idle wake, checked before the drain. */
 export function deliveryFailures(facts: {
+  readonly rule: string
   readonly parentCatalogLabels: readonly string[]
   readonly parentServiceNotices: number
   readonly idleWake: boolean
+  readonly idleNotice: boolean
 }): string[] {
   const failures: string[] = []
+  const expected = `delegation:${facts.rule}`
   if (facts.parentCatalogLabels.length !== 1) {
     failures.push(
       `parent delivery created ${String(facts.parentCatalogLabels.length)} catalog row(s); expected exactly one`,
     )
-  } else if (!DELEGATION_LABEL.test(facts.parentCatalogLabels[0] ?? '')) {
+  } else if (facts.parentCatalogLabels[0] !== expected) {
     failures.push(
-      `the parent catalog row is "${facts.parentCatalogLabels[0] ?? ''}"; expected a delegation:<rule> label`,
+      `the parent catalog row is "${facts.parentCatalogLabels[0] ?? ''}"; expected "${expected}"`,
     )
   }
   if (facts.parentServiceNotices !== 1) {
@@ -74,6 +92,9 @@ export function deliveryFailures(facts: {
   }
   if (!facts.idleWake) {
     failures.push('the forwarded notice did not start a turn on an ordinary idle parent')
+  }
+  if (!facts.idleNotice) {
+    failures.push('the idle parent turn started without the forwarded settlement notice')
   }
   return failures
 }
@@ -105,6 +126,7 @@ export interface ProbeRun {
   readonly parentCatalogLabels?: readonly string[]
   readonly parentServiceNotices?: number
   readonly idleWake?: boolean
+  readonly idleNotice?: boolean
   readonly drainWake?: boolean
   readonly outcome?: 'quiet' | 'parent'
   readonly failures: readonly string[]
@@ -124,7 +146,11 @@ export async function runProbe(host: ProbeHost): Promise<ProbeRun> {
   const caller = await host.start('caller')
   const callerCatalogLabels = addedLabels(catalogBefore, host.catalog())
   const callerServiceNotices = host.notices() - noticesBefore
-  const callerProblems = callerFailures(caller, { callerCatalogLabels, callerServiceNotices })
+  const callerProblems = callerFailures(caller, {
+    callerCatalogLabels,
+    callerServiceNotices,
+    expectedResult: host.expectedResult,
+  })
   if (callerProblems.length > 0) {
     return {
       version: host.version,
@@ -140,11 +166,13 @@ export async function runProbe(host: ProbeHost): Promise<ProbeRun> {
   const parent = await host.start('parent')
   const parentCatalogLabels = addedLabels(parentCatalogBefore, host.catalog())
   const parentServiceNotices = host.notices() - parentNoticesBefore
-  const idleWake = await host.forwardToIdleParent()
+  const idle = await host.forwardToIdleParent()
   const parentProblems = deliveryFailures({
+    rule: host.rule,
     parentCatalogLabels,
     parentServiceNotices,
-    idleWake,
+    idleWake: idle.woke,
+    idleNotice: idle.noticed,
   })
   if (parentProblems.length > 0) {
     return {
@@ -155,7 +183,8 @@ export async function runProbe(host: ProbeHost): Promise<ProbeRun> {
       parent,
       parentCatalogLabels,
       parentServiceNotices,
-      idleWake,
+      idleWake: idle.woke,
+      idleNotice: idle.noticed,
       failures: parentProblems,
       stage: 'parent',
     }
@@ -169,7 +198,8 @@ export async function runProbe(host: ProbeHost): Promise<ProbeRun> {
     parent,
     parentCatalogLabels,
     parentServiceNotices,
-    idleWake,
+    idleWake: idle.woke,
+    idleNotice: idle.noticed,
     drainWake,
     outcome: drainOutcome(drainWake),
     failures: [],

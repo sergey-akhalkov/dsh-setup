@@ -234,6 +234,13 @@ describe('review panel due units', () => {
     expect(view.retained).toBe(0)
     // Due work is an obligation, not activity: the seat does not spin.
     expect(view.spinner).toBe(false)
+    expect(view.label).toContain('1 due, not started')
+    // Due units are open work: they outrank the settled tail in the count.
+    const mixed = reviewTriggerView([due(), due({ runId: 'run-due-2' }), settled()], new Set(), t)
+    expect(mixed.text).toBe('2 reviews')
+    expect(mixed.spinner).toBe(false)
+    expect(mixed.label).toContain('2 due, not started')
+    expect(mixed.label).toContain('1 finished')
     expect(orderReviews([due(), live()]).map((entry) => entry.state)).toEqual(['live', 'due'])
   })
 

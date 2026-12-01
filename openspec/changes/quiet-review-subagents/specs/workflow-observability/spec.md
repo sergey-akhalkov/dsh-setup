@@ -23,8 +23,13 @@ The plugin SHALL contribute one session-header review trigger showing `N reviews
 
 #### Scenario: Retained settled rows keep the seat
 
-- **WHEN** no review is live or waiting and one retained settled review is visible
+- **WHEN** no review is open (starting, running, waiting, or due) and one retained settled review is visible
 - **THEN** the header shows `1 review` with the static glyph, and the accessible name names the settled count
+
+#### Scenario: Open due units outrank the settled tail
+
+- **WHEN** two due units and one retained settled review are visible
+- **THEN** the header shows `2 reviews` with the static glyph, because the due units are open work and the settled tail never changes the count
 
 #### Scenario: No visible review renders nothing
 

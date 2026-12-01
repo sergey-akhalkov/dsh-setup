@@ -85,13 +85,13 @@ count at 10 and background jobs at 20) already owns this slot: its `ReviewHeader
 state rather than adding a second status occupant. The trigger reads the existing shared review feed
 (`/api/workflows/reviews/live`, four-second poll) through `useReviewFeed`, the full feed the panel
 consumes; `useLiveReviews` drops settled entries, so it cannot keep a retained settled row on screen.
-The trigger shows `N reviews` (singular `1 review`): the live and waiting count when any exist,
-otherwise the retained settled count, and it renders nothing when no row is visible. The 14px ongoing
-spinner appears only while a review is starting or running; a waiting-only or settled-only set shows
-the static glyph. Click, Enter, and ArrowDown still open the panel, and the panel's measured
+The trigger shows `N reviews` (singular `1 review`): the open count (starting, running, waiting, and
+due) when any exists, otherwise the retained settled count, and it renders nothing when no row is
+visible. The 14px ongoing spinner appears only while a review is starting or running; a waiting-only,
+due-only, or settled-only set shows the static glyph. Click, Enter, and ArrowDown still open the panel, and the panel's measured
 placement, per-row dismissal, "Clear finished", focus trap, Escape and outside-pointer close, and
-accessible name stay as they are, so a retained settled row can still be opened and dismissed through
-the trigger. The store's bounded read reserves the header's explicitly marked session in the next
+keyboard movement stay as they are; the accessible name and tooltip carry the count and the states
+present, so a due or retained settled row can still be opened and dismissed through the trigger. The store's bounded read reserves the header's explicitly marked session in the next
 batch and rotates the remaining places, so no subscriber is starved; the trigger never adds a second
 poll and keeps its last state on failure.
 

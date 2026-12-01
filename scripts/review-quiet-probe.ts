@@ -19,10 +19,12 @@
  *
  *   {
  *     version: string,                       // adjacent @deepseek-ai/dsh manifest version
+ *     rule: string,                          // the review rule the probe activates
+ *     expectedResult: string,                // the successful caller's stop reason
  *     catalog(): readonly string[],          // subagent catalog labels currently present
  *     notices(): number,                     // service-authored settlement notices so far
  *     start(delivery): Promise<{ childId, stopReason }>,  // one external activation
- *     forwardToIdleParent(): Promise<boolean>,            // true when a turn starts
+ *     forwardToIdleParent(): Promise<{ woke, noticed }>,  // the idle turn and its notice
  *     drainDuringPending(): Promise<boolean>,             // true when a turn starts
  *   }
  *

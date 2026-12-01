@@ -5,8 +5,8 @@ import {
   callerFailures,
   deliveryFailures,
   drainOutcome,
-  type ProbeHost,
   runProbe,
+  type ProbeHost,
 } from '../lib/review-quiet-probe.ts'
 
 /**
@@ -22,12 +22,15 @@ const repoRoot = join(import.meta.dirname, '..', '..')
  * appends to it on an activation, the aliasing shape the real service can have.
  */
 function fakeHost(options: {
+  readonly rule?: string
   readonly callerRow?: string
   readonly callerNotice?: number
   readonly callerChildId?: string
+  readonly callerResult?: string
   readonly parentRows?: readonly string[]
   readonly parentNotice?: number
   readonly idleWake?: boolean
+  readonly idleNotice?: boolean
   readonly drainWake?: boolean
   readonly drainThrows?: boolean
 }): ProbeHost & { readonly drainCalls: number } {
@@ -36,20 +39,25 @@ function fakeHost(options: {
   let drainCalls = 0
   return {
     version: '0.2.2-rc.5',
+    rule: options.rule ?? 'task-review',
+    expectedResult: 'completed',
     catalog: () => labels,
     notices: () => notices,
     async start(delivery) {
       if (delivery === 'caller') {
         if (options.callerRow !== undefined) labels.push(options.callerRow)
         notices += options.callerNotice ?? 0
-        return { childId: options.callerChildId ?? 'caller-child', stopReason: 'completed' }
+        return {
+          childId: options.callerChildId ?? 'caller-child',
+          stopReason: options.callerResult ?? 'completed',
+        }
       }
       for (const label of options.parentRows ?? ['delegation:task-review']) labels.push(label)
       notices += options.parentNotice ?? 1
       return { childId: 'parent-child', stopReason: 'completed' }
     },
     async forwardToIdleParent() {
-      return options.idleWake ?? true
+      return { woke: options.idleWake ?? true, noticed: options.idleNotice ?? true }
     },
     async drainDuringPending() {
       drainCalls += 1
@@ -87,7 +95,7 @@ describe('quiet review probe harness', () => {
 })
 
 describe('quiet review probe staged run', () => {
-  it('selects quiet after the caller silence, delegation parent row, notice, and idle wake', async () => {
+  it('selects quiet after the caller silence, exact delegation row, notice, and idle wake', async () => {
     const host = fakeHost({})
     const run = await runProbe(host)
     expect(run.failures).toEqual([])
@@ -105,16 +113,21 @@ describe('quiet review probe staged run', () => {
   })
 
   it('stops before the parent start when caller delivery creates a catalog row', async () => {
-    const run = await runProbe(fakeHost({ callerRow: 'delegation:task-review', drainThrows: true }))
+    const run = await runProbe(
+      fakeHost({ callerRow: 'delegation:task-review', drainThrows: true }),
+    )
     expect(run.stage).toBe('caller')
     expect(run.failures.join('\n')).toContain('caller delivery created')
     expect(run.parent).toBeUndefined()
   })
 
-  it('stops on an empty caller child id', async () => {
-    const run = await runProbe(fakeHost({ callerChildId: '  ' }))
-    expect(run.stage).toBe('caller')
-    expect(run.failures.join('\n')).toContain('empty child id')
+  it('stops on an empty caller child id or a failed caller result', async () => {
+    const empty = await runProbe(fakeHost({ callerChildId: '  ' }))
+    expect(empty.stage).toBe('caller')
+    expect(empty.failures.join('\n')).toContain('empty child id')
+    const failed = await runProbe(fakeHost({ callerResult: 'error' }))
+    expect(failed.stage).toBe('caller')
+    expect(failed.failures.join('\n')).toContain('expected "completed"')
   })
 
   it('does not observe the drain when the idle parent never wakes', async () => {
@@ -125,38 +138,42 @@ describe('quiet review probe staged run', () => {
     expect(host.drainCalls).toBe(0)
   })
 
-  it('refuses an empty delegation rule and unexpected row or notice counts', () => {
+  it('does not observe the drain when the idle turn starts without the notice', async () => {
+    const host = fakeHost({ idleNotice: false, drainThrows: true })
+    const run = await runProbe(host)
+    expect(run.stage).toBe('parent')
+    expect(run.failures.join('\n')).toContain('without the forwarded settlement notice')
+    expect(host.drainCalls).toBe(0)
+  })
+
+  it('refuses a parent row for a different rule', async () => {
+    const run = await runProbe(fakeHost({ parentRows: ['delegation:spec-review'] }))
+    expect(run.stage).toBe('parent')
+    expect(run.failures.join('\n')).toContain('expected "delegation:task-review"')
+  })
+
+  it('refuses empty delegation rules and unexpected row or notice counts', () => {
     const base = {
+      rule: 'task-review',
       parentCatalogLabels: ['delegation:task-review'],
       parentServiceNotices: 1,
       idleWake: true,
+      idleNotice: true,
     }
     expect(deliveryFailures(base)).toEqual([])
-    expect(
-      deliveryFailures({ ...base, parentCatalogLabels: ['delegation:'] }).join('\n'),
-    ).toContain('delegation:<rule>')
+    expect(deliveryFailures({ ...base, parentCatalogLabels: ['delegation:'] }).join('\n')).toContain(
+      'expected "delegation:task-review"',
+    )
     expect(
       deliveryFailures({ ...base, parentCatalogLabels: ['local-child'] }).join('\n'),
-    ).toContain('expected a delegation')
+    ).toContain('expected "delegation:task-review"')
     expect(deliveryFailures({ ...base, parentServiceNotices: 0 }).join('\n')).toContain(
       'expected exactly one',
     )
     expect(
       callerFailures(
-        { childId: 'child', stopReason: 'ok' },
-        {
-          callerCatalogLabels: [],
-          callerServiceNotices: 0,
-        },
-      ),
-    ).toEqual([])
-    expect(
-      callerFailures(
-        { childId: 'child', stopReason: 'ok' },
-        {
-          callerCatalogLabels: [],
-          callerServiceNotices: 1,
-        },
+        { childId: 'child', stopReason: 'completed' },
+        { callerCatalogLabels: [], callerServiceNotices: 1, expectedResult: 'completed' },
       ).join('\n'),
     ).toContain('the engine must own the notice')
   })
