@@ -974,18 +974,43 @@ function lanePosition(lanes, lane) {
     return lanes.indexOf(lane) + 1;
 }
 /**
+ * The fingerprint the checkpoint saved before it redacted or bounded the lane
+ * plan, keyed by lane id digest. Dispatch stored this same value with the live
+ * assignment, so close must not recompute it from the displayed lane: an
+ * absolute scope is stored as `[workspace]/src/a.ts`.
+ */
+function savedLaneFingerprint(record, lane) {
+    const saved = Array.isArray(record.laneFingerprints)
+        ? record.laneFingerprints
+        : [];
+    // shortcut: a record written before the field existed falls back to the
+    // displayed lane; no dispatch could have matched such a record.
+    if (saved.length === 0)
+        return adHocLaneFingerprint(lane);
+    const digest = createHash('sha256').update(lane.id).digest('hex').slice(0, 16);
+    for (const entry of saved) {
+        if (!isRecord(entry) || typeof entry.fingerprint !== 'string')
+            continue;
+        if (entry.idDigest === digest || entry.id === lane.id)
+            return entry.fingerprint;
+    }
+    return adHocLaneFingerprint(lane);
+}
+/**
  * The current lane identity and fingerprint of one checkpoint lane. A plan
  * lane is resolved through the current `tasks.md` heading; a missing heading or
  * a changed mode means the checkpoint no longer matches the plan, so the close
  * refuses a stale plan instead of silently dropping every lane.
  */
-function currentLaneIdentity(lane, workspace) {
+function currentLaneIdentity(record, lane, workspace) {
     const plan = PLAN_LANE_ID.exec(lane.id);
     if (plan === null) {
         return {
             laneKey: lane.id,
             change: '',
-            fingerprint: adHocLaneFingerprint(lane),
+            // A record without the saved field cannot prove a live assignment: no
+            // dispatch could match it, so the lane stays missing.
+            fingerprint: savedLaneFingerprint(record, lane),
             tag: lane.id,
         };
     }
@@ -1077,7 +1102,7 @@ export function checkpointLaneIssue(record, workspace, assignments, stored, maxM
             // Resolve the current heading first: a removed or replaced heading makes
             // the assignment obsolete, and an unrelated amendment must not be vetoed.
             if (PLAN_LANE_ID.exec(assignment.planTag ?? '') !== null) {
-                const current = currentLaneIdentity({
+                const current = currentLaneIdentity(record, {
                     id: assignment.planTag ?? '',
                     owner: 'lane',
                     scope: [],
@@ -1096,7 +1121,7 @@ export function checkpointLaneIssue(record, workspace, assignments, stored, maxM
             return `the checkpoint omits the live worker lane ${label} (checkpoint ${record.checkpoint ?? ''}); amend the checkpoint in a new work_checkpoint before the close`;
         }
         // An obsolete assignment cannot veto a replacement lead lane.
-        const identity = currentLaneIdentity(lane, workspace);
+        const identity = currentLaneIdentity(record, lane, workspace);
         if (identity === undefined || 'stale' in identity || !assignmentCovers(assignment, identity)) {
             continue;
         }
@@ -1112,7 +1137,7 @@ export function checkpointLaneIssue(record, workspace, assignments, stored, maxM
     for (const lane of valid) {
         if (lane.owner === 'lead' || resourceSerial(lane, valid))
             continue;
-        const identity = currentLaneIdentity(lane, workspace);
+        const identity = currentLaneIdentity(record, lane, workspace);
         if (identity === undefined)
             continue;
         if ('stale' in identity)
@@ -1155,7 +1180,7 @@ export function missingWorkerLanes(record, workspace, later, checkpointId, assig
         if (lane.owner === 'lead' || resourceSerial(lane, runnable))
             return false;
         if (assignments !== undefined) {
-            const identity = currentLaneIdentity(lane, workspace);
+            const identity = currentLaneIdentity(record, lane, workspace);
             if (identity === undefined || 'stale' in identity)
                 return false;
             return !assignments.some((assignment) => assignmentCovers(assignment, identity));

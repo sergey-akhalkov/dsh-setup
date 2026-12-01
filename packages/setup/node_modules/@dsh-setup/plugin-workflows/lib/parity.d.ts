@@ -198,6 +198,7 @@ export interface CheckpointCloseRecord {
     readonly digest?: unknown;
     readonly outcome?: unknown;
     readonly lanes?: unknown;
+    readonly laneFingerprints?: unknown;
     readonly decisions?: unknown;
     readonly decisionKeys?: unknown;
     readonly next?: unknown;
