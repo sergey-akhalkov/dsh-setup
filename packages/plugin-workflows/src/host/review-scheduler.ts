@@ -502,7 +502,8 @@ export class ReviewScheduler {
           // One retry: a transient EBUSY read must not strand the replacement.
           await new Promise((resolve) => setTimeout(resolve, 20))
           current = await readFile(target, 'utf8').catch(() => undefined)
-          if (current === undefined) continue
+          // Still unreadable: restore the staged prior bytes rather than leave
+          // the failed review's PASS in place.
         } else {
           current = undefined
         }
