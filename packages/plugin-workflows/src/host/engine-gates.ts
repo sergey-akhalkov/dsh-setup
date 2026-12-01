@@ -725,9 +725,7 @@ function laneWorkerCall(
     if (!/^[A-Za-z]:[\\/]/u.test(path) && !path.startsWith('/')) return path
     const rel = relative(options.leadRoot, path).replaceAll('\\', '/')
     // `path.relative` returns an absolute path across Windows drives.
-    return rel === '' || rel.startsWith('..') || /^[A-Za-z]:[\\/]|^\//u.test(rel)
-      ? '[path]'
-      : rel
+    return rel === '' || rel.startsWith('..') || /^[A-Za-z]:[\\/]|^\//u.test(rel) ? '[path]' : rel
   }
   const headingTitle = redactLanePaths(lane.title)
   const owned = lane.owned.length === 0 ? 'the heading' : lane.owned.map(ownedPath).join(', ')
