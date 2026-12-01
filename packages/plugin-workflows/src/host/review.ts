@@ -2987,6 +2987,12 @@ export async function publishReviewOutcome(
       )
       const approval = await writePortable(input.context.workspace, { ...published, taskId })
       if (!approval.ok) {
+        // A cancellation can land after the rename replaced the file: keep the
+        // saved original and its path so rollback restores the prior evidence.
+        if (previous !== undefined) {
+          writtenApprovals.push(relative)
+          restores.push({ path: relative, content: previous })
+        }
         const failure = await writeErrorRecord(
           input,
           recordWithThread,

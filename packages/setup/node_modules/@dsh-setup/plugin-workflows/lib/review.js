@@ -2227,6 +2227,12 @@ export async function publishReviewOutcome(input, outcome, now = input.now ?? Da
             const previous = await readFile(join(input.context.workspace, relative), 'utf8').catch(() => undefined);
             const approval = await writePortable(input.context.workspace, { ...published, taskId });
             if (!approval.ok) {
+                // A cancellation can land after the rename replaced the file: keep the
+                // saved original and its path so rollback restores the prior evidence.
+                if (previous !== undefined) {
+                    writtenApprovals.push(relative);
+                    restores.push({ path: relative, content: previous });
+                }
                 const failure = await writeErrorRecord(input, recordWithThread, `the committed approval at ${portableApprovalPath(published.change, taskId)} could not be written: ${approval.error}`, 'unknown', now);
                 // Keep the approvals already written so a later fence can roll them back.
                 return {

@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { readFile, unlink, writeFile } from 'node:fs/promises'
+import { readFile, rename, unlink, writeFile } from 'node:fs/promises'
 import { reviewStoreOf } from './definitions.js'
 import { reviewDigest } from './evidence.js'
 import {
@@ -450,7 +450,15 @@ export class ReviewScheduler {
         continue
       }
       if (approvalTime !== undefined && currentTime !== approvalTime) continue
-      await writeFile(target, restore.content, 'utf8').catch(() => undefined)
+      // Restore atomically: a failed in-place write under disk pressure must not
+      // truncate the previous evidence.
+      const temporary = `${target}.restore`
+      try {
+        await writeFile(temporary, restore.content, 'utf8')
+        await rename(temporary, target)
+      } catch {
+        await unlink(temporary).catch(() => undefined)
+      }
     }
     for (const relative of approvalPaths) {
       if (restored.has(relative)) continue
