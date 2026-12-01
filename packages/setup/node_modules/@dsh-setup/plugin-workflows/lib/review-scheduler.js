@@ -131,12 +131,12 @@ export class ReviewScheduler {
         return next;
     }
     /** Remove a PASS record/approval a fenced settlement must not leave behind. */
-    async discardFencedRecord(entry, approvalPaths = [], approvalTime) {
+    async discardFencedRecord(entry, approvalPaths = [], approvalTime, onlyApprovals = false) {
         await this.withRecordLock(this.recordKey(entry), async () => {
-            await this.discardFencedRecordUnlocked(entry, approvalPaths, approvalTime);
+            await this.discardFencedRecordUnlocked(entry, approvalPaths, approvalTime, onlyApprovals);
         });
     }
-    async discardFencedRecordUnlocked(entry, approvalPaths = [], approvalTime) {
+    async discardFencedRecordUnlocked(entry, approvalPaths = [], approvalTime, onlyApprovals = false) {
         // The publisher may write a store that differs from the workflow id: a
         // change-intake run publishes into the spec-review store.
         const store = reviewStoreOf(entry.request.definition, entry.request.step);
@@ -186,8 +186,11 @@ export class ReviewScheduler {
                 return;
             await unlink(target).catch(() => undefined);
         };
-        await removeIfOwned(`.dsh/workflows/records/${store}/${entry.change}/${suffix}`, true);
-        // Remove only the portable approvals this very publication wrote.
+        // On an ordinary failed publication the saved ERROR record stays; only the
+        // approvals it wrote are rolled back.
+        if (!onlyApprovals) {
+            await removeIfOwned(`.dsh/workflows/records/${store}/${entry.change}/${suffix}`, true);
+        }
         for (const relative of approvalPaths)
             await removeIfOwned(relative, false, approvalTime);
     }
@@ -903,7 +906,7 @@ export class ReviewScheduler {
         // never satisfies the archive gate.
         const failedPublication = result.recordPath === undefined || result.record?.verdict === 'ERROR';
         if (failedPublication && (result.approvalPaths?.length ?? 0) > 0) {
-            await this.discardFencedRecord(entry, result.approvalPaths, result.approvalTime);
+            await this.discardFencedRecord(entry, result.approvalPaths, result.approvalTime, result.record?.verdict === 'ERROR');
         }
         // The fence can land while the record is being verified/written; remove
         // any surviving PASS for the settled run before reporting completion.

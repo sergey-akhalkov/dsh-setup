@@ -2079,7 +2079,7 @@ export async function beginReviewAttempt(input) {
  * Whether a covered task's current portable PASS already satisfies the
  * publication checks; a matching record stays byte-identical.
  */
-async function approvalSatisfies(workspace, record, taskId) {
+async function approvalSatisfies(workspace, record, taskId, requireDigest = false) {
     try {
         const raw = JSON.parse(await readFile(join(workspace, portableApprovalPath(record.change, taskId)), 'utf8'));
         if (!isRecord(raw))
@@ -2121,6 +2121,9 @@ async function approvalSatisfies(workspace, record, taskId) {
         return (raw.rule === record.rule &&
             raw.change === record.change &&
             raw.taskId === taskId &&
+            (!requireDigest ||
+                (raw.digest === record.digest &&
+                    (raw.worktreeDigest ?? '') === (record.worktreeDigest ?? ''))) &&
             raw.verdict === 'PASS' &&
             Array.isArray(raw.findings) &&
             raw.findings.length === 0 &&
@@ -2211,9 +2214,9 @@ export async function publishReviewOutcome(input, outcome, now = input.now ?? Da
             return await writeErrorRecord(input, recordWithThread, 'a PASS review has no covered task to approve', 'unknown', now);
         }
         for (const taskId of approved) {
-            // An already valid approval for a covered task stays byte-identical: an
-            // individual task's evidence must survive a same-digest retry too.
-            if (await approvalSatisfies(input.context.workspace, published, taskId)) {
+            // A section keeps its matching approval; an individual task must prove the
+            // same review and worktree digests, or a changed re-review would keep it.
+            if (await approvalSatisfies(input.context.workspace, published, taskId, published.section === undefined)) {
                 continue;
             }
             const approval = await writePortable(input.context.workspace, { ...published, taskId });

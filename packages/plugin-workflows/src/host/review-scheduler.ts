@@ -340,9 +340,10 @@ export class ReviewScheduler {
     entry: ScheduledEntry,
     approvalPaths: readonly string[] = [],
     approvalTime?: string,
+    onlyApprovals = false,
   ): Promise<void> {
     await this.withRecordLock(this.recordKey(entry), async () => {
-      await this.discardFencedRecordUnlocked(entry, approvalPaths, approvalTime)
+      await this.discardFencedRecordUnlocked(entry, approvalPaths, approvalTime, onlyApprovals)
     })
   }
 
@@ -350,6 +351,7 @@ export class ReviewScheduler {
     entry: ScheduledEntry,
     approvalPaths: readonly string[] = [],
     approvalTime?: string,
+    onlyApprovals = false,
   ): Promise<void> {
     // The publisher may write a store that differs from the workflow id: a
     // change-intake run publishes into the spec-review store.
@@ -403,8 +405,11 @@ export class ReviewScheduler {
       if (expectedTime !== undefined && approvedAt !== expectedTime) return
       await unlink(target).catch(() => undefined)
     }
-    await removeIfOwned(`.dsh/workflows/records/${store}/${entry.change}/${suffix}`, true)
-    // Remove only the portable approvals this very publication wrote.
+    // On an ordinary failed publication the saved ERROR record stays; only the
+    // approvals it wrote are rolled back.
+    if (!onlyApprovals) {
+      await removeIfOwned(`.dsh/workflows/records/${store}/${entry.change}/${suffix}`, true)
+    }
     for (const relative of approvalPaths) await removeIfOwned(relative, false, approvalTime)
   }
 
@@ -1171,7 +1176,12 @@ export class ReviewScheduler {
     // never satisfies the archive gate.
     const failedPublication = result.recordPath === undefined || result.record?.verdict === 'ERROR'
     if (failedPublication && (result.approvalPaths?.length ?? 0) > 0) {
-      await this.discardFencedRecord(entry, result.approvalPaths, result.approvalTime)
+      await this.discardFencedRecord(
+        entry,
+        result.approvalPaths,
+        result.approvalTime,
+        result.record?.verdict === 'ERROR',
+      )
     }
     // The fence can land while the record is being verified/written; remove
     // any surviving PASS for the settled run before reporting completion.

@@ -2803,6 +2803,7 @@ async function approvalSatisfies(
   workspace: string,
   record: ReviewRecord,
   taskId: string,
+  requireDigest = false,
 ): Promise<boolean> {
   try {
     const raw = JSON.parse(
@@ -2848,6 +2849,9 @@ async function approvalSatisfies(
       raw.rule === record.rule &&
       raw.change === record.change &&
       raw.taskId === taskId &&
+      (!requireDigest ||
+        (raw.digest === record.digest &&
+          (raw.worktreeDigest ?? '') === (record.worktreeDigest ?? ''))) &&
       raw.verdict === 'PASS' &&
       Array.isArray(raw.findings) &&
       raw.findings.length === 0 &&
@@ -2959,9 +2963,16 @@ export async function publishReviewOutcome(
       )
     }
     for (const taskId of approved as string[]) {
-      // An already valid approval for a covered task stays byte-identical: an
-      // individual task's evidence must survive a same-digest retry too.
-      if (await approvalSatisfies(input.context.workspace, published, taskId)) {
+      // A section keeps its matching approval; an individual task must prove the
+      // same review and worktree digests, or a changed re-review would keep it.
+      if (
+        await approvalSatisfies(
+          input.context.workspace,
+          published,
+          taskId,
+          published.section === undefined,
+        )
+      ) {
         continue
       }
       const approval = await writePortable(input.context.workspace, { ...published, taskId })
