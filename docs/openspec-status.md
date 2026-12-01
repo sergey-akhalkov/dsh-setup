@@ -1370,3 +1370,17 @@ peer-resource-drop tests, and restated the one-lead-lane rule in the user docs. 
 `openspec validate --strict`, `pnpm reviews:check --change` 16/16, `pnpm typecheck`, the host-wiring
 suite under its runtime budget, spec and integration PASS records from the fallback reviewer, and
 `pnpm build`/`pnpm gen` with no generated drift.
+
+The `add-reviews-panel` change adds the interactive review panel: a 28px `N reviews` header trigger,
+the anchored grouped feed (live, due, finished) with per-row detail and dismissal, the retained
+settled tail fed by the durable record scan, the workspace-aware route sanitizer, and the measured
+placement and keyboard/focus rules. The delta replaces the old header-indicator requirements, so the
+workflow-observability spec now carries the `Review header item` and `Review panel read-only and
+shared` requirements instead of `Live review header indicator` and `Indicator read-only and shared`.
+Review rounds fixed the grown client artifact budget (recorded 743,577 esbuild / 812,127 shipped /
+390,962 minified / 113,368 gzip bytes) and the missing second removed requirement; the design records
+both removals. Gate evidence: 18 checked tasks with 18/18 portable approvals, `openspec validate
+--strict`, spec PASS `86d91156ea7b` on the fixed artifacts, integration PASS `f6e7a496027f` on tree
+`8e76841`, and `pnpm typecheck` clean. Task 2.1 (start the pre-archive reviews) stayed unchecked: those
+reviews are recorded and passed, and checking it would open a fresh task round that invalidates the
+integration snapshot.
