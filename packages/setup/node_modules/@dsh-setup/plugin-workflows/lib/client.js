@@ -13868,7 +13868,7 @@ window.__ModuleLoader__.load({
         const covered = [...entry.covered ?? []].sort().join(",");
         return `due|${entry.change}|${entry.definition}|${entry.unit}|${entry.unitKey ?? entry.label ?? ""}|${covered}|${entry.digest ?? ""}|${entry.since ?? ""}`;
       }
-      return entry.state === "settled" ? `${entry.runId ?? ""}|settled|${entry.verdict}` : `${entry.runId ?? ""}|${entry.state}`;
+      return entry.state === "settled" ? `${entry.runId ?? ""}|${entry.unit}|settled|${entry.verdict}` : `${entry.runId ?? ""}|${entry.state}`;
     }
     var MAX_DISMISSED = 200;
     function parseDismissed(raw) {

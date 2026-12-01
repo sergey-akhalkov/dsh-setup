@@ -70,6 +70,11 @@ verdict summary, finding count, and repeated finding classes.
 - **WHEN** the session has one unstarted due review
 - **THEN** the panel lists it with its explicit start action, and the header counts it as open work
 
+#### Scenario: Two phases of one run stay distinct
+
+- **WHEN** one workflow run settles a spec review and an integration review, and the host restarts
+- **THEN** both rows survive the restart, each ordered by its own run start time, and dismissing one does not hide the other
+
 ### Requirement: Review preview window
 
 Expanding a running row SHALL show its bounded assignment preview in monospace with a copy action.

@@ -29,8 +29,11 @@ overriding its base sizing.
 
 The live route only knows pending runs, so the host feed merges the in-memory settlements reported by
 the scheduler (including every terminal ERROR written before admission) with the terminal records
-under `.dsh/workflows/records/**`. The two sources are deduplicated by run id, selected by settlement
-time, and capped at 200. The durable store writes one latest record per unit (`<phase>.json` or
+under `.dsh/workflows/records/**`. The two sources are deduplicated by run id plus unit (the
+executing review step, so a spec and an integration review in one run stay distinct), selected by
+settlement time, and capped at 200. Each restored row keeps its original run start time from durable
+run metadata, with settlement time as the fallback, so the panel's newest-first order survives a
+restart. The durable store writes one latest record per unit (`<phase>.json` or
 `tasks/<taskId>.json`), so it can restore only the latest surviving settlement of each unit; the
 in-memory tail carries the current host session's recent settlements. A discarded or fenced run is
 removed from the tail and the disk cache as soon as the discard is observed, so a cached or in-flight
@@ -43,7 +46,7 @@ unit.
 The client remembers a dismissal as a run id plus status signature in guarded local storage, writing
 one storage entry per signature so two tabs dismissing different rows cannot overwrite each other;
 reads merge every entry, keep the newest 200, and a cross-tab storage event applies the same set. The
-settled signature is run id plus verdict, the identity the in-memory and the durable form share, so
+settled signature is run id plus unit plus verdict, and the live signature is run id plus status, so
 restoring a settlement from its record does not resurrect a dismissed row. Because the signature
 includes the status, a live review dismissed while running reappears when it settles, and a settled
 run that later settles with a different verdict reappears. "Clear finished" appends every visible

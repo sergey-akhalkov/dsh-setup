@@ -57,7 +57,7 @@ export function reviewSignature(entry: ReviewEntry): string {
     return `due|${entry.change}|${entry.definition}|${entry.unit}|${entry.unitKey ?? entry.label ?? ''}|${covered}|${entry.digest ?? ''}|${entry.since ?? ''}`
   }
   return entry.state === 'settled'
-    ? `${entry.runId ?? ''}|settled|${entry.verdict}`
+    ? `${entry.runId ?? ''}|${entry.unit}|settled|${entry.verdict}`
     : `${entry.runId ?? ''}|${entry.state}`
 }
 
