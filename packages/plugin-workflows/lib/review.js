@@ -2217,7 +2217,12 @@ export async function publishReviewOutcome(input, outcome, now = input.now ?? Da
             }
             const approval = await writePortable(input.context.workspace, { ...published, taskId });
             if (!approval.ok) {
-                return await writeErrorRecord(input, recordWithThread, `the committed approval at ${portableApprovalPath(published.change, taskId)} could not be written: ${approval.error}`, 'unknown', now);
+                const failure = await writeErrorRecord(input, recordWithThread, `the committed approval at ${portableApprovalPath(published.change, taskId)} could not be written: ${approval.error}`, 'unknown', now);
+                // Keep the approvals already written so a later fence can roll them back.
+                return {
+                    ...failure,
+                    ...(writtenApprovals.length === 0 ? {} : { approvalPaths: writtenApprovals }),
+                };
             }
             writtenApprovals.push(portableApprovalPath(published.change, taskId));
         }
@@ -2237,6 +2242,9 @@ export async function publishReviewOutcome(input, outcome, now = input.now ?? Da
                 reason: `the review record could not be written: ${local.error}`,
             }),
             error: local.error,
+            // A discarded publication still names what it wrote, so cleanup can roll
+            // back the portable approval it left behind.
+            ...(approvalPaths === undefined ? {} : { approvalPaths }),
         };
     }
     const settled = await settleFromRecord(input, published, local.path, now);
