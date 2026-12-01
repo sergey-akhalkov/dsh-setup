@@ -373,16 +373,18 @@ export class ReviewScheduler {
     onlyApprovals = false,
     restores: ReadonlyArray<{ readonly path: string; readonly content: string }> = [],
   ): Promise<void> {
-    await this.withRecordLock(this.recordKey(entry), async () => {
-      await this.withApprovalLock(entry.workspace, () =>
-        this.discardFencedRecordUnlocked(
+    // Publish and cleanup take the workspace approval lock before the record
+    // lock, so a queued publication and its fence can never deadlock.
+    await this.withApprovalLock(entry.workspace, async () => {
+      await this.withRecordLock(this.recordKey(entry), async () => {
+        await this.discardFencedRecordUnlocked(
           entry,
           approvalPaths,
           approvalTime,
           onlyApprovals,
           restores,
-        ),
-      )
+        )
+      })
     })
     // A restoration is consumed once: a later cleanup must not recreate a
     // fenced run's approval from the same saved bytes.
@@ -435,15 +437,25 @@ export class ReviewScheduler {
       let digest: string | undefined
       let runId: string | undefined
       let approvedAt: string | undefined
+      let verdict: string | undefined
       try {
-        const parsed = JSON.parse(raw) as { digest?: unknown; runId?: unknown; time?: unknown }
+        const parsed = JSON.parse(raw) as {
+          digest?: unknown
+          runId?: unknown
+          time?: unknown
+          verdict?: unknown
+        }
         digest = typeof parsed.digest === 'string' ? parsed.digest : undefined
         runId = typeof parsed.runId === 'string' ? parsed.runId : undefined
         approvedAt = typeof parsed.time === 'string' ? parsed.time : undefined
+        verdict = typeof parsed.verdict === 'string' ? parsed.verdict : undefined
       } catch {
         return
       }
       if (digest !== expectedDigest) return
+      // A published terminal ERROR stays observable even when a late fence
+      // discards the run; only its PASS is suppressed.
+      if (requireRunId && verdict === 'ERROR') return
       if (requireRunId && runId !== entry.run.id) return
       if (expectedTime !== undefined && approvedAt !== expectedTime) return
       // A transient unlink failure must not leave a PASS for a failed review.

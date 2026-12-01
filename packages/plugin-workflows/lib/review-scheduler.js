@@ -153,8 +153,12 @@ export class ReviewScheduler {
     }
     /** Remove a PASS record/approval a fenced settlement must not leave behind. */
     async discardFencedRecord(entry, approvalPaths = [], approvalTime, onlyApprovals = false, restores = []) {
-        await this.withRecordLock(this.recordKey(entry), async () => {
-            await this.withApprovalLock(entry.workspace, () => this.discardFencedRecordUnlocked(entry, approvalPaths, approvalTime, onlyApprovals, restores));
+        // Publish and cleanup take the workspace approval lock before the record
+        // lock, so a queued publication and its fence can never deadlock.
+        await this.withApprovalLock(entry.workspace, async () => {
+            await this.withRecordLock(this.recordKey(entry), async () => {
+                await this.discardFencedRecordUnlocked(entry, approvalPaths, approvalTime, onlyApprovals, restores);
+            });
         });
         // A restoration is consumed once: a later cleanup must not recreate a
         // fenced run's approval from the same saved bytes.
@@ -193,16 +197,22 @@ export class ReviewScheduler {
             let digest;
             let runId;
             let approvedAt;
+            let verdict;
             try {
                 const parsed = JSON.parse(raw);
                 digest = typeof parsed.digest === 'string' ? parsed.digest : undefined;
                 runId = typeof parsed.runId === 'string' ? parsed.runId : undefined;
                 approvedAt = typeof parsed.time === 'string' ? parsed.time : undefined;
+                verdict = typeof parsed.verdict === 'string' ? parsed.verdict : undefined;
             }
             catch {
                 return;
             }
             if (digest !== expectedDigest)
+                return;
+            // A published terminal ERROR stays observable even when a late fence
+            // discards the run; only its PASS is suppressed.
+            if (requireRunId && verdict === 'ERROR')
                 return;
             if (requireRunId && runId !== entry.run.id)
                 return;
