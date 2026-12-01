@@ -616,7 +616,7 @@ export function createWorkflowRoutes(services) {
                     });
                 }
             }
-            return json(200, { live, settled, ...(due.length === 0 ? {} : { due }) });
+            return json(200, { live, settled, due });
         }),
     ];
 }

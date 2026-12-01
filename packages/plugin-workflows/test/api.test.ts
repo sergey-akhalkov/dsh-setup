@@ -1096,7 +1096,7 @@ describe('live review route', () => {
     // The start command is user-facing text: the workspace path is redacted.
     expect(listBody.due?.[1]?.command).toContain('[path]')
     expect(JSON.stringify(list.body)).not.toContain(value.workspaceOne)
-    // The workspace form reports every due unit; an empty feed sends no key.
+    // The workspace form reports every due unit; an empty feed still sends the array.
     const workspaceForm = await request(value, LIVE_REVIEWS_ROUTE, { query: 'session=s1' })
     expect((workspaceForm.body as ReviewFeed).due?.map((row) => row.session)).toEqual([
       's1',
@@ -1105,7 +1105,7 @@ describe('live review route', () => {
     ])
     feeds.set(value.workspaceOne, { live: [], settled: [] })
     const empty = await request(value, LIVE_REVIEWS_ROUTE, { query: 'session=s1' })
-    expect('due' in (empty.body as object)).toBe(false)
+    expect((empty.body as ReviewFeed).due).toEqual([])
   })
 
   it('serves the workspace form across sessions and the session-attributed list form', async () => {
@@ -1181,7 +1181,7 @@ describe('live review route', () => {
     expect(skipped.status).toBe(200)
     expect((skipped.body as ReviewFeed).live.map((row) => row.session)).toEqual(['s1'])
     const unknown = await request(value, LIVE_REVIEWS_ROUTE, { query: 'session=ghost' })
-    expect(unknown).toEqual({ status: 200, body: { live: [], settled: [] } })
+    expect(unknown).toEqual({ status: 200, body: { live: [], settled: [], due: [] } })
   })
 
   it('omits a settled row whose identity contains the workspace path', async () => {
@@ -1228,7 +1228,7 @@ describe('live review route', () => {
     // Exactly the cap is allowed; the three live setup ids resolve normally.
     expect(await refuse(`sessions=${ids(MAX_LIVE_SESSIONS)}`)).toEqual({
       status: 200,
-      body: { live: [], settled: [] },
+      body: { live: [], settled: [], due: [] },
     })
     expect(calls).toEqual([value.workspaceOne, value.workspaceTwo])
     const beforePost = calls.length
@@ -1303,7 +1303,7 @@ describe('live review route', () => {
     const value = await setup()
     expect(await request(value, LIVE_REVIEWS_ROUTE, { query: 'session=s1' })).toEqual({
       status: 200,
-      body: { live: [], settled: [] },
+      body: { live: [], settled: [], due: [] },
     })
   })
 })

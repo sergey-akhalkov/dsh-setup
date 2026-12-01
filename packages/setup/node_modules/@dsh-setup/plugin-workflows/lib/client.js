@@ -13979,6 +13979,11 @@ window.__ModuleLoader__.load({
     var REVIEW_DISMISSED_STORAGE_KEY = "dsh-setup-workflows-reviews-dismissed";
     var REVIEW_DISMISSED_STORAGE_PREFIX = `${REVIEW_DISMISSED_STORAGE_KEY}:`;
     var listeners = /* @__PURE__ */ new Set();
+    var LEGACY_LIVE_SIGNATURE = /^([^|]+)\|(starting|live|waiting)\|[^|]+$/u;
+    function normalizeDismissedSignature(signature) {
+      const match = LEGACY_LIVE_SIGNATURE.exec(signature);
+      return match === null ? signature : `${match[1] ?? ""}|${match[2] ?? ""}`;
+    }
     function storage() {
       try {
         return typeof window === "undefined" ? void 0 : window.localStorage;
@@ -13994,7 +13999,10 @@ window.__ModuleLoader__.load({
         const signature = key.slice(REVIEW_DISMISSED_STORAGE_PREFIX.length);
         if (signature === "") continue;
         const at = Number(store2.getItem(key));
-        entries.push({ signature, at: Number.isFinite(at) ? at : 0 });
+        entries.push({
+          signature: normalizeDismissedSignature(signature),
+          at: Number.isFinite(at) ? at : 0
+        });
       }
       return entries;
     }
@@ -14002,7 +14010,9 @@ window.__ModuleLoader__.load({
       try {
         const store2 = storage();
         if (store2 === void 0) return [];
-        const legacy = parseDismissed(store2.getItem(REVIEW_DISMISSED_STORAGE_KEY));
+        const legacy = parseDismissed(store2.getItem(REVIEW_DISMISSED_STORAGE_KEY)).map(
+          normalizeDismissedSignature
+        );
         const entries = readEntries(store2).sort((left, right) => left.at - right.at);
         return [.../* @__PURE__ */ new Set([...legacy, ...entries.map((entry) => entry.signature)])].slice(
           -MAX_DISMISSED

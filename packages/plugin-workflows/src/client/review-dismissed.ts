@@ -22,6 +22,15 @@ interface StorageLike {
 
 const listeners = new Set<(dismissed: readonly string[]) => void>()
 
+/** The previous live signature appended the attempt; read it as run id + status. */
+const LEGACY_LIVE_SIGNATURE = /^([^|]+)\|(starting|live|waiting)\|[^|]+$/u
+
+/** Upgrade a persisted signature to the current run-id-plus-status form. */
+export function normalizeDismissedSignature(signature: string): string {
+  const match = LEGACY_LIVE_SIGNATURE.exec(signature)
+  return match === null ? signature : `${match[1] ?? ''}|${match[2] ?? ''}`
+}
+
 function storage(): StorageLike | undefined {
   try {
     return typeof window === 'undefined' ? undefined : window.localStorage
@@ -40,7 +49,10 @@ function readEntries(
     const signature = key.slice(REVIEW_DISMISSED_STORAGE_PREFIX.length)
     if (signature === '') continue
     const at = Number(store.getItem(key))
-    entries.push({ signature, at: Number.isFinite(at) ? at : 0 })
+    entries.push({
+      signature: normalizeDismissedSignature(signature),
+      at: Number.isFinite(at) ? at : 0,
+    })
   }
   return entries
 }
@@ -52,7 +64,9 @@ export function readDismissed(): string[] {
     if (store === undefined) return []
     // The legacy whole-list key stays readable so old dismissals survive the
     // switch to one entry per signature.
-    const legacy = parseDismissed(store.getItem(REVIEW_DISMISSED_STORAGE_KEY))
+    const legacy = parseDismissed(store.getItem(REVIEW_DISMISSED_STORAGE_KEY)).map(
+      normalizeDismissedSignature,
+    )
     const entries = readEntries(store).sort((left, right) => left.at - right.at)
     return [...new Set([...legacy, ...entries.map((entry) => entry.signature)])].slice(
       -MAX_DISMISSED,

@@ -3,6 +3,7 @@ import {
   mergeDismissed,
   publishDismissed,
   REVIEW_DISMISSED_STORAGE_KEY,
+  REVIEW_DISMISSED_STORAGE_PREFIX,
   readDismissed,
   subscribeDismissed,
 } from '../src/client/review-dismissed.ts'
@@ -362,9 +363,9 @@ describe('review dismissal sync', () => {
     const second: string[][] = []
     const offFirst = subscribeDismissed((next) => first.push([...next]))
     const offSecond = subscribeDismissed((next) => second.push([...next]))
-    publishDismissed(new Set(['run-a|live|1']))
-    expect(first.at(-1)).toContain('run-a|live|1')
-    expect(second.at(-1)).toContain('run-a|live|1')
+    publishDismissed(new Set(['run-a|live']))
+    expect(first.at(-1)).toContain('run-a|live')
+    expect(second.at(-1)).toContain('run-a|live')
     const before = first.length
     offFirst()
     publishDismissed(new Set(['run-b|settled|PASS|t']))
@@ -402,8 +403,31 @@ describe('review dismissal sync', () => {
       },
     }
     ROOT.window = { localStorage: store }
-    publishDismissed(new Set(['run-a|live|1']))
-    publishDismissed(new Set(['run-b|live|1']))
-    expect(new Set(readDismissed())).toEqual(new Set(['run-a|live|1', 'run-b|live|1']))
+    publishDismissed(new Set(['run-a|live']))
+    publishDismissed(new Set(['run-b|live']))
+    expect(new Set(readDismissed())).toEqual(new Set(['run-a|live', 'run-b|live']))
+  })
+
+  it('upgrades a legacy attempt-bearing live dismissal on read', () => {
+    const values = new Map<string, string>()
+    values.set(`${REVIEW_DISMISSED_STORAGE_PREFIX}run-42|live|1`, '1')
+    let legacy: string | null = JSON.stringify(['run-7|waiting|2'])
+    ROOT.window = {
+      localStorage: {
+        get length() {
+          return values.size
+        },
+        key: (index: number) => [...values.keys()][index] ?? null,
+        getItem: (key: string) =>
+          key === REVIEW_DISMISSED_STORAGE_KEY ? legacy : (values.get(key) ?? null),
+        setItem: (key: string, value: string) => values.set(key, value),
+        removeItem: (key: string) => values.delete(key),
+        clear: () => {
+          values.clear()
+          legacy = null
+        },
+      },
+    }
+    expect(new Set(readDismissed())).toEqual(new Set(['run-42|live', 'run-7|waiting']))
   })
 })

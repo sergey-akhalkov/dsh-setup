@@ -43,6 +43,15 @@ explicit clamped top, left, width, and max-height values and MUST NOT rely on CS
 - **WHEN** the item opens at any header width
 - **THEN** the panel is a child of the document body and receives explicit clamped top, left, width, and max-height values measured from the trigger, updated on resize and scroll, staying inside the viewport
 
+### Requirement: Live review route response shape
+
+The live review route SHALL return `{ live, due, settled }` for every successful request form, and each array SHALL be present even when empty.
+
+#### Scenario: An empty feed keeps all three arrays
+
+- **WHEN** no review is live, due, or settled for the requested sessions
+- **THEN** the response carries three empty arrays and omits no key
+
 ### Requirement: Review panel rows
 
 The popover SHALL list the visible reviews newest-first by run start time, including due units. Each
