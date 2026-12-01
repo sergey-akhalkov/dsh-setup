@@ -3007,14 +3007,13 @@ export async function publishReviewOutcome(
         previous = undefined
       }
       // Keep a same-directory copy of a replaced approval: rollback restores it
-      // by rename, which needs no free space on a full device.
+      // by rename, which needs no free space on a full device. The name carries
+      // this publication's time so two attempts never collide.
       if (previous !== undefined) {
+        const staged = `${relative}.${published.time}.orig`
         try {
-          await link(
-            join(input.context.workspace, relative),
-            join(input.context.workspace, `${relative}.orig`),
-          )
-          stagedBackups.push(`${relative}.orig`)
+          await link(join(input.context.workspace, relative), join(input.context.workspace, staged))
+          stagedBackups.push(staged)
         } catch {
           // Degrade to the saved bytes below when the filesystem cannot link.
         }

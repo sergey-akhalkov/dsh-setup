@@ -513,14 +513,17 @@ export class ReviewScheduler {
         if (approvalTime !== undefined && currentTime !== approvalTime) continue
       }
       // A staged same-directory copy restores by rename: no write is needed on
-      // a full device.
-      try {
-        await rename(join(entry.workspace, `${restore.path}.orig`), target)
-        restored.add(restore.path)
-        continue
-      } catch {
-        // No staged copy: fall back to the saved bytes below.
+      // a full device. Try this attempt's time-named copy, then the legacy name.
+      for (const staged of [`${restore.path}.${approvalTime ?? ''}.orig`, `${restore.path}.orig`]) {
+        try {
+          await rename(join(entry.workspace, staged), target)
+          restored.add(restore.path)
+          break
+        } catch {
+          // No staged copy under this name.
+        }
       }
+      if (restored.has(restore.path)) continue
       // Restore atomically: a failed in-place write under disk pressure must not
       // truncate the previous evidence.
       const temporary = `${target}.restore`
