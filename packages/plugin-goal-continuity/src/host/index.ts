@@ -3658,7 +3658,7 @@ function planHeadings(workspace: string, change: string): PlanHeading[] | undefi
         plainTitle.replace(/\([^()]*\)/gu, ' '),
       )?.[2] ??
       // A trailing declaration after a backticked token is metadata, not prose.
-      /`[^`]*`\s*[,;]\s*mode:\s*(read|write)(?=[\s,;)]|$)/iu.exec(title)?.[1]
+      /`[^`]*`\s*[,;]\s*mode:\s*(read|write)(?=[\s,;)]|$)/iu.exec(title.replace(/"[^"]*"/gu, ' '))?.[1]
     let mode: 'read' | 'write' = unquotedMode?.toLowerCase() === 'read' ? 'read' : 'write'
     for (const match of title.matchAll(/`([^`]+)`/gu)) {
       const token = headingToken(match[1] ?? '')
