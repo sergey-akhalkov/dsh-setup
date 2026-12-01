@@ -11748,6 +11748,9 @@ window.__ModuleLoader__.load({
       "panel.copied": "Copied",
       "panel.dismiss": "Dismiss review",
       "panel.clear": "Clear finished",
+      "panel.group.live": "Live",
+      "panel.group.due": "Due",
+      "panel.group.finished": "Finished",
       "panel.empty": "No reviews yet",
       "panel.aria": "Reviews",
       "panel.listAria": "Reviews, newest first"
@@ -14537,6 +14540,24 @@ window.__ModuleLoader__.load({
         setOpen(next);
         if (!next) setExpandedKey(void 0);
       }, []);
+      const closeTimerRef = (0, import_react9.useRef)(void 0);
+      const hoverOpen = () => {
+        clearTimeout(closeTimerRef.current);
+        if (!open) changeOpen(true);
+      };
+      const hoverClose = () => {
+        clearTimeout(closeTimerRef.current);
+        closeTimerRef.current = setTimeout(() => {
+          const menu = menuRef.current;
+          const active = typeof document === "undefined" ? null : document.activeElement;
+          if (menu !== null && active !== null && menu.contains(active)) return;
+          changeOpen(false);
+        }, 200);
+      };
+      const groupOf = (entry) => entry.state === "settled" ? "finished" : entry.state === "due" ? "due" : "live";
+      const liveCount = rows.filter((entry) => groupOf(entry) === "live").length;
+      const dueCount = rows.filter((entry) => groupOf(entry) === "due").length;
+      const finishedCount = rows.filter((entry) => groupOf(entry) === "finished").length;
       (0, import_react9.useEffect)(() => {
         const apply2 = (next) => {
           const set3 = new Set(next);
@@ -14719,178 +14740,202 @@ window.__ModuleLoader__.load({
       const statusChip = (entry) => {
         const row = reviewRowView(entry, t);
         return /* @__PURE__ */ (0, import_jsx_runtime13.jsxs)("span", { className: "dsh-wf-reviews-chip", "data-status": row.status, children: [
-          row.spinner ? /* @__PURE__ */ (0, import_jsx_runtime13.jsx)(import_dsh_client_ui_primitives11.StateDot, { state: "ongoing", size: 12 }) : null,
-          row.status === "waiting" ? /* @__PURE__ */ (0, import_jsx_runtime13.jsx)("span", { className: "dsh-wf-reviews-ring", "aria-hidden": "true" }) : null,
+          /* @__PURE__ */ (0, import_jsx_runtime13.jsx)("span", { className: "dsh-wf-reviews-dot", "data-status": row.status, "aria-hidden": "true" }),
           /* @__PURE__ */ (0, import_jsx_runtime13.jsx)("span", { children: row.statusLabel })
         ] });
       };
-      return view.count === 0 ? null : /* @__PURE__ */ (0, import_jsx_runtime13.jsxs)("div", { className: "dsh-wf-reviews", ref: rootRef, children: [
-        /* @__PURE__ */ (0, import_jsx_runtime13.jsx)("style", { children: PANEL_CSS }),
-        /* @__PURE__ */ (0, import_jsx_runtime13.jsx)(import_dsh_client_ui_primitives11.Tooltip, { label: view.label, disabled: open, delayMs: 500, portal: true, side: "bottom", children: /* @__PURE__ */ (0, import_jsx_runtime13.jsxs)(
-          import_dsh_client_ui_primitives11.Button,
-          {
-            ref: triggerRef,
-            type: "button",
-            className: "dsh-wf-reviews-trigger",
-            "aria-haspopup": "dialog",
-            "aria-expanded": open,
-            "aria-controls": open ? panelId : void 0,
-            "aria-label": view.label,
-            "aria-describedby": view.spinner ? activityId : void 0,
-            onClick: () => changeOpen(!open),
-            onKeyDown: (event) => {
-              if (event.key === "Enter") {
-                event.preventDefault();
-                changeOpen(!open);
-                return;
-              }
-              if (event.key === "ArrowDown") {
-                event.preventDefault();
-                changeOpen(true);
-                focusFirstRow();
-                return;
-              }
-              if (event.key !== "Tab" || !open) return;
-              const menu = menuRef.current;
-              if (menu === null) return;
-              const focusables = focusableButtons(menu);
-              event.preventDefault();
-              if (focusables.length === 0) {
-                menu.focus();
-                return;
-              }
-              const target = event.shiftKey ? focusables[focusables.length - 1] : focusables[0];
-              target?.focus();
-            },
-            children: [
-              /* @__PURE__ */ (0, import_jsx_runtime13.jsxs)("span", { className: "dsh-wf-reviews-activity", "aria-hidden": "true", children: [
-                /* @__PURE__ */ (0, import_jsx_runtime13.jsx)(
-                  import_dsh_client_ui_primitives11.IconChecklistOutlineRegular,
-                  {
-                    size: 14,
-                    className: view.spinner ? "dsh-wf-reviews-compact-icon" : void 0
+      return view.count === 0 ? null : /* @__PURE__ */ (0, import_jsx_runtime13.jsxs)(
+        "div",
+        {
+          className: "dsh-wf-reviews",
+          ref: rootRef,
+          onPointerEnter: hoverOpen,
+          onPointerLeave: hoverClose,
+          children: [
+            /* @__PURE__ */ (0, import_jsx_runtime13.jsx)("style", { children: PANEL_CSS }),
+            /* @__PURE__ */ (0, import_jsx_runtime13.jsx)(import_dsh_client_ui_primitives11.Tooltip, { label: view.label, disabled: open, delayMs: 500, portal: true, side: "bottom", children: /* @__PURE__ */ (0, import_jsx_runtime13.jsxs)(
+              import_dsh_client_ui_primitives11.Button,
+              {
+                ref: triggerRef,
+                type: "button",
+                className: "dsh-wf-reviews-trigger",
+                "aria-haspopup": "dialog",
+                "aria-expanded": open,
+                "aria-controls": open ? panelId : void 0,
+                "aria-label": view.label,
+                "aria-describedby": view.spinner ? activityId : void 0,
+                onClick: () => changeOpen(!open),
+                onKeyDown: (event) => {
+                  if (event.key === "Enter") {
+                    event.preventDefault();
+                    changeOpen(!open);
+                    return;
                   }
-                ),
-                view.spinner ? /* @__PURE__ */ (0, import_jsx_runtime13.jsx)(import_dsh_client_ui_primitives11.StateDot, { state: "ongoing", className: "dsh-wf-reviews-live-dot" }) : null
-              ] }),
-              /* @__PURE__ */ (0, import_jsx_runtime13.jsx)("span", { className: "dsh-wf-reviews-count", children: view.text })
-            ]
-          }
-        ) }),
-        view.spinner ? /* @__PURE__ */ (0, import_jsx_runtime13.jsx)("span", { id: activityId, hidden: true, children: view.starting > 0 ? t("panel.status.starting") : t("panel.status.running") }) : null,
-        open && placement !== void 0 && typeof document !== "undefined" ? (0, import_react_dom2.createPortal)(
-          /* @__PURE__ */ (0, import_jsx_runtime13.jsxs)(
-            import_dsh_client_ui_primitives11.MenuSurface,
-            {
-              ref: menuRef,
-              className: "dsh-wf-reviews-menu",
-              style: {
-                top: placement.top,
-                left: placement.left,
-                width: placement.width,
-                maxHeight: placement.maxHeight
-              },
-              role: "dialog",
-              tabIndex: -1,
-              "aria-label": t("panel.aria"),
-              onKeyDown: onMenuKeyDown,
-              "data-workflows-reviews-panel": "",
-              children: [
-                /* @__PURE__ */ (0, import_jsx_runtime13.jsx)("ul", { id: panelId, className: "dsh-wf-reviews-body", "aria-label": t("panel.listAria"), children: rows.length === 0 ? /* @__PURE__ */ (0, import_jsx_runtime13.jsx)("li", { className: "dsh-wf-reviews-empty", children: t("panel.empty") }) : rows.map((entry, index2) => {
-                  const key = entryKey(entry);
-                  const row = reviewRowView(entry, t);
-                  const expanded = expandedKey === key;
-                  const detailId = `${panelId}-${String(index2)}`;
-                  return /* @__PURE__ */ (0, import_jsx_runtime13.jsxs)("li", { className: "dsh-wf-reviews-item", children: [
-                    /* @__PURE__ */ (0, import_jsx_runtime13.jsxs)("div", { className: "dsh-wf-reviews-row-line", children: [
-                      /* @__PURE__ */ (0, import_jsx_runtime13.jsxs)(
-                        import_dsh_client_ui_primitives11.Button,
-                        {
-                          type: "button",
-                          className: "dsh-wf-reviews-row",
-                          "data-review-row": "",
-                          "aria-expanded": expanded,
-                          "aria-controls": detailId,
-                          onClick: () => setExpandedKey(expanded ? void 0 : key),
-                          children: [
-                            /* @__PURE__ */ (0, import_jsx_runtime13.jsxs)("span", { className: "dsh-wf-reviews-main", children: [
-                              /* @__PURE__ */ (0, import_jsx_runtime13.jsx)("span", { className: "dsh-wf-reviews-title", title: row.title, children: row.title }),
-                              /* @__PURE__ */ (0, import_jsx_runtime13.jsx)("span", { className: "dsh-wf-reviews-secondary", title: row.secondary, children: row.secondary })
-                            ] }),
-                            statusChip(entry),
-                            /* @__PURE__ */ (0, import_jsx_runtime13.jsx)(
-                              import_dsh_client_ui_primitives11.IconChevronDownOutlineRegular,
-                              {
-                                size: 12,
-                                className: expanded ? "dsh-wf-reviews-chevron dsh-wf-reviews-chevron-open" : "dsh-wf-reviews-chevron"
-                              }
-                            )
-                          ]
-                        }
-                      ),
-                      /* @__PURE__ */ (0, import_jsx_runtime13.jsx)(
-                        import_dsh_client_ui_primitives11.Button,
-                        {
-                          type: "button",
-                          className: "dsh-wf-reviews-dismiss",
-                          "aria-label": `${t("panel.dismiss")}: ${row.title}`,
-                          title: t("panel.dismiss"),
-                          onClick: () => dismiss(entry),
-                          children: /* @__PURE__ */ (0, import_jsx_runtime13.jsx)(import_dsh_client_ui_primitives11.IconCloseOutlineRegular, { size: 12 })
-                        }
-                      )
-                    ] }),
-                    /* @__PURE__ */ (0, import_jsx_runtime13.jsxs)(
-                      "section",
+                  if (event.key === "ArrowDown") {
+                    event.preventDefault();
+                    changeOpen(true);
+                    focusFirstRow();
+                    return;
+                  }
+                  if (event.key !== "Tab" || !open) return;
+                  const menu = menuRef.current;
+                  if (menu === null) return;
+                  const focusables = focusableButtons(menu);
+                  event.preventDefault();
+                  if (focusables.length === 0) {
+                    menu.focus();
+                    return;
+                  }
+                  const target = event.shiftKey ? focusables[focusables.length - 1] : focusables[0];
+                  target?.focus();
+                },
+                children: [
+                  /* @__PURE__ */ (0, import_jsx_runtime13.jsxs)("span", { className: "dsh-wf-reviews-activity", "aria-hidden": "true", children: [
+                    /* @__PURE__ */ (0, import_jsx_runtime13.jsx)(
+                      import_dsh_client_ui_primitives11.IconChecklistOutlineRegular,
                       {
-                        id: detailId,
-                        className: "dsh-wf-reviews-detail",
-                        "aria-label": row.title,
-                        hidden: !expanded,
-                        children: [
-                          row.summary === void 0 ? null : /* @__PURE__ */ (0, import_jsx_runtime13.jsx)("p", { className: "dsh-wf-reviews-summary", children: row.summary }),
-                          row.classes === void 0 ? null : /* @__PURE__ */ (0, import_jsx_runtime13.jsx)("p", { className: "dsh-wf-reviews-classes", children: row.classes }),
-                          entry.state === "settled" ? null : entry.state === "due" ? /* @__PURE__ */ (0, import_jsx_runtime13.jsxs)(import_jsx_runtime13.Fragment, { children: [
-                            /* @__PURE__ */ (0, import_jsx_runtime13.jsxs)("div", { className: "dsh-wf-reviews-prompt-head", children: [
-                              /* @__PURE__ */ (0, import_jsx_runtime13.jsx)("span", { children: t("panel.startCommand") }),
-                              /* @__PURE__ */ (0, import_jsx_runtime13.jsx)(
-                                import_dsh_client_ui_primitives11.Button,
-                                {
-                                  type: "button",
-                                  className: "dsh-wf-reviews-copy",
-                                  onClick: () => copyPrompt(row.command ?? "", key),
-                                  children: copiedKey === key ? t("panel.copied") : t("panel.copy")
-                                }
-                              )
-                            ] }),
-                            /* @__PURE__ */ (0, import_jsx_runtime13.jsx)("pre", { className: "dsh-wf-reviews-prompt", children: row.command })
-                          ] }) : /* @__PURE__ */ (0, import_jsx_runtime13.jsxs)(import_jsx_runtime13.Fragment, { children: [
-                            /* @__PURE__ */ (0, import_jsx_runtime13.jsxs)("div", { className: "dsh-wf-reviews-prompt-head", children: [
-                              /* @__PURE__ */ (0, import_jsx_runtime13.jsx)("span", { children: t("panel.prompt") }),
-                              row.prompt === void 0 ? null : /* @__PURE__ */ (0, import_jsx_runtime13.jsx)(
-                                import_dsh_client_ui_primitives11.Button,
-                                {
-                                  type: "button",
-                                  className: "dsh-wf-reviews-copy",
-                                  onClick: () => copyPrompt(row.prompt ?? "", key),
-                                  children: copiedKey === key ? t("panel.copied") : t("panel.copy")
-                                }
-                              )
-                            ] }),
-                            /* @__PURE__ */ (0, import_jsx_runtime13.jsx)("pre", { className: "dsh-wf-reviews-prompt", children: row.prompt ?? t("panel.promptPending") })
-                          ] })
-                        ]
+                        size: 14,
+                        className: view.spinner ? "dsh-wf-reviews-compact-icon" : void 0
                       }
-                    )
-                  ] }, key);
-                }) }),
-                finished.length === 0 ? null : /* @__PURE__ */ (0, import_jsx_runtime13.jsx)("div", { className: "dsh-wf-reviews-footer", children: /* @__PURE__ */ (0, import_jsx_runtime13.jsx)(import_dsh_client_ui_primitives11.Button, { type: "button", className: "dsh-wf-reviews-clear", onClick: clearFinished, children: t("panel.clear") }) })
-              ]
-            }
-          ),
-          document.body
-        ) : null
-      ] });
+                    ),
+                    view.spinner ? /* @__PURE__ */ (0, import_jsx_runtime13.jsx)(import_dsh_client_ui_primitives11.StateDot, { state: "ongoing", className: "dsh-wf-reviews-live-dot" }) : null
+                  ] }),
+                  /* @__PURE__ */ (0, import_jsx_runtime13.jsx)("span", { className: "dsh-wf-reviews-count", children: view.text })
+                ]
+              }
+            ) }),
+            view.spinner ? /* @__PURE__ */ (0, import_jsx_runtime13.jsx)("span", { id: activityId, hidden: true, children: view.starting > 0 ? t("panel.status.starting") : t("panel.status.running") }) : null,
+            open && placement !== void 0 && typeof document !== "undefined" ? (0, import_react_dom2.createPortal)(
+              /* @__PURE__ */ (0, import_jsx_runtime13.jsx)(
+                import_dsh_client_ui_primitives11.MenuSurface,
+                {
+                  ref: menuRef,
+                  className: "dsh-wf-reviews-menu",
+                  style: {
+                    top: placement.top,
+                    left: placement.left,
+                    width: placement.width,
+                    maxHeight: placement.maxHeight
+                  },
+                  role: "dialog",
+                  tabIndex: -1,
+                  "aria-label": t("panel.aria"),
+                  onKeyDown: onMenuKeyDown,
+                  onPointerEnter: hoverOpen,
+                  onPointerLeave: hoverClose,
+                  "data-workflows-reviews-panel": "",
+                  children: /* @__PURE__ */ (0, import_jsx_runtime13.jsx)("ul", { id: panelId, className: "dsh-wf-reviews-body", "aria-label": t("panel.listAria"), children: rows.length === 0 ? /* @__PURE__ */ (0, import_jsx_runtime13.jsx)("li", { className: "dsh-wf-reviews-empty", children: t("panel.empty") }) : rows.flatMap((entry, index2) => {
+                    const key = entryKey(entry);
+                    const row = reviewRowView(entry, t);
+                    const expanded = expandedKey === key;
+                    const detailId = `${panelId}-${String(index2)}`;
+                    const previous = index2 === 0 ? void 0 : rows[index2 - 1];
+                    const group = previous === void 0 || groupOf(previous) !== groupOf(entry) ? groupOf(entry) : void 0;
+                    return [
+                      group === void 0 ? null : /* @__PURE__ */ (0, import_jsx_runtime13.jsxs)("li", { className: "dsh-wf-reviews-group", children: [
+                        /* @__PURE__ */ (0, import_jsx_runtime13.jsx)("span", { children: group === "live" ? t("panel.group.live") : group === "due" ? t("panel.group.due") : t("panel.group.finished") }),
+                        /* @__PURE__ */ (0, import_jsx_runtime13.jsx)("span", { className: "dsh-wf-reviews-group-count", children: group === "live" ? liveCount : group === "due" ? dueCount : finishedCount }),
+                        group === "finished" ? /* @__PURE__ */ (0, import_jsx_runtime13.jsx)(
+                          import_dsh_client_ui_primitives11.Button,
+                          {
+                            type: "button",
+                            className: "dsh-wf-reviews-clear",
+                            onClick: clearFinished,
+                            children: t("panel.clear")
+                          }
+                        ) : null
+                      ] }, `${key}-group`),
+                      /* @__PURE__ */ (0, import_jsx_runtime13.jsxs)("li", { className: "dsh-wf-reviews-item", children: [
+                        /* @__PURE__ */ (0, import_jsx_runtime13.jsxs)("div", { className: "dsh-wf-reviews-row-line", children: [
+                          /* @__PURE__ */ (0, import_jsx_runtime13.jsxs)(
+                            import_dsh_client_ui_primitives11.Button,
+                            {
+                              type: "button",
+                              className: "dsh-wf-reviews-row",
+                              "data-review-row": "",
+                              "aria-expanded": expanded,
+                              "aria-controls": detailId,
+                              onClick: () => setExpandedKey(expanded ? void 0 : key),
+                              children: [
+                                /* @__PURE__ */ (0, import_jsx_runtime13.jsxs)("span", { className: "dsh-wf-reviews-main", children: [
+                                  /* @__PURE__ */ (0, import_jsx_runtime13.jsx)("span", { className: "dsh-wf-reviews-title", title: row.title, children: row.title }),
+                                  /* @__PURE__ */ (0, import_jsx_runtime13.jsx)("span", { className: "dsh-wf-reviews-secondary", title: row.secondary, children: row.secondary })
+                                ] }),
+                                statusChip(entry),
+                                /* @__PURE__ */ (0, import_jsx_runtime13.jsx)(
+                                  import_dsh_client_ui_primitives11.IconChevronDownOutlineRegular,
+                                  {
+                                    size: 12,
+                                    className: expanded ? "dsh-wf-reviews-chevron dsh-wf-reviews-chevron-open" : "dsh-wf-reviews-chevron"
+                                  }
+                                )
+                              ]
+                            }
+                          ),
+                          /* @__PURE__ */ (0, import_jsx_runtime13.jsx)(
+                            import_dsh_client_ui_primitives11.Button,
+                            {
+                              type: "button",
+                              className: "dsh-wf-reviews-dismiss",
+                              "aria-label": `${t("panel.dismiss")}: ${row.title}`,
+                              title: t("panel.dismiss"),
+                              onClick: () => dismiss(entry),
+                              children: /* @__PURE__ */ (0, import_jsx_runtime13.jsx)(import_dsh_client_ui_primitives11.IconCloseOutlineRegular, { size: 12 })
+                            }
+                          )
+                        ] }),
+                        /* @__PURE__ */ (0, import_jsx_runtime13.jsxs)(
+                          "section",
+                          {
+                            id: detailId,
+                            className: "dsh-wf-reviews-detail",
+                            "aria-label": row.title,
+                            hidden: !expanded,
+                            children: [
+                              row.summary === void 0 ? null : /* @__PURE__ */ (0, import_jsx_runtime13.jsx)("p", { className: "dsh-wf-reviews-summary", children: row.summary }),
+                              row.classes === void 0 ? null : /* @__PURE__ */ (0, import_jsx_runtime13.jsx)("p", { className: "dsh-wf-reviews-classes", children: row.classes }),
+                              entry.state === "settled" ? null : entry.state === "due" ? /* @__PURE__ */ (0, import_jsx_runtime13.jsxs)(import_jsx_runtime13.Fragment, { children: [
+                                /* @__PURE__ */ (0, import_jsx_runtime13.jsxs)("div", { className: "dsh-wf-reviews-prompt-head", children: [
+                                  /* @__PURE__ */ (0, import_jsx_runtime13.jsx)("span", { children: t("panel.startCommand") }),
+                                  /* @__PURE__ */ (0, import_jsx_runtime13.jsx)(
+                                    import_dsh_client_ui_primitives11.Button,
+                                    {
+                                      type: "button",
+                                      className: "dsh-wf-reviews-copy",
+                                      onClick: () => copyPrompt(row.command ?? "", key),
+                                      children: copiedKey === key ? t("panel.copied") : t("panel.copy")
+                                    }
+                                  )
+                                ] }),
+                                /* @__PURE__ */ (0, import_jsx_runtime13.jsx)("pre", { className: "dsh-wf-reviews-prompt", children: row.command })
+                              ] }) : /* @__PURE__ */ (0, import_jsx_runtime13.jsxs)(import_jsx_runtime13.Fragment, { children: [
+                                /* @__PURE__ */ (0, import_jsx_runtime13.jsxs)("div", { className: "dsh-wf-reviews-prompt-head", children: [
+                                  /* @__PURE__ */ (0, import_jsx_runtime13.jsx)("span", { children: t("panel.prompt") }),
+                                  row.prompt === void 0 ? null : /* @__PURE__ */ (0, import_jsx_runtime13.jsx)(
+                                    import_dsh_client_ui_primitives11.Button,
+                                    {
+                                      type: "button",
+                                      className: "dsh-wf-reviews-copy",
+                                      onClick: () => copyPrompt(row.prompt ?? "", key),
+                                      children: copiedKey === key ? t("panel.copied") : t("panel.copy")
+                                    }
+                                  )
+                                ] }),
+                                /* @__PURE__ */ (0, import_jsx_runtime13.jsx)("pre", { className: "dsh-wf-reviews-prompt", children: row.prompt ?? t("panel.promptPending") })
+                              ] })
+                            ]
+                          }
+                        )
+                      ] }, key)
+                    ];
+                  }) })
+                }
+              ),
+              document.body
+            ) : null
+          ]
+        }
+      );
     }
     function entryKey(entry) {
       if (entry.state === "due") {
@@ -15064,12 +15109,34 @@ window.__ModuleLoader__.load({
     .dsh-wf-reviews-chip[data-status='PASS'] { color: var(--dsw-alias-state-success-primary); }
     .dsh-wf-reviews-chip[data-status='FINDINGS'] { color: var(--dsw-alias-state-warn-primary); }
     .dsh-wf-reviews-chip[data-status='ERROR'] { color: var(--dsw-alias-state-error-primary); }
-    .dsh-wf-reviews-ring {
-      box-sizing: border-box;
-      width: 10px;
-      height: 10px;
-      border: 1.5px dashed currentColor;
+    .dsh-wf-reviews-chip[data-status='running'],
+    .dsh-wf-reviews-chip[data-status='starting'] { color: var(--dsw-alias-state-business-primary); }
+    .dsh-wf-reviews-chip[data-status='waiting'] { color: var(--dsw-alias-label-tertiary); }
+    .dsh-wf-reviews-chip[data-status='due'] { color: var(--dsw-alias-state-warn-primary); }
+    .dsh-wf-reviews-dot {
+      width: 8px;
+      height: 8px;
       border-radius: 50%;
+      background: currentColor;
+      flex: none;
+    }
+    .dsh-wf-reviews-group {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      padding: 6px 6px 2px;
+      color: var(--dsw-alias-label-tertiary);
+      font-size: 11px;
+      font-weight: 600;
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
+    }
+    .dsh-wf-reviews-group-count { color: var(--dsw-alias-label-tertiary); }
+    .dsh-wf-reviews-group .dsh-wf-reviews-clear {
+      margin-left: auto;
+      letter-spacing: 0;
+      font-weight: 400;
+      text-transform: none;
     }
     .dsh-wf-reviews-chevron {
       flex: none;

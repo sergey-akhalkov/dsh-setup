@@ -92,6 +92,26 @@ export function ReviewsControl(props: {
     if (!next) setExpandedKey(undefined)
   }, [])
 
+  const closeTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+  const hoverOpen = (): void => {
+    clearTimeout(closeTimerRef.current)
+    if (!open) changeOpen(true)
+  }
+  const hoverClose = (): void => {
+    clearTimeout(closeTimerRef.current)
+    closeTimerRef.current = setTimeout(() => {
+      const menu = menuRef.current
+      const active = typeof document === 'undefined' ? null : document.activeElement
+      if (menu !== null && active !== null && menu.contains(active)) return
+      changeOpen(false)
+    }, 200)
+  }
+  const groupOf = (entry: (typeof rows)[number]): 'live' | 'due' | 'finished' =>
+    entry.state === 'settled' ? 'finished' : entry.state === 'due' ? 'due' : 'live'
+  const liveCount = rows.filter((entry) => groupOf(entry) === 'live').length
+  const dueCount = rows.filter((entry) => groupOf(entry) === 'due').length
+  const finishedCount = rows.filter((entry) => groupOf(entry) === 'finished').length
+
   // Another mounted header control (or another tab) applies the same merged set.
   useEffect(() => {
     const apply = (next: readonly string[]): void => {
@@ -329,17 +349,19 @@ export function ReviewsControl(props: {
     const row = reviewRowView(entry, t)
     return (
       <span className="dsh-wf-reviews-chip" data-status={row.status}>
-        {row.spinner ? <StateDot state="ongoing" size={12} /> : null}
-        {row.status === 'waiting' ? (
-          <span className="dsh-wf-reviews-ring" aria-hidden="true" />
-        ) : null}
+        <span className="dsh-wf-reviews-dot" data-status={row.status} aria-hidden="true" />
         <span>{row.statusLabel}</span>
       </span>
     )
   }
 
   return view.count === 0 ? null : (
-    <div className="dsh-wf-reviews" ref={rootRef}>
+    <div
+      className="dsh-wf-reviews"
+      ref={rootRef}
+      onPointerEnter={hoverOpen}
+      onPointerLeave={hoverClose}
+    >
       <style>{PANEL_CSS}</style>
       <Tooltip label={view.label} disabled={open} delayMs={500} portal side="bottom">
         <Button
@@ -409,18 +431,52 @@ export function ReviewsControl(props: {
               tabIndex={-1}
               aria-label={t('panel.aria')}
               onKeyDown={onMenuKeyDown}
+              onPointerEnter={hoverOpen}
+              onPointerLeave={hoverClose}
               data-workflows-reviews-panel=""
             >
               <ul id={panelId} className="dsh-wf-reviews-body" aria-label={t('panel.listAria')}>
                 {rows.length === 0 ? (
                   <li className="dsh-wf-reviews-empty">{t('panel.empty')}</li>
                 ) : (
-                  rows.map((entry, index) => {
+                  rows.flatMap((entry, index) => {
                     const key = entryKey(entry)
                     const row = reviewRowView(entry, t)
                     const expanded = expandedKey === key
                     const detailId = `${panelId}-${String(index)}`
-                    return (
+                    const previous = index === 0 ? undefined : rows[index - 1]
+                    const group =
+                      previous === undefined || groupOf(previous) !== groupOf(entry)
+                        ? groupOf(entry)
+                        : undefined
+                    return [
+                      group === undefined ? null : (
+                        <li className="dsh-wf-reviews-group" key={`${key}-group`}>
+                          <span>
+                            {group === 'live'
+                              ? t('panel.group.live')
+                              : group === 'due'
+                                ? t('panel.group.due')
+                                : t('panel.group.finished')}
+                          </span>
+                          <span className="dsh-wf-reviews-group-count">
+                            {group === 'live'
+                              ? liveCount
+                              : group === 'due'
+                                ? dueCount
+                                : finishedCount}
+                          </span>
+                          {group === 'finished' ? (
+                            <Button
+                              type="button"
+                              className="dsh-wf-reviews-clear"
+                              onClick={clearFinished}
+                            >
+                              {t('panel.clear')}
+                            </Button>
+                          ) : null}
+                        </li>
+                      ),
                       <li className="dsh-wf-reviews-item" key={key}>
                         <div className="dsh-wf-reviews-row-line">
                           <Button
@@ -505,18 +561,11 @@ export function ReviewsControl(props: {
                             </>
                           )}
                         </section>
-                      </li>
-                    )
+                      </li>,
+                    ]
                   })
                 )}
               </ul>
-              {finished.length === 0 ? null : (
-                <div className="dsh-wf-reviews-footer">
-                  <Button type="button" className="dsh-wf-reviews-clear" onClick={clearFinished}>
-                    {t('panel.clear')}
-                  </Button>
-                </div>
-              )}
             </MenuSurface>,
             document.body,
           )
@@ -712,12 +761,34 @@ const PANEL_CSS = `
 .dsh-wf-reviews-chip[data-status='PASS'] { color: var(--dsw-alias-state-success-primary); }
 .dsh-wf-reviews-chip[data-status='FINDINGS'] { color: var(--dsw-alias-state-warn-primary); }
 .dsh-wf-reviews-chip[data-status='ERROR'] { color: var(--dsw-alias-state-error-primary); }
-.dsh-wf-reviews-ring {
-  box-sizing: border-box;
-  width: 10px;
-  height: 10px;
-  border: 1.5px dashed currentColor;
+.dsh-wf-reviews-chip[data-status='running'],
+.dsh-wf-reviews-chip[data-status='starting'] { color: var(--dsw-alias-state-business-primary); }
+.dsh-wf-reviews-chip[data-status='waiting'] { color: var(--dsw-alias-label-tertiary); }
+.dsh-wf-reviews-chip[data-status='due'] { color: var(--dsw-alias-state-warn-primary); }
+.dsh-wf-reviews-dot {
+  width: 8px;
+  height: 8px;
   border-radius: 50%;
+  background: currentColor;
+  flex: none;
+}
+.dsh-wf-reviews-group {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 6px 2px;
+  color: var(--dsw-alias-label-tertiary);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+.dsh-wf-reviews-group-count { color: var(--dsw-alias-label-tertiary); }
+.dsh-wf-reviews-group .dsh-wf-reviews-clear {
+  margin-left: auto;
+  letter-spacing: 0;
+  font-weight: 400;
+  text-transform: none;
 }
 .dsh-wf-reviews-chevron {
   flex: none;

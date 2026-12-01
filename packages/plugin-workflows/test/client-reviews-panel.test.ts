@@ -453,6 +453,24 @@ function due(overrides: Record<string, unknown> = {}): Record<string, unknown> {
 }
 
 describe('review panel interaction', () => {
+  it('opens the panel on hover', () => {
+    const document = fakeDocument()
+    ROOT.document = document
+    const runtime = createRuntime(document)
+    const module = runtime.load()
+    const control = module.ReviewsControl as (props: Record<string, unknown>) => unknown
+    const entries: Record<string, unknown>[] = [review()]
+    const render = (): unknown => control({ entries, t })
+    let tree = runtime.flush(render)
+    const seat = byClass(tree, 'dsh-wf-reviews')[0] as unknown as {
+      props: Record<string, unknown>
+    }
+    expect(hasPanel(tree)).toBe(false)
+    ;(seat.props.onPointerEnter as (() => void) | undefined)?.()
+    tree = runtime.flush(render)
+    expect(hasPanel(tree)).toBe(true)
+  })
+
   it('opens on click or ArrowDown and closes on Escape or an outside pointer', () => {
     const document = fakeDocument()
     ROOT.document = document

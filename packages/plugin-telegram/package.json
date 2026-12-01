@@ -1,6 +1,6 @@
 {
   "name": "@dsh-setup/plugin-telegram",
-  "version": "1.0.3",
+  "version": "1.0.4",
   "description": "Telegram bridge: one private forum group with a topic per root session, streamed assistant messages and error notices, questions and approvals with inline keyboards, remote prompts, /stop, and durable journaled admission",
   "license": "MIT",
   "icon": "./icon.svg",
