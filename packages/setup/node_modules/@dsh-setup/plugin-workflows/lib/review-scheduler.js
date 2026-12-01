@@ -203,8 +203,17 @@ export class ReviewScheduler {
                 continue;
             // Never overwrite a successor's newer approval: only restore while the
             // current file still belongs to the attempt being rolled back. A cancelled
-            // replacement may have unlinked the destination, so restore it too.
-            const current = await readFile(target, 'utf8').catch(() => undefined);
+            // replacement may have unlinked the destination, so restore it too. An
+            // unreadable destination is not absent: never overwrite unknown state.
+            let current;
+            try {
+                current = await readFile(target, 'utf8');
+            }
+            catch (error) {
+                if (error.code !== 'ENOENT')
+                    continue;
+                current = undefined;
+            }
             if (current !== undefined) {
                 let currentTime;
                 try {
@@ -951,7 +960,7 @@ export class ReviewScheduler {
         // The fence can land while the record is being verified/written; remove
         // any surviving PASS for the settled run before reporting completion.
         if (this.fenced.has(entry.run.id)) {
-            await this.discardFencedRecord(entry, result.approvalPaths, result.approvalTime, false, result.approvalRestores ?? []);
+            await this.discardFencedRecord(entry, result.approvalPaths, result.approvalTime, result.record?.verdict === 'ERROR', result.approvalRestores ?? []);
             await this.queue.complete(entry, 'discarded');
             return;
         }

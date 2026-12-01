@@ -440,8 +440,15 @@ export class ReviewScheduler {
       if (target === undefined) continue
       // Never overwrite a successor's newer approval: only restore while the
       // current file still belongs to the attempt being rolled back. A cancelled
-      // replacement may have unlinked the destination, so restore it too.
-      const current = await readFile(target, 'utf8').catch(() => undefined)
+      // replacement may have unlinked the destination, so restore it too. An
+      // unreadable destination is not absent: never overwrite unknown state.
+      let current: string | undefined
+      try {
+        current = await readFile(target, 'utf8')
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') continue
+        current = undefined
+      }
       if (current !== undefined) {
         let currentTime: string | undefined
         try {
@@ -1252,7 +1259,7 @@ export class ReviewScheduler {
         entry,
         result.approvalPaths,
         result.approvalTime,
-        false,
+        result.record?.verdict === 'ERROR',
         result.approvalRestores ?? [],
       )
       await this.queue.complete(entry, 'discarded')

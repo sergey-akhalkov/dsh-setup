@@ -1138,6 +1138,19 @@ describe('retained review selection and disk safety', () => {
     expect(entries[0]?.settledAt).toBe('2026-11-18T23:00:00.000Z')
     expect(entries[0]?.definition).toBe('change-intake')
     expect(entries[0]?.title).toBe('Change intake')
+    // The record's own store is the identity a gated flow's due row names; the
+    // producing workflow stays the display identity.
+    expect(entries[0]?.store).toBe('spec-review')
+    const due: ReviewDueEntry = {
+      session: 'session-1',
+      change: 'intake-change',
+      definition: 'spec-review',
+      unit: 'spec',
+      title: 'Whole-spec review',
+      digest: 'a'.repeat(64),
+      command: reviewStartCommand('intake-change', 'spec-review'),
+    }
+    expect(uncoveredDueReviews([due], [], entries)).toEqual([])
   })
 
   it('suppresses a fenced run PASS on a fresh scan', async () => {
