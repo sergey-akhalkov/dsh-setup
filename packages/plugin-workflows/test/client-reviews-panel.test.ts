@@ -3,6 +3,9 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { buildSync } from 'esbuild'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { REVIEW_DISMISSED_STORAGE_PREFIX } from '../src/client/review-dismissed.ts'
+import { reviewSignature } from '../src/client/review-panel-view.ts'
+import type { ReviewEntry } from '../src/client/review-store.ts'
 
 /**
  * The review panel's interaction shell: open/close (click, Escape, outside
@@ -65,7 +68,7 @@ interface FakeDocument {
   removeEventListener(type: string, handler: Listener): void
 }
 
-const ROOT = globalThis as { document?: unknown; navigator?: unknown }
+const ROOT = globalThis as { document?: unknown; navigator?: unknown; window?: unknown }
 
 function fakeNode(
   document: FakeDocument,
@@ -402,6 +405,7 @@ const t = (key: string): string => key
 afterEach(() => {
   delete ROOT.document
   delete ROOT.navigator
+  delete ROOT.window
 })
 
 function review(overrides: Record<string, unknown> = {}): Record<string, unknown> {
@@ -800,6 +804,63 @@ describe('review panel interaction', () => {
       querySelectorAll: () => [lastTrigger, sibling],
     }
     ;(byClass(tree, 'dsh-wf-reviews-dismiss')[0]?.props.onClick as (() => void) | undefined)?.()
+    tree = runtime.flush(render)
+    expect(trigger()).toBeUndefined()
+    expect(hasPanel(tree)).toBe(false)
+    expect(document.activeElement).toBe(sibling)
+  })
+
+  it('moves focus to a surviving header control when another tab dismisses the last row', () => {
+    const document = fakeDocument()
+    ROOT.document = document
+    const values = new Map<string, string>()
+    const windowListeners = new Map<string, Set<Listener>>()
+    ROOT.window = {
+      localStorage: {
+        get length() {
+          return values.size
+        },
+        key: (index: number) => [...values.keys()][index] ?? null,
+        getItem: (key: string) => values.get(key) ?? null,
+        setItem: (key: string, value: string) => {
+          values.set(key, value)
+        },
+        removeItem: (key: string) => {
+          values.delete(key)
+        },
+      },
+      addEventListener: (type: string, handler: Listener) => {
+        const set = windowListeners.get(type) ?? new Set<Listener>()
+        set.add(handler)
+        windowListeners.set(type, set)
+      },
+      removeEventListener: (type: string, handler: Listener) => {
+        windowListeners.get(type)?.delete(handler)
+      },
+    }
+    const runtime = createRuntime(document)
+    const module = runtime.load()
+    const control = module.ReviewsControl as (props: Record<string, unknown>) => unknown
+    const entry = settled()
+    const entries: Record<string, unknown>[] = [entry]
+    const render = (): unknown => control({ entries, t })
+    let tree = runtime.flush(render)
+    const trigger = (): Element | undefined => byClass(tree, 'dsh-wf-reviews-trigger')[0]
+    ;(trigger()?.props.onClick as (() => void) | undefined)?.()
+    tree = runtime.flush(render)
+    // The open panel holds focus on its only row when the other tab acts.
+    expect(document.activeElement?.className).toBe('dsh-wf-reviews-row')
+    const sibling = fakeNode(document, 'dsh-header-other')
+    const seat = (trigger()?.props.ref as { current?: FakeNode } | undefined)?.current
+    if (seat === undefined) throw new Error('the trigger ref is missing')
+    ;(seat as unknown as { parentElement: unknown }).parentElement = {
+      querySelectorAll: () => [seat, sibling],
+    }
+    // The second tab writes its dismissal into the shared per-signature storage
+    // and fires the storage event; the panel applies it through the same path.
+    const key = `${REVIEW_DISMISSED_STORAGE_PREFIX}${reviewSignature(entry as unknown as ReviewEntry)}`
+    values.set(key, String(Date.now()))
+    for (const handler of [...(windowListeners.get('storage') ?? [])]) handler({ key })
     tree = runtime.flush(render)
     expect(trigger()).toBeUndefined()
     expect(hasPanel(tree)).toBe(false)

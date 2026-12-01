@@ -8,6 +8,7 @@ import { currentSpecDigest } from '../src/host/evidence.ts'
 import type { SubagentRunner } from '../src/host/executors.ts'
 import { defaultGit } from '../src/host/git.ts'
 import {
+  portableApprovalPath,
   type ReviewRecord,
   type ReviewRunInput,
   type ReviewRunResult,
@@ -18,6 +19,7 @@ import {
   sectionReviewDigest,
   settleStoredReviewRound,
   writeLocalReviewRecord,
+  writePortableApproval,
 } from '../src/host/review.ts'
 import type { QueueLimits } from '../src/host/review-queue.ts'
 import { ReviewScheduler, type ReviewSettlementStatus } from '../src/host/review-scheduler.ts'
@@ -26,6 +28,12 @@ import {
   discardReviewSnapshot,
   startSnapshotLease,
 } from '../src/host/review-snapshot.ts'
+import {
+  createSettledReviewCache,
+  type ReviewSettledEntry,
+  settled,
+  settledFromRecords,
+} from '../src/host/review-status.ts'
 import { createRun, type WorkflowRun } from '../src/host/runs.ts'
 import { sectionRecordId } from '../src/host/tasks.ts'
 
@@ -1659,6 +1667,164 @@ describe('review scheduler retries and publication', () => {
     // Verification refused the PASS, so the panel must not report one.
     expect(statuses[0]?.state).toBe('failed')
     expect(statuses[0]?.verdict).toBeUndefined()
+    scheduler.dispose()
+  })
+
+  it('keeps a published ERROR observable when a fence lands in the final queue write', async () => {
+    const { root } = await reviewWorkspace()
+    const specDigest = 'a'.repeat(64)
+    const firstTaskId = TASK_ID
+    const secondTaskId = 'abcdef0123456789'
+    const section: SectionReview = {
+      key: '1',
+      title: '1. Engine',
+      recordId: sectionRecordId('1'),
+      covered: [
+        { id: firstTaskId, number: '1.1', text: 'First task' },
+        { id: secondTaskId, number: '1.2', text: 'Second task' },
+      ],
+      unchecked: [],
+    }
+    const digest = sectionReviewDigest(section, specDigest, undefined)
+    const definition = focusedTaskDefinition()
+    const statuses: ReviewSettlementStatus[] = []
+    const retained: ReviewSettledEntry[] = []
+    let releasePersist: (() => void) | undefined
+    const persistGate = new Promise<void>((resolve) => {
+      releasePersist = resolve
+    })
+    let persistEntered: (() => void) | undefined
+    const entered = new Promise<void>((resolve) => {
+      persistEntered = resolve
+    })
+    let pause = false
+    let portableWrites = 0
+    const scheduler = new ReviewScheduler(limitsFor({ maxAttempts: 1 }), {
+      persistRun: async (_workspace, run) => run,
+      discardSnapshot: async () => undefined,
+      // The published ERROR reaches the retained feed before the queue write; the
+      // fence is armed from there so it lands inside the final persistence.
+      onRecordedReview: (workspace, result, stepId) => {
+        const record = result.record
+        if (
+          result.discarded === true ||
+          result.recordPath === undefined ||
+          record?.verdict !== 'ERROR'
+        ) {
+          return
+        }
+        const entry = settled(
+          workspace,
+          {
+            run: result.run,
+            verdict: 'ERROR',
+            findings: 0,
+            classes: [],
+            attempt: record.attempts ?? 1,
+            ...(stepId === undefined ? {} : { stepId }),
+            ...(record.failureClass === undefined ? {} : { failureClass: record.failureClass }),
+            settledAt: Date.parse(record.settledAt ?? record.time),
+          },
+          [definition],
+        )
+        if (entry !== undefined) retained.push(entry)
+        pause = true
+      },
+      persistReviewAttempts: async () => {
+        if (!pause) return
+        pause = false
+        persistEntered?.()
+        await persistGate
+      },
+      onSettled: (status) => {
+        statuses.push(status)
+        // The host's discard filter: a fenced PASS disappears, a published
+        // terminal ERROR stays observable.
+        if (status.state !== 'discarded') return
+        const next = retained.filter(
+          (row) => row.runId !== status.run.id || row.verdict === 'ERROR',
+        )
+        retained.splice(0, retained.length, ...next)
+      },
+    })
+    const request = taskRequestFor(root, specDigest, {
+      context: { workspace: root, values: { name: 'auth', taskId: section.recordId } },
+      prepared: { specDigest, section },
+      runner: {
+        run: async () => ({ childId: 'child-1', completed: true, text: fencedPASS(digest) }),
+      },
+      writePortable: async (workspace, record) => {
+        portableWrites += 1
+        // The first covered task commits its approval; the second fails, which
+        // publishes a terminal ERROR after the first approval was written.
+        if (portableWrites === 1) return writePortableApproval(workspace, record)
+        return { ok: false, error: 'the committed approval store is unavailable' }
+      },
+    })
+    await scheduler.enqueue({
+      workspace: root,
+      run: request.run,
+      request,
+      rule: 'task-review',
+      change: 'auth',
+      taskId: section.recordId,
+      digest,
+    })
+    await entered
+    scheduler.fence(request.run.id)
+    releasePersist?.()
+    await waitFor(async () => statuses.length === 1)
+    const status = statuses[0]
+    // The fence is authoritative: the panel receives no verdict and no path.
+    expect(status).toMatchObject({ state: 'discarded', attempt: 1 })
+    expect(status).not.toHaveProperty('verdict')
+    expect(status).not.toHaveProperty('recordPath')
+    // The one approval written before the failure was rolled back.
+    expect(portableWrites).toBe(2)
+    expect(existsSync(join(root, portableApprovalPath('auth', firstTaskId)))).toBe(false)
+    expect(existsSync(join(root, portableApprovalPath('auth', secondTaskId)))).toBe(false)
+    // The published ERROR record is terminal evidence and survives the fence.
+    const recordPath = join(
+      root,
+      '.dsh/workflows/records/task-review/auth/tasks',
+      `${section.recordId}.json`,
+    )
+    expect(existsSync(recordPath)).toBe(true)
+    const errorRecord = JSON.parse(await readFile(recordPath, 'utf8')) as ReviewRecord
+    expect(errorRecord.verdict).toBe('ERROR')
+    expect(errorRecord.error).toContain('could not be written')
+    expect(errorRecord.taskIds).toEqual([firstTaskId, secondTaskId])
+    // The live feed keeps the published ERROR exactly once after the discard.
+    const liveRows = retained.filter((row) => row.runId === request.run.id)
+    expect(liveRows).toHaveLength(1)
+    expect(liveRows[0]).toMatchObject({ state: 'settled', verdict: 'ERROR', change: 'auth' })
+    // The durable feed keeps it through a warm cache, an in-flight scan, and a
+    // fresh scan after the cache expires.
+    const definitions = [definition]
+    const expectOneError = (entries: readonly ReviewSettledEntry[]): void => {
+      const rows = entries.filter((entry) => entry.runId === request.run.id)
+      expect(rows).toHaveLength(1)
+      expect(rows[0]?.verdict).toBe('ERROR')
+    }
+    let clock = 1_000
+    const cache = createSettledReviewCache({
+      read: settledFromRecords,
+      ttlMs: 1_000,
+      now: () => clock,
+    })
+    expectOneError(await cache.entriesFor(root, definitions))
+    cache.discard(request.run.id)
+    expectOneError(await cache.entriesFor(root, definitions))
+    const inflight = createSettledReviewCache({
+      read: settledFromRecords,
+      ttlMs: 1_000,
+      now: () => clock,
+    })
+    const pending = inflight.entriesFor(root, definitions)
+    inflight.discard(request.run.id)
+    expectOneError(await pending)
+    clock += 5_000
+    expectOneError(await cache.entriesFor(root, definitions))
     scheduler.dispose()
   })
 
