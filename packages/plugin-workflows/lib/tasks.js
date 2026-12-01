@@ -99,7 +99,11 @@ function headingToken(token, ownedContext = false) {
  */
 function unquotedLaneMeta(title) {
     const plain = title.replace(/`[^`]*`/gu, ' ');
-    const mode = /(^|\(\s*|\s-\s)mode:\s*(read|write)(?=[\s,;)]|$)/iu.exec(plain)?.[2];
+    // A mode annotation sits at the heading start, after a dash, or anywhere in a
+    // parenthesized metadata list (comma-separated).
+    const grouped = /\([^()]*\bmode:\s*(read|write)(?=[\s,;)]|$)[^()]*\)/iu.exec(plain)?.[1];
+    const outside = /(^|\s-\s)mode:\s*(read|write)(?=[\s,;)]|$)/iu.exec(plain.replace(/\([^()]*\)/gu, ' '))?.[2];
+    const mode = grouped ?? outside;
     const resources = [];
     for (const match of plain.matchAll(/(?<![A-Za-z0-9_-])resource:([a-z0-9._-]+)(?=[\s,;)]|$)/giu)) {
         resources.push(`resource:${match[1] ?? ''}`);
