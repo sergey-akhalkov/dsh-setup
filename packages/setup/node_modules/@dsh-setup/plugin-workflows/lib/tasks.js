@@ -114,17 +114,21 @@ export function taskLanes(markdown) {
             let ownsEnd = -1;
             for (const group of title.matchAll(/\([^()]*\)/gu)) {
                 const text = group[0];
-                // The keyword must introduce the list: an optional "files:" then a
-                // backticked filename. "formerly owned by ..." is prose, not a clause.
-                const clause = /(?<![\w-])(?:owns|owned|owning)\b(?:\s+files?:)?\s*`/iu.exec(text);
+                // The declaration starts the group: "(" then the keyword, an optional
+                // colon, and an optional "files:". A prose group like
+                // "(the old service formerly owned X)" is not a clause.
+                const clause = /^\(\s*(?:owns|owned|owning)\b\s*:?\s*(?:files?:)?\s*`/iu.exec(text);
                 if (clause === null || !outsideBackticks(text, clause.index))
                     continue;
-                ownsAt = (group.index ?? 0) + clause.index;
+                const keyword = /(?:owns|owned|owning)\b/iu.exec(clause[0]);
+                if (keyword === null)
+                    continue;
+                ownsAt = (group.index ?? 0) + clause.index + keyword.index;
                 ownsEnd = (group.index ?? 0) + text.length - 1;
                 break;
             }
             if (ownsAt < 0) {
-                const bare = /(?<![\w-])(?:owns|owned|owning)\b(?:\s+files?:)?\s*`/iu.exec(title);
+                const bare = /(?<![\w-])(?:owns|owned|owning)\b\s*:?\s*(?:files?:)?\s*`/iu.exec(title);
                 if (bare !== null && outsideBackticks(title, bare.index)) {
                     ownsAt = bare.index;
                     ownsEnd = title.indexOf(')', bare.index);

@@ -145,6 +145,14 @@ describe('task ids', () => {
       '# Tasks\n\n## 1. Generate build IDs (formerly owned by `BuildService`) (owns `BUILD_ID`, `src/build.ts`)\n\n- [ ] 1.1 Build\n',
     )
     expect(formerly[0]?.owned).toEqual(['BUILD_ID', 'src/build.ts'])
+    const activeVoice = taskLanes(
+      '# Tasks\n\n## 1. Generate build IDs (the old service formerly owned `BuildConfig`) (owns `BUILD_ID`, `src/build.ts`)\n\n- [ ] 1.1 Build\n',
+    )
+    expect(activeVoice[0]?.owned).toEqual(['BUILD_ID', 'src/build.ts'])
+    const colon = taskLanes(
+      '# Tasks\n\n## 1. Generate build IDs (owns: `BUILD_ID`, `src/build.ts`)\n\n- [ ] 1.1 Build\n',
+    )
+    expect(colon[0]?.owned).toEqual(['BUILD_ID', 'src/build.ts'])
     // A compound adjective "client-owned" is prose, not a declaration.
     const owned = taskLanes(
       '# Tasks\n\n## 1. Version (owned files: `VERSION`)\n\n- [ ] 1.1 Bump\n',
