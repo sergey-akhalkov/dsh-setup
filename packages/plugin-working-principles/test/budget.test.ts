@@ -211,7 +211,7 @@ describe('always-on contract budget', () => {
       ' ',
     )
     expect(claims).toContain('the workflow owns the review close')
-    expect(claims).toContain('records remain')
+    expect(claims).toContain('tools and records remain')
   })
 
   it('carries the lane plan, bottleneck, remedy, and next action in a checkpoint', () => {
