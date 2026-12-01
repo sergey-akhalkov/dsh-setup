@@ -793,7 +793,7 @@ const PANEL_CSS = `
   gap: 8px;
   box-sizing: border-box;
   width: 100%;
-  min-height: 40px;
+  min-height: 44px;
   padding: 4px 8px 4px 12px;
   border: 0;
   border-radius: var(--dsw-radius-md);
@@ -806,9 +806,8 @@ const PANEL_CSS = `
 }
 .dsh-wf-reviews-row:focus-visible { background: var(--dsw-alias-fill-l1); }
 @media (hover: hover) { .dsh-wf-reviews-row:hover { background: var(--dsw-alias-fill-l1); } }
-.dsh-wf-reviews-main { display: flex; flex: 1; align-items: center; gap: 10px; min-width: 0; }
+.dsh-wf-reviews-main { display: flex; flex: 1; flex-direction: column; gap: 1px; min-width: 0; }
 .dsh-wf-reviews-title {
-  flex: 1;
   min-width: 0;
   overflow: hidden;
   font-size: 13px;
@@ -817,12 +816,9 @@ const PANEL_CSS = `
   white-space: nowrap;
 }
 .dsh-wf-reviews-secondary {
-  flex: none;
-  max-width: 46%;
-  margin-left: auto;
   overflow: hidden;
   color: var(--dsw-alias-label-tertiary);
-  font-size: 12px;
+  font-size: 11px;
   line-height: 16px;
   text-overflow: ellipsis;
   white-space: nowrap;
