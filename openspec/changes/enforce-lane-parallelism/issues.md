@@ -56,4 +56,6 @@ Later task/spec rounds, filed for the fix pass:
   `serial`, unquoted `mode:`/`resource:` tokens, and backticked forms, so a serial middle lane keeps
   its owned file (64adfea, 1dbf56d, c49ee31). A 23-case table covers every form and negative,
   including `aria-owns`, quoted `owns`, and prose prefixes (dee418a); workspace-owned scopes in the
-  overlap refusal render relative (1460ac5).
+  overlap refusal render relative (1460ac5). A mixed pair — one absolute path under the lead root and
+  one workspace-relative path — is compared by the relative path against the absolute tail, so
+  overlapping writes are refused instead of dispatched to two writers (9ba606f).
