@@ -122,11 +122,13 @@ a lost dismissal is P1.
 ## Migration
 
 No config or record format changes. The old `header.reviews` copy keys are removed with the old
-seat; the new panel keys are additive. The accepted `Live review header indicator` requirement in the workflow-observability spec is
-removed by this change's delta; its `Review header item` replaces it; when this change
-is synced, drop that pending requirement only because the replacement carries the same due-inclusive
-open count, settled fallback, and visible compact-width count. Existing live clients ignore the
-unknown `settled` array.
+seat; the new panel keys are additive. The accepted `Live review header indicator` and
+`Indicator read-only and shared` requirements in the workflow-observability spec are
+removed by this change's delta; the `Review header item` and `Review panel read-only and shared`
+requirements replace them; when this change
+is synced, drop those pending requirements only because the replacements carry the same due-inclusive
+open count, settled fallback, visible compact-width count, single read, active subscription, and
+read-failure state. Existing live clients ignore the unknown `settled` array.
 
 ## Rollback recovery across a plugin reload
 

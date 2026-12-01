@@ -318,3 +318,7 @@ in `settled`; another unit of the same run MAY appear.
 ### Requirement: Live review header indicator
 
 **Reason**: Superseded by the Review header item requirement above; the panel is now the header control.
+
+### Requirement: Indicator read-only and shared
+
+**Reason**: Superseded by the Review panel read-only and shared requirement above; the header item and the panel share one read, one active subscription, and the same read-failure state.
