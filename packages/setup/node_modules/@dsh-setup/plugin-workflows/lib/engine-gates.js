@@ -871,7 +871,10 @@ function laneAssignmentSteer(change, decision, headings, tasks, options) {
             const nextNumber = heading.unchecked.at(0);
             const task = tasks.find((entry) => entry.number === nextNumber);
             if (task !== undefined) {
-                lines.push(`  workflows { action: "note", change: "${change}", task: "${task.number} ${task.text}", status: "in-progress", reason: "serial on ${rendered.note}" }`);
+                lines.push(
+                // The stable task id, not the task text: the steer never echoes an
+                // absolute path a task line might carry.
+                `  workflows { action: "note", change: "${change}", task: "${task.id}", status: "in-progress", reason: "serial on ${rendered.note}" }`);
             }
         }
     }
