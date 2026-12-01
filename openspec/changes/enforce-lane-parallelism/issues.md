@@ -20,3 +20,8 @@ Later task/spec rounds, filed for the fix pass:
 - 3.5: the retro close compares a pre-redaction fingerprint with a stored display scope.
 - 3.2: resource names match by prefix; the tail tests pass when the tail is excluded forever.
 - Single-tag fail-open: a start whose one tag does not resolve still passes the guard, so a typo'd`n  tag at cwd `.` launches with no reservation. Closing it is a separate behaviour decision.
+
+## Resolved in code
+
+- Per-lane serial decisions: the note write keeps one decision per session and lane under.dsh/workflows/notes/serial/, the gate revalidates every decision against runnable peers, and each decision expires with its lane (c70df05, 8c077d9; three-state test in owned-gates).
+- The workflows delta's lane-assignment state is therefore session-scoped per lane; the single note file remains the newest legacy note only.
