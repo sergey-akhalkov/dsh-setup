@@ -818,7 +818,9 @@ export function renderReviewPreview(input, attempt = 1, workspace = '') {
     lines.push(input.snapshot
         ? 'Reviewed state: a frozen worktree snapshot taken when the review started'
         : 'Reviewed state: the live worktree');
-    return sanitizeReviewText(lines.join('\n'));
+    // The assembled preview is redacted as one string: the section and review keys
+    // can carry an unnumbered heading's workspace path too.
+    return sanitizeReviewText(redacted(lines.join('\n')));
 }
 function hashParts(parts) {
     const hash = createHash('sha256');

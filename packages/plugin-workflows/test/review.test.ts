@@ -1961,6 +1961,26 @@ describe('review record store', () => {
     expect(workspaceTask).toContain('[path]')
     expect(workspaceTask).not.toContain('PrivateRepo')
     expect(workspaceTask).not.toContain('privaterepo')
+    // An unnumbered section's key derives from its heading; both occurrences in
+    // the assembled preview must be redacted as well.
+    const keyed = renderReviewPreview(
+      {
+        ...common,
+        scope: 'task',
+        section: {
+          key: `D:${backslash}Team Projects/PrivateRepo`,
+          title: 'Section',
+          recordId: 'e'.repeat(16),
+          covered: [],
+          unchecked: [],
+        },
+      },
+      1,
+      workspace,
+    )
+    expect(keyed).toContain('[path]')
+    expect(keyed).not.toContain('PrivateRepo')
+    expect(keyed).not.toContain('privaterepo')
   })
 
   it('keeps the same unit key across two rounds at different digests', async () => {
