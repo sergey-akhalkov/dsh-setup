@@ -127,6 +127,6 @@ is synced, drop that pending requirement only because the replacement carries th
 open count, settled fallback, and visible compact-width count. Existing live clients ignore the
 unknown `settled` array.
 
-## Deferred — rollback recovery across a plugin reload
+## Rollback recovery across a plugin reload
 
-This change owns the in-process approval rollback: a failed publication removes the approvals it created, restores a replaced approval only while its producer remains valid (the previous producer is tracked in host-local rollback metadata during the process), keeps the terminal ERROR, and retries a locked rollback with capped backoff until it succeeds or a successor owns the path. Deferred to a follow-up change: carrying an unresolved rollback and its staged `.orig` copy across a plugin reload, because that needs a persisted registry; until then a reload leaves the staged copy on disk for recovery and the in-process retries stop.
+The scheduler persists its held-rollback registry to the workspace-contained `.dsh/workflows/pending-restores.json` (bounded to 32 entries and 256 KiB) on every hold, reloads it on the first enqueue of that workspace, and resumes the retries under the workspace approval lock; entries leave the file after a confirmed restore or a verified successor. This stays process metadata, never part of the portable approval schema. Still process-local: the set of fenced run ids, so a fence recorded before a host restart cannot suppress a restore the replacement host performs.
