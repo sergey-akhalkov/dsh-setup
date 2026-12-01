@@ -469,11 +469,17 @@ export class ReviewScheduler {
                 continue;
             if (typeof entry.path !== 'string' || entry.path === '')
                 continue;
+            // Only a portable approval is ever restored or removed, and only with the
+            // producing time; anything else in the registry is never a review's file.
+            if (!/^openspec\/changes\/[^/]+\/reviews\/[^/]+\.json$/u.test(entry.path))
+                continue;
+            if (typeof entry.approvalTime !== 'string' || entry.approvalTime === '')
+                continue;
             if (typeof entry.content !== 'string')
                 continue;
             if (Buffer.byteLength(entry.content, 'utf8') > MAX_PENDING_RESTORE_CONTENT_BYTES)
                 continue;
-            const approvalTime = typeof entry.approvalTime === 'string' ? entry.approvalTime : undefined;
+            const approvalTime = entry.approvalTime;
             const computed = stagedRestoreName(entry.path, approvalTime);
             const staged = entry.staged === computed ? computed : undefined;
             const key = restoreKey(workspace, entry.path);
