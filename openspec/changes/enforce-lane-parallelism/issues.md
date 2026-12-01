@@ -41,3 +41,6 @@ Later task/spec rounds, filed for the fix pass:
 - Future-commit checkout: the retry checkout must be chosen against the checkpoint commit the printed
   command will create, not the current HEAD; otherwise the ancestry guard rejects the sibling after
   the commit and the fallback reuses an occupied path. Fix in progress.
+- Ownership clause detection: the clause must start its parenthetical group with the keyword, so a
+  prose group like "(the old service formerly owned X)" never hides the declaration; a colon
+  (`owns:`), `files:`, and the `owns/owned/owning` forms all introduce a filename list (ef99523).
