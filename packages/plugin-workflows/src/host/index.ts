@@ -5849,7 +5849,11 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
       // is the unit digest and its coverage carries the identity instead.
       ...(record.scope === 'task' || record.digest === '' ? {} : { digest: record.digest }),
       ...(record.failureClass === undefined ? {} : { failureClass: record.failureClass }),
-      settledAt: Date.now(),
+      // The published record's own time keeps memory and disk on one order.
+      settledAt:
+        record.settledAt !== undefined && Number.isFinite(Date.parse(record.settledAt))
+          ? Date.parse(record.settledAt)
+          : Date.now(),
     })
   }
   /** Advance one run through its verified evidence; a deferred step never steers. */

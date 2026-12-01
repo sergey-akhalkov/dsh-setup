@@ -346,7 +346,7 @@ export class ReviewScheduler {
                         attempt: Math.max(1, entry.file.attempts ?? 1),
                         stepId: entry.request.step.id,
                         digest: entry.digest,
-                        settledAt: Date.now(),
+                        settledAt: settled?.settledAt === undefined ? Date.now() : Date.parse(settled.settledAt),
                         findings: fenced ? 0 : (settled?.findings ?? 0),
                         classes: fenced ? [] : (settled?.classes ?? []),
                         ...(fenced || settled?.recordPath === undefined
@@ -557,6 +557,7 @@ export class ReviewScheduler {
                 ...(evidence?.kind === 'record' && evidence.path !== undefined
                     ? { recordPath: evidence.path }
                     : {}),
+                ...(settled.record.settledAt === undefined ? {} : { settledAt: settled.record.settledAt }),
                 ...(accepted
                     ? { verdict: 'PASS' }
                     : winnerVerdict === undefined || winnerVerdict === 'PASS'
@@ -620,6 +621,7 @@ export class ReviewScheduler {
             verdict: settled.verdict,
             findings,
             classes: concentratedFindingClasses(settled.record.findings).classes,
+            ...(settled.record.settledAt === undefined ? {} : { settledAt: settled.record.settledAt }),
         });
         await this.queue.complete(entry, 'failed');
         return true;
@@ -938,17 +940,18 @@ export class ReviewScheduler {
             : result.record?.verdict === 'PASS'
                 ? 'completed'
                 : 'failed';
-        this.rememberSettled(entry, state, result);
+        this.rememberSettled(entry, state, result, new Date(now).toISOString());
         return result;
     }
     /** Keep this attempt's settled facts for the single final settlement callback. */
-    rememberSettled(entry, state, result) {
+    rememberSettled(entry, state, result, settledAt) {
         this.lastSettled.set(entry.run.id, result === undefined
-            ? { state, findings: 0, classes: [] }
+            ? { state, findings: 0, classes: [], ...(settledAt === undefined ? {} : { settledAt }) }
             : {
                 state,
                 ...(result.recordPath === undefined ? {} : { recordPath: result.recordPath }),
                 ...(result.record?.verdict === undefined ? {} : { verdict: result.record.verdict }),
+                ...(settledAt === undefined ? {} : { settledAt }),
                 findings: result.record?.findings.length ?? 0,
                 classes: result.record === undefined
                     ? []

@@ -278,6 +278,8 @@ export class ReviewScheduler {
       verdict?: string
       findings?: number
       classes?: readonly ConcentratedFindingClass[]
+      /** The published record's own settlement time, for the final callback. */
+      settledAt?: string
     }
   >()
   /** The current attempt's bounded assignment preview per run id, for the live panel. */
@@ -563,7 +565,8 @@ export class ReviewScheduler {
             attempt: Math.max(1, entry.file.attempts ?? 1),
             stepId: entry.request.step.id,
             digest: entry.digest,
-            settledAt: Date.now(),
+            settledAt:
+              settled?.settledAt === undefined ? Date.now() : Date.parse(settled.settledAt),
             findings: fenced ? 0 : (settled?.findings ?? 0),
             classes: fenced ? [] : (settled?.classes ?? []),
             ...(fenced || settled?.recordPath === undefined
@@ -779,6 +782,7 @@ export class ReviewScheduler {
         ...(evidence?.kind === 'record' && evidence.path !== undefined
           ? { recordPath: evidence.path }
           : {}),
+        ...(settled.record.settledAt === undefined ? {} : { settledAt: settled.record.settledAt }),
         ...(accepted
           ? { verdict: 'PASS' as const }
           : winnerVerdict === undefined || winnerVerdict === 'PASS'
@@ -850,6 +854,7 @@ export class ReviewScheduler {
       verdict: settled.verdict,
       findings,
       classes: concentratedFindingClasses(settled.record.findings).classes,
+      ...(settled.record.settledAt === undefined ? {} : { settledAt: settled.record.settledAt }),
     })
     await this.queue.complete(entry, 'failed')
     return true
@@ -1211,7 +1216,7 @@ export class ReviewScheduler {
         : result.record?.verdict === 'PASS'
           ? 'completed'
           : 'failed'
-    this.rememberSettled(entry, state, result)
+    this.rememberSettled(entry, state, result, new Date(now).toISOString())
     return result
   }
 
@@ -1220,15 +1225,17 @@ export class ReviewScheduler {
     entry: ScheduledEntry,
     state: SettledRunState,
     result?: ReviewRunResult,
+    settledAt?: string,
   ): void {
     this.lastSettled.set(
       entry.run.id,
       result === undefined
-        ? { state, findings: 0, classes: [] }
+        ? { state, findings: 0, classes: [], ...(settledAt === undefined ? {} : { settledAt }) }
         : {
             state,
             ...(result.recordPath === undefined ? {} : { recordPath: result.recordPath }),
             ...(result.record?.verdict === undefined ? {} : { verdict: result.record.verdict }),
+            ...(settledAt === undefined ? {} : { settledAt }),
             findings: result.record?.findings.length ?? 0,
             classes:
               result.record === undefined
