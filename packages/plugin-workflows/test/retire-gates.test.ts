@@ -360,6 +360,48 @@ describe('owned task-review decisions', () => {
 })
 
 describe('owned checkpoint decisions', () => {
+  it('covers a live lane by the fingerprint saved before its scope was redacted', () => {
+    const live = { id: 'a', owner: 'lane-a', scope: ['/workspace/src/a.ts'], mode: 'write' as const }
+    const issue = checkpointCloseIssue({
+      record: {
+        checkpoint: 'checkpoint-1-aaaaaaaa',
+        outcome: 'continue',
+        // The producer stores the redacted scope and fingerprints the validated one.
+        lanes: [
+          { ...live, scope: ['[workspace]/src/a.ts'], state: 'running' },
+          { id: 'b', owner: 'lane-b', scope: ['[workspace]/src/b.ts'], state: 'running' },
+        ],
+        laneFingerprints: [
+          {
+            idDigest: createHash('sha256').update(live.id).digest('hex').slice(0, 16),
+            fingerprint: adHocLaneFingerprint(live),
+          },
+        ],
+      },
+      checkpointId: 'checkpoint-1-aaaaaaaa',
+      observations: [],
+      bottleneckAge: 2,
+      fresh: true,
+      workerVisible: true,
+      enforceParallel: true,
+      workspace: '/workspace',
+      assignments: [
+        {
+          laneKey: live.id,
+          fingerprint: adHocLaneFingerprint(live),
+          handle: 'child-a',
+          callId: 'call-a',
+          mode: live.mode,
+          scope: live.scope,
+          root: '/tmp/wt-a',
+        },
+      ],
+    })
+    // A's live scope is displayed redacted; that is not evidence it is missing.
+    expect(issue).toContain('positions 2')
+    expect(issue).toContain('missing: "b"')
+    expect(issue).not.toContain('"a"')
+  })
   it('refuses an unexecuted remedy and an aged bottleneck, and allows the executed route', () => {
     const bottleneck = {
       id: 'guard-missing',
