@@ -124,6 +124,8 @@ export declare class ReviewScheduler {
     private withRecordLock;
     /** Remove a PASS record/approval a fenced settlement must not leave behind. */
     private discardFencedRecord;
+    /** Retry a restore that was skipped while the destination was unreadable. */
+    private retryPendingRestore;
     private discardFencedRecordUnlocked;
     /** The live review of this workflow run, regardless of current input changes. */
     liveRunById(runId: string): WorkflowRun | undefined;

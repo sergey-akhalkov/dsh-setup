@@ -174,6 +174,46 @@ export class ReviewScheduler {
             }
         });
     }
+    /** Retry a restore that was skipped while the destination was unreadable. */
+    async retryPendingRestore(workspace, restore, approvalTime) {
+        await new Promise((resolve) => setTimeout(resolve, 500));
+        const target = await containedRecordTarget(workspace, restore.path).catch(() => undefined);
+        if (target === undefined)
+            return;
+        let current;
+        try {
+            current = await readFile(target, 'utf8');
+        }
+        catch {
+            return;
+        }
+        if (current !== undefined) {
+            try {
+                const parsed = JSON.parse(current);
+                if (approvalTime !== undefined && parsed.time !== approvalTime)
+                    return;
+            }
+            catch {
+                return;
+            }
+        }
+        const stamp = (approvalTime ?? '').replace(/[^0-9A-Za-z]/g, '');
+        for (const staged of [`${restore.path}.${stamp}.orig`, `${restore.path}.orig`]) {
+            try {
+                await rename(join(workspace, staged), target);
+                return;
+            }
+            catch {
+                // Try the next staged name.
+            }
+        }
+        const temporary = `${target}.restore`;
+        await writeFile(temporary, restore.content, 'utf8')
+            .then(() => rename(temporary, target))
+            .catch(async () => {
+            await unlink(temporary).catch(() => undefined);
+        });
+    }
     async discardFencedRecordUnlocked(entry, approvalPaths = [], approvalTime, onlyApprovals = false, restores = []) {
         // The publisher may write a store that differs from the workflow id: a
         // change-intake run publishes into the spec-review store.
@@ -265,10 +305,12 @@ export class ReviewScheduler {
                     // One retry: a transient EBUSY read must not strand the replacement.
                     await new Promise((resolve) => setTimeout(resolve, 20));
                     current = await readFile(target, 'utf8').catch(() => undefined);
-                    // Still unreadable: the destination is not ours to overwrite. Leave it
-                    // untouched rather than risk a successor's approval.
-                    if (current === undefined)
+                    // Still unreadable: keep the rollback pending and retry shortly instead
+                    // of dropping the restore (and its staged copy) on one locked moment.
+                    if (current === undefined) {
+                        void this.retryPendingRestore(entry.workspace, restore, approvalTime);
                         continue;
+                    }
                 }
                 else {
                     current = undefined;
