@@ -19,3 +19,4 @@ Later task/spec rounds, filed for the fix pass:
 - 3.4: checkout reuse never verifies the new checkpoint commit, so a retry dispatches from an obsolete plan.
 - 3.5: the retro close compares a pre-redaction fingerprint with a stored display scope.
 - 3.2: resource names match by prefix; the tail tests pass when the tail is excluded forever.
+- Single-tag fail-open: a start whose one tag does not resolve still passes the guard, so a typo'd`n  tag at cwd `.` launches with no reservation. Closing it is a separate behaviour decision.
