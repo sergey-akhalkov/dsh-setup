@@ -32,7 +32,7 @@ store, the client seat, the owner defaults, and the docs.
 - [x] 1.13 Document the quiet display in `docs/workflows.md`: caller delivery removes new external catalog entries, the engine forwards one notice per published activation (verdict, partial non-completed, generic error), the `reviewDisplay` switch, the effective-mode gate and its version binding, the owner default, the drain gate, and that rows recorded before the switch stay.
 - [x] 1.14 Correct `docs/codex-subagent.md` and the `plugin-codex-subagent` README, which still say rule-driven reviews appear in the delegating session's catalog; distinguish manual Codex runs, quiet reviews, parent-display reviews, and historical rows. Update the workflows README for the new seat and switch.
 - [x] 1.15 Run `pnpm exec vitest run packages/plugin-workflows/test/review-quiet.test.ts packages/plugin-workflows/test/client.test.ts`, then `pnpm typecheck` and `pnpm lint`; run `pnpm gen` and commit the regenerated setup patch.
-- [ ] 1.16 Run `pnpm build`, `pnpm gen`, `pnpm check`, `pnpm gen:check`, `pnpm validate:repo`, and `pnpm build && git diff --exit-code`; run `openspec validate quiet-review-subagents --strict` and start the spec and task reviews for every checked task before archiving.
+- [x] 1.16 Run `pnpm build`, `pnpm gen`, `pnpm check`, `pnpm gen:check`, `pnpm validate:repo`, and `pnpm build && git diff --exit-code`; run `openspec validate quiet-review-subagents --strict` and start the spec and task reviews for every checked task before archiving.
 
 ### Workflow follow-up
 
