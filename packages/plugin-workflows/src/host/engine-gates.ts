@@ -1236,6 +1236,13 @@ export async function evaluateOwnedLaneGate(input: LaneGateInput): Promise<LaneG
     note,
     input.checkpointRoot ?? input.workspace,
   )
+  // An idle turn owns no dispatch: decide it before resolving checkout paths.
+  if (ticked.length === 0 && !input.codeChanged) {
+    return {
+      decision: 'allow',
+      reason: 'the turn ticked no task and changed no implementation file',
+    }
+  }
   // The root is needed before the overlap check so mixed absolute and relative
   // spellings of one file compare as the same scope.
   const resolved =

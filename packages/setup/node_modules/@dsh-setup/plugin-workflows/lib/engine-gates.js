@@ -963,6 +963,13 @@ export async function evaluateOwnedLaneGate(input) {
     }
     const note = await readProgressNote(input.workspace, input.change);
     const evidence = await lanePlanEvidence(input.workspace, input.change, input.session, input.turn, note, input.checkpointRoot ?? input.workspace);
+    // An idle turn owns no dispatch: decide it before resolving checkout paths.
+    if (ticked.length === 0 && !input.codeChanged) {
+        return {
+            decision: 'allow',
+            reason: 'the turn ticked no task and changed no implementation file',
+        };
+    }
     // The root is needed before the overlap check so mixed absolute and relative
     // spellings of one file compare as the same scope.
     const resolved = input.leadRoot !== undefined && input.sessionCwd !== undefined
