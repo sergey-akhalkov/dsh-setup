@@ -496,7 +496,10 @@ export async function laneRootOfChild(
   let found: string | undefined
   await transaction(workspace, async (reservations) => {
     found = reservations.find(
-      (entry) => entry.child === child && (session === undefined || entry.session === session),
+      (entry) =>
+        entry.child === child &&
+        entry.status === 'live' &&
+        (session === undefined || entry.session === session),
     )?.root
   })
   return found

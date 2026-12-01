@@ -8896,6 +8896,15 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
           }
           const guardWorkspace = workspaceFor(services, agent.session)
           if (target !== undefined && laneRootChildren.has(target)) return await next()
+          // A live child may have bound its reservation before a reload cleared
+          // the map; the durable reservation still proves it is live.
+          if (
+            target !== undefined &&
+            guardWorkspace !== undefined &&
+            (await laneRootOfChild(guardWorkspace, target)) !== undefined
+          ) {
+            return await next()
+          }
           const remembered = target === undefined ? undefined : retiredLaneRoots.get(target)
           let root = remembered
           let unreadable = false

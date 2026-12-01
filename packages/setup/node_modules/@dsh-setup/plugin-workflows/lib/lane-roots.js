@@ -406,7 +406,9 @@ export async function laneRootStoreRoot(workspace) {
 export async function laneRootOfChild(workspace, child, session) {
     let found;
     await transaction(workspace, async (reservations) => {
-        found = reservations.find((entry) => entry.child === child && (session === undefined || entry.session === session))?.root;
+        found = reservations.find((entry) => entry.child === child &&
+            entry.status === 'live' &&
+            (session === undefined || entry.session === session))?.root;
     });
     return found;
 }

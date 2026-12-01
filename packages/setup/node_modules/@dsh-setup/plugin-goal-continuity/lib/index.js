@@ -6621,6 +6621,13 @@ function installLaneRootGuard(ctx, stateFor) {
                     const guardWorkspace = workspaceFor(ctx, agent);
                     if (target !== undefined && state.laneRootChildren.has(target))
                         return next();
+                    // A live child may have bound its reservation before a reload cleared
+                    // the map; the durable reservation still proves it is live.
+                    if (target !== undefined &&
+                        guardWorkspace !== undefined &&
+                        (await laneRootOfChild(guardWorkspace, target)) !== undefined) {
+                        return next();
+                    }
                     const remembered = target === undefined ? undefined : state.retiredLaneRoots.get(target);
                     let root = remembered;
                     let unreadable = false;
@@ -6771,7 +6778,7 @@ function installLaneRootGuard(ctx, stateFor) {
                 void releaseLaneRoot(workspaceFor(ctx, exec.agent), callId, String(exec.agent.session.id), pending?.store).catch(() => undefined);
             }
             for (const [handle, resumed] of [...pendingLaneResumes]) {
-                if (resumed.callId !== callId)
+                if (resumed.callId !== callId || resumed.session !== String(exec.agent?.session.id))
                     continue;
                 pendingLaneResumes.delete(handle);
                 void releaseLaneRoot(workspaceFor(ctx, exec.agent), callId, String(exec.agent.session.id), resumed.store).catch(() => undefined);
