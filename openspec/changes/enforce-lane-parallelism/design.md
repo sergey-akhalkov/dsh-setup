@@ -176,6 +176,10 @@ never let a predecessor run unwatched. Outside the envelope and deferred: conven
 starts, prompt heuristics, and any parallel-execution speedup — those are reviewed findings only, and
 the rollback is the previous package version.
 
+The worker steer is a payload boundary: paths are rendered relative to the session or the lead root,
+a workspace-owned absolute path becomes relative, and any other absolute machine path is redacted
+before it can appear in a heading, a prompt, or a checkout line.
+
 ## Open Questions
 
 None.
