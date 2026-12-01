@@ -183,7 +183,7 @@ export function taskLanes(markdown: string): TaskLaneView[] {
         // Recognized lane metadata (numbered or backticked) may repeat before the
         // keyword; arbitrary prose with a comma must not hide the declaration.
         const clause =
-          /^\(\s*(?:(?:lane\s+\d+|[a-z][a-z-]*|`[^`]+`)\s*,\s*)*(?:owns|owned|owning)\b\s*:?\s*(?:files?:)?\s*`/iu.exec(
+          /^\(\s*(?:(?:lane\s+\d+|[a-z][a-z-]*(?::\s*[a-z][a-z-]*)?|`[^`]+`)\s*,\s*)*(?:owns|owned|owning)\b\s*:?\s*(?:files?:)?\s*`/iu.exec(
             text,
           )
         if (clause === null || !outsideBackticks(text, clause.index)) continue
@@ -201,7 +201,7 @@ export function taskLanes(markdown: string): TaskLaneView[] {
         // A bare `owns` may follow whitespace or a dash; "owned"/"owning" need an
         // explicit boundary so the prose "locally owned X" is not a clause.
         const barePatterns = [
-          /(^|[\s—–:;-])owns\b\s*:?\s*(?:files?:)?\s*`/giu,
+          /(^|[\s—–:;]|\s-\s)owns\b\s*:?\s*(?:files?:)?\s*`/giu,
           /(^|[—–:;]|\s-\s)\s*(?:owned|owning)\b\s*:?\s*(?:files?:)?\s*`/giu,
         ]
         const bare = barePatterns

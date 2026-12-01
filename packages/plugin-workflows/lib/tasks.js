@@ -119,7 +119,7 @@ export function taskLanes(markdown) {
                 // before the keyword must not hide the list.
                 // Recognized lane metadata (numbered or backticked) may repeat before the
                 // keyword; arbitrary prose with a comma must not hide the declaration.
-                const clause = /^\(\s*(?:(?:lane\s+\d+|[a-z][a-z-]*|`[^`]+`)\s*,\s*)*(?:owns|owned|owning)\b\s*:?\s*(?:files?:)?\s*`/iu.exec(text);
+                const clause = /^\(\s*(?:(?:lane\s+\d+|[a-z][a-z-]*(?::\s*[a-z][a-z-]*)?|`[^`]+`)\s*,\s*)*(?:owns|owned|owning)\b\s*:?\s*(?:files?:)?\s*`/iu.exec(text);
                 if (clause === null || !outsideBackticks(text, clause.index))
                     continue;
                 const keyword = /(?:owns|owned|owning)\b/iu.exec(clause[0]);
@@ -137,7 +137,7 @@ export function taskLanes(markdown) {
                 // A bare `owns` may follow whitespace or a dash; "owned"/"owning" need an
                 // explicit boundary so the prose "locally owned X" is not a clause.
                 const barePatterns = [
-                    /(^|[\s—–:;-])owns\b\s*:?\s*(?:files?:)?\s*`/giu,
+                    /(^|[\s—–:;]|\s-\s)owns\b\s*:?\s*(?:files?:)?\s*`/giu,
                     /(^|[—–:;]|\s-\s)\s*(?:owned|owning)\b\s*:?\s*(?:files?:)?\s*`/giu,
                 ];
                 const bare = barePatterns
