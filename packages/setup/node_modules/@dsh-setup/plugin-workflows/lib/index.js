@@ -4749,12 +4749,13 @@ export function apply(ctx, config = {}) {
         }
     };
     const rememberSettledReview = (status) => {
-        // A fenced or discarded run carries no verdict for the panel: never retain a
-        // stale PASS from its predecessor, and drop any cached copy immediately.
+        // A fenced or discarded run keeps no stale PASS from its predecessor, and
+        // drops any cached copy immediately; an already published terminal ERROR
+        // stays observable in the retained tail.
         if (status.state === 'discarded') {
             durableReviews.discard(status.run.id);
             const previous = settledReviewsByWorkspace.get(status.workspace) ?? [];
-            const next = previous.filter((row) => row.runId !== status.run.id);
+            const next = previous.filter((row) => row.runId !== status.run.id || row.verdict === 'ERROR');
             if (next.length !== previous.length)
                 settledReviewsByWorkspace.set(status.workspace, next);
             return;
