@@ -18,8 +18,8 @@ already owns review liveness and settlement.
 
 The trigger reuses the engine's exact geometry and state split: the `StateDot state="ongoing"`
 spinner (14px) while any visible review is starting or running; the static
-`IconChecklistOutlineRegular` otherwise; the count text hides under the same 460px container query
-while the live spinner stays. The panel copies the jobs popover's scroll behavior and row/panel
+`IconChecklistOutlineRegular` otherwise; the count stays visible at the 460px container query while
+the trigger sizes to its contents. The panel copies the jobs popover's scroll behavior and row/panel
 tokens, but not its CSS anchor placement: it is a fixed-position surface with explicit top, left,
 width, and max-height, clamped to the viewport and remeasured on resize and scroll. The client source
 still uses the repository's `Button` primitive for every action, with the engine's class geometry

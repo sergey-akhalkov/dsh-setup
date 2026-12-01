@@ -4,11 +4,12 @@
 
 ### Requirement: Review header item
 
-The plugin SHALL render one header item showing `N reviews` (singular `1 review`) with the
-engine-counter geometry, a 14px spinner only while a review starts or runs, the static glyph
-otherwise, and the count visible at every width. It SHALL render nothing when no visible review
-exists. `N` SHALL be the open count (starting, running, waiting, due) when any exists, otherwise the
-retained settled count. Its accessible name and tooltip SHALL carry the count and states.
+The plugin SHALL render one header item showing `N reviews` (singular `1 review`) with a spinner
+only while a review starts or runs, the static glyph otherwise, and the count visible at every width.
+It SHALL render nothing when no visible review exists. `N` SHALL be the open count (starting,
+running, waiting, due) when any exists, otherwise the retained settled count. Its accessible name
+and tooltip SHALL carry the count and states. The closed trigger SHALL open on click, Enter, or
+ArrowDown.
 
 #### Scenario: Reviews render as the engine counters do
 
