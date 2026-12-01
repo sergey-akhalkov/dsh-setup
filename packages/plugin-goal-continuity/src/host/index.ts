@@ -3644,7 +3644,12 @@ function planHeadings(workspace: string, change: string): PlanHeading[] | undefi
     if (!line.startsWith('## ')) continue
     const title = line.slice(3).trim()
     const owned: string[] = []
-    let mode: 'read' | 'write' = 'write'
+    // The unquoted annotation is a lane position, not prose: workflows emits the
+    // tagged read worker from it, so both gates must read the same mode.
+    const unquotedMode = /(^|[(,;]\s*)mode:\s*(read|write)(?=[\s,;)]|$)/iu.exec(
+      title.replace(/`[^`]*`/gu, ' '),
+    )?.[2]
+    let mode: 'read' | 'write' = unquotedMode?.toLowerCase() === 'read' ? 'read' : 'write'
     for (const match of title.matchAll(/`([^`]+)`/gu)) {
       const token = headingToken(match[1] ?? '')
       if (token.path !== undefined) owned.push(token.path)
