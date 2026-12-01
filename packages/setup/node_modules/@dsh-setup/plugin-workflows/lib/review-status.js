@@ -432,7 +432,12 @@ export function settled(workspace, facts, definitions) {
     if (!CHANGE_NAME.test(change))
         return undefined;
     const definition = definitions.find((entry) => entry.id === run.definition.id);
-    const step = definition?.steps.find((entry) => entry.executor === 'review');
+    const reviewSteps = definition?.steps.filter((entry) => entry.executor === 'review') ?? [];
+    // The scheduler names the executing step; two review phases of one run must
+    // not collapse onto the first one.
+    const step = (facts.stepId === undefined
+        ? undefined
+        : reviewSteps.find((entry) => entry.id === facts.stepId)) ?? reviewSteps[0];
     if (definition === undefined || step === undefined)
         return undefined;
     const label = labelOf(workspace, change, run.context);

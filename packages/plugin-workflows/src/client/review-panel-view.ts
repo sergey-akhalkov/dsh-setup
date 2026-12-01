@@ -61,12 +61,11 @@ export function reviewSignature(entry: ReviewEntry): string {
     : `${entry.runId ?? ''}|${entry.unit}|${entry.state}`
 }
 
-/** The pre-unit signature, kept readable so old dismissals survive the upgrade. */
+/** The pre-unit settled signature, kept readable so old settlements survive the upgrade. */
 export function legacyReviewSignature(entry: ReviewEntry): string | undefined {
-  if (entry.state === 'due') return undefined
-  return entry.state === 'settled'
-    ? `${entry.runId ?? ''}|settled|${entry.verdict}`
-    : `${entry.runId ?? ''}|${entry.state}`
+  // A legacy live key has no unit, so it cannot be matched to one phase of a
+  // run without hiding another phase the owner never dismissed.
+  return entry.state === 'settled' ? `${entry.runId ?? ''}|settled|${entry.verdict}` : undefined
 }
 
 /** Most dismissed signatures remembered; older ones fall off the front. */

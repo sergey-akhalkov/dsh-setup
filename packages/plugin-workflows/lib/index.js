@@ -4913,7 +4913,12 @@ export function apply(ctx, config = {}) {
      */
     const reviewLivenessOf = (workspace, run, definitions) => {
         const definition = definitions.find((entry) => entry.id === run.definition.id);
-        const step = definition?.steps.find((entry) => entry.executor === 'review');
+        const reviewSteps = definition?.steps.filter((entry) => entry.executor === 'review') ?? [];
+        // The running phase owns the indicator; the first step may already be closed.
+        const step = reviewSteps.find((entry) => {
+            const stored = run.steps.find((row) => row.id === entry.id);
+            return stored !== undefined && (stored.state === 'open' || stored.state === 'blocked');
+        }) ?? reviewSteps[0];
         if (definition === undefined || step === undefined)
             return undefined;
         const stored = run.steps.find((entry) => entry.id === step.id);

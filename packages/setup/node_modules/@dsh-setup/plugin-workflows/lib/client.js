@@ -13871,8 +13871,7 @@ window.__ModuleLoader__.load({
       return entry.state === "settled" ? `${entry.runId ?? ""}|${entry.unit}|settled|${entry.verdict}` : `${entry.runId ?? ""}|${entry.unit}|${entry.state}`;
     }
     function legacyReviewSignature(entry) {
-      if (entry.state === "due") return void 0;
-      return entry.state === "settled" ? `${entry.runId ?? ""}|settled|${entry.verdict}` : `${entry.runId ?? ""}|${entry.state}`;
+      return entry.state === "settled" ? `${entry.runId ?? ""}|settled|${entry.verdict}` : void 0;
     }
     var MAX_DISMISSED = 200;
     function parseDismissed(raw) {

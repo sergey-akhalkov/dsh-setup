@@ -46,8 +46,9 @@ unit.
 The client remembers a dismissal as a run id plus status signature in guarded local storage, writing
 one storage entry per signature so two tabs dismissing different rows cannot overwrite each other;
 reads merge every entry, keep the newest 200, and a cross-tab storage event applies the same set. The
-settled signature is run id plus unit plus verdict, and the live signature is run id plus status, so
-restoring a settlement from its record does not resurrect a dismissed row. Because the signature
+settled signature is run id plus unit plus verdict, the live signature is run id plus unit plus
+status, and a legacy unitless live key is ignored because its unit cannot be identified, so it cannot
+hide another phase of the same run. Because the signature
 includes the status, a live review dismissed while running reappears when it settles, and a settled
 run that later settles with a different verdict reappears. "Clear finished" appends every visible
 settled row's signature.
