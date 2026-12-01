@@ -1352,6 +1352,12 @@ export class ReviewScheduler {
       this.quarantine(entry, state)
       return
     }
+    // A settled publication no longer has a fence window: its staged copies are
+    // no longer needed.
+    const stamp = (result.approvalTime ?? '').replace(/[^0-9A-Za-z]/g, '')
+    for (const restore of result.approvalRestores ?? []) {
+      await unlink(join(entry.workspace, `${restore.path}.${stamp}.orig`)).catch(() => undefined)
+    }
     await this.queue.complete(entry, state)
   }
 
