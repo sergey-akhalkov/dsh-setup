@@ -7713,14 +7713,15 @@ function installCheckpointTool(
   tools.register({
     name: CHECKPOINT_TOOL,
     description:
-      'Record the work checkpoint decision at a substantial pause: outcome done or continue, verified facts, the lane plan (id, owner, scope, mode, state, blockedBy), the current bottleneck with its remedy action (required for continue), and the next action. At most one runnable lane may be owned by lead; a plan-bound lane id is <change>#<n>, an ad-hoc lane id is a short name. The turn-close gate requires one successful call per substantial turn and refuses a close whose runnable non-lead lane has no matching tagged worker, whose remedy is not executed, or whose bottleneck is aged. Removed fields (parallel, serialReason, remaining, speedup) are rejected.',
+      'Record the work checkpoint decision at a substantial pause: outcome done or continue, verified facts, the lane plan (id, owner, scope, mode, state, blockedBy), the current bottleneck with its remedy action (required for continue), and the next action. Mark done only when the whole objective is achieved; a pause with remaining work is continue. At most one runnable lane may be owned by lead; a plan-bound lane id is <change>#<n>, an ad-hoc lane id is a short name. The turn-close gate requires one successful call per substantial turn and refuses a close whose runnable non-lead lane has no matching tagged worker, whose remedy is not executed, or whose bottleneck is aged. Removed fields (parallel, serialReason, remaining, speedup) are rejected.',
     parameters: {
       type: 'object',
       properties: {
         outcome: {
           type: 'string',
           enum: ['done', 'continue'],
-          description: 'Whether the work is done or continues.',
+          description:
+            'Whether the objective is achieved or work continues. Use continue while any planned work remains: done stops automatic continuation.',
         },
         verified: {
           type: 'array',

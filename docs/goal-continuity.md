@@ -9,6 +9,12 @@ The supervisor is deterministic except for that review call and one bounded comp
 never starts a turn. The checkpoint gate steers but never starts, continues, or cancels a turn, and
 never changes the goal.
 
+A checkpoint's `outcome: done` is the only field that stops automatic continuation: it is correct
+exactly when the whole objective is achieved. A pause with any planned work left (a review round, an
+adoption, an archive, a release) is `continue` with a bottleneck and its next action, so the agent
+never has to be restarted by hand. `done` on an unfinished objective is the one mistake that turns a
+long campaign into repeated manual resumes.
+
 ## Blocker definition
 
 A goal may be marked `blocked` only when the next step needs the user: an action only the user can

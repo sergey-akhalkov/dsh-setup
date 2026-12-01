@@ -1858,8 +1858,8 @@ describe('review scheduler retries and publication', () => {
     scheduler.dispose()
   })
 
-  /** A section with a prior approval at both tasks, whose second write fails. */
-  async function heldRestoreFixture(): Promise<{
+  /** A section whose second approval write fails; a prior approval is optional. */
+  async function heldRestoreFixture(seedPrior = true): Promise<{
     readonly root: string
     readonly section: SectionReview
     readonly digest: string
@@ -1896,9 +1896,11 @@ describe('review scheduler retries and publication', () => {
         null,
         2,
       )}\n`
-    await mkdir(join(root, 'openspec/changes/auth/reviews'), { recursive: true })
-    for (const task of covered) {
-      await writeFile(join(root, portableApprovalPath('auth', task.id)), priorOf(task.id), 'utf8')
+    if (seedPrior) {
+      await mkdir(join(root, 'openspec/changes/auth/reviews'), { recursive: true })
+      for (const task of covered) {
+        await writeFile(join(root, portableApprovalPath('auth', task.id)), priorOf(task.id), 'utf8')
+      }
     }
     return {
       root,
@@ -1984,6 +1986,56 @@ describe('review scheduler retries and publication', () => {
       )
       // The staged copy is released only after the restore is confirmed.
       await waitFor(async () => (await stagedCopies(root)).length === 0, 10_000)
+    } finally {
+      fsFaults.lockedApproval = undefined
+      scheduler.dispose()
+    }
+  })
+
+  it('holds a newly created section approval until a read lock clears', async () => {
+    const { root, section, digest } = await heldRestoreFixture(false)
+    const approval = join(root, portableApprovalPath('auth', TASK_ID))
+    expect(existsSync(approval)).toBe(false)
+    let writtenNow: () => void = () => undefined
+    const written = new Promise<void>((resolve) => {
+      writtenNow = resolve
+    })
+    // The lock outlives both ownership reads: the initial one and its 20ms retry.
+    const request = heldRestoreRequest(root, section, digest, 60_000, () => writtenNow())
+    const registry = join(root, '.dsh', 'workflows', 'pending-restores.json')
+    const scheduler = new ReviewScheduler(limitsFor({ maxAttempts: 1 }), {
+      persistRun: async (_workspace, run) => run,
+      discardSnapshot: async () => undefined,
+    })
+    try {
+      await scheduler.enqueue({
+        workspace: root,
+        run: request.run,
+        request,
+        rule: 'task-review',
+        change: 'auth',
+        taskId: section.recordId,
+        digest,
+      })
+      await written
+      // The attempt created its own approval; both ownership reads are locked.
+      expect(readFileSync(approval, 'utf8')).not.toBe('')
+      await waitFor(async () => {
+        const raw = await readFile(registry, 'utf8').catch(() => undefined)
+        if (raw === undefined) return false
+        try {
+          const parsed = JSON.parse(raw) as { restores?: Array<Record<string, unknown>> }
+          return (
+            parsed.restores?.some((entry) => entry.remove === true && entry.content === '') === true
+          )
+        } catch {
+          return false
+        }
+      }, 10_000)
+      // Releasing the lock lets the held deletion confirm ownership and remove it.
+      fsFaults.lockedApproval = undefined
+      await waitFor(async () => !existsSync(approval), 10_000)
+      expect(existsSync(approval)).toBe(false)
     } finally {
       fsFaults.lockedApproval = undefined
       scheduler.dispose()
