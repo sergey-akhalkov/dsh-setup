@@ -35,3 +35,9 @@ Later task/spec rounds, filed for the fix pass:
   clause still needs a path separator or a known root filename to be owned (845b21b, d4b8098).
 - Serial-note steer: the emitted `workflows note` call addresses the task by its stable 16-hex id,
   never by task text, so a path inside a task line cannot reach the payload (31f46d6).
+- Path-valued resources: a `resource:` entry that names a drive, UNC, or root path is not a usable
+  shared identifier and never becomes a lane resource, so the serial-note reason cannot carry a
+  machine path (0ce7f30). Such a lane simply cannot be serialized through that entry.
+- Future-commit checkout: the retry checkout must be chosen against the checkpoint commit the printed
+  command will create, not the current HEAD; otherwise the ancestry guard rejects the sibling after
+  the commit and the fallback reuses an occupied path. Fix in progress.
