@@ -6661,7 +6661,7 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
             now: journal.time(),
             cancelled: aborted,
           })
-          retainTerminalReview(workspace, failure)
+          retainTerminalReview(workspace, failure, step.id)
           // The stop can land during the record write: abandon the advance and
           // leave the run open; the record stays as evidence.
           if (aborted()) return undefined
@@ -6689,7 +6689,7 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
             now: journal.time(),
             cancelled: aborted,
           })
-          retainTerminalReview(workspace, failure)
+          retainTerminalReview(workspace, failure, step.id)
           // The stop can land during the record write: abandon the advance and
           // leave the run open; the record stays as evidence.
           if (aborted()) return undefined
@@ -7272,7 +7272,7 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
               failureClass: 'config',
               cancelled: aborted,
             }).catch(() => undefined)
-            if (failure !== undefined) retainTerminalReview(workspace, failure)
+            if (failure !== undefined) retainTerminalReview(workspace, failure, step.id)
             if (current.prepared.reviewCwd !== undefined) {
               await discardReviewSnapshot(workspace, unitKey, defaultGit).catch(() => undefined)
             }

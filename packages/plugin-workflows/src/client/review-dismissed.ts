@@ -167,21 +167,23 @@ export function migrateDismissed(from: string, to: string): void {
     const persisted = new Set(readDismissed())
     if (!persisted.delete(from)) return
     persisted.add(to)
-    // The legacy whole-list key also carries unitless signatures; rewrite it.
-    const legacy = parseDismissed(store.getItem(REVIEW_DISMISSED_STORAGE_KEY))
-    if (legacy.length > 0) {
-      const remaining = legacy.map(normalizeDismissedSignature).filter((entry) => entry !== from)
+    // Keep the original eviction order: a per-signature key's timestamp, or
+    // the oldest position for a whole-list entry.
+    const perKeyAt = readEntries(store).find((entry) => entry.signature === from)?.at
+    const legacyList = parseDismissed(store.getItem(REVIEW_DISMISSED_STORAGE_KEY))
+    const inLegacyList = legacyList.map(normalizeDismissedSignature).includes(from)
+    const legacyAt = perKeyAt ?? (inLegacyList ? 0 : Date.now())
+    // Write the replacement first: a rejected write leaves the legacy entry.
+    store.setItem(`${REVIEW_DISMISSED_STORAGE_PREFIX}${to}`, String(legacyAt))
+    if (legacyList.length > 0) {
+      const remaining = legacyList
+        .map(normalizeDismissedSignature)
+        .filter((entry) => entry !== from)
       if (remaining.length === 0) store.removeItem(REVIEW_DISMISSED_STORAGE_KEY)
       else store.setItem(REVIEW_DISMISSED_STORAGE_KEY, JSON.stringify(remaining))
     }
-    // Keep the original dismissal's timestamp so the migrated key ranks where
-    // the legacy one did, even at the cap.
-    const legacyAt = readEntries(store).find((entry) => entry.signature === from)?.at
     for (const entry of readEntries(store)) {
       if (entry.signature === from) store.removeItem(entry.physical)
-    }
-    if (legacyAt !== undefined) {
-      store.setItem(`${REVIEW_DISMISSED_STORAGE_PREFIX}${to}`, String(legacyAt))
     }
     const kept = writeDismissed(persisted)
     for (const listener of listeners) listener([...kept])

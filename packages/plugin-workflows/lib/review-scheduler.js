@@ -565,10 +565,10 @@ export class ReviewScheduler {
                         ? {}
                         : { verdict: winnerVerdict }),
                 findings: accepted
-                    ? 0
+                    ? settled.record.findings.length
                     : (winner?.record.findings.length ?? step?.settlement?.findings ?? 0),
                 classes: accepted
-                    ? []
+                    ? concentratedFindingClasses(settled.record.findings).classes
                     : winner === undefined
                         ? []
                         : concentratedFindingClasses(winner.record.findings).classes,

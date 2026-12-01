@@ -1077,8 +1077,14 @@ export function renderReviewPrompt(input: ReviewPromptInput): string {
 export function renderReviewPreview(input: ReviewPromptInput, attempt = 1, workspace = ''): string {
   // The exact workspace is replaced before the generic redaction: a path with a
   // space would otherwise be split and leave its directory names in the preview.
-  const redacted = (text: string): string =>
-    workspace === '' ? text : text.replaceAll(workspace, '[path]')
+  // Match both spellings, since task text may write forward slashes.
+  const redacted = (text: string): string => {
+    if (workspace === '') return text
+    const normalized = workspace.replaceAll('\\', '/')
+    let safe = text.replaceAll(workspace, '[path]')
+    if (normalized !== workspace) safe = safe.replaceAll(normalized, '[path]')
+    return safe
+  }
   const lines = [`Rule: ${input.rule}`, `Change: ${input.change}`, `Scope: ${input.scope}`]
   if (input.phase !== undefined) lines.push(`Phase: ${input.phase}`)
   if (input.task !== undefined) {

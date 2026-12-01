@@ -187,7 +187,9 @@ function settledDetail(
       : `${String(entry.findings)} ${t('panel.findings')}`
   const summary =
     entry.verdict === 'PASS'
-      ? t('panel.verdict.pass')
+      ? entry.findings === 0
+        ? t('panel.verdict.pass')
+        : findings
       : entry.verdict === 'FINDINGS'
         ? findings
         : t('panel.verdict.error')

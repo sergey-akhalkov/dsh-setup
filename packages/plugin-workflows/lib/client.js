@@ -13932,7 +13932,7 @@ window.__ModuleLoader__.load({
     }
     function settledDetail(entry, t) {
       const findings = entry.findings === 1 ? `1 ${t("panel.finding")}` : `${String(entry.findings)} ${t("panel.findings")}`;
-      const summary = entry.verdict === "PASS" ? t("panel.verdict.pass") : entry.verdict === "FINDINGS" ? findings : t("panel.verdict.error");
+      const summary = entry.verdict === "PASS" ? entry.findings === 0 ? t("panel.verdict.pass") : findings : entry.verdict === "FINDINGS" ? findings : t("panel.verdict.error");
       const classes = reviewClassText(entry.classes);
       return { summary, ...classes === "" ? {} : { classes } };
     }
@@ -14089,18 +14089,18 @@ window.__ModuleLoader__.load({
         const persisted = new Set(readDismissed());
         if (!persisted.delete(from)) return;
         persisted.add(to);
-        const legacy = parseDismissed(store2.getItem(REVIEW_DISMISSED_STORAGE_KEY));
-        if (legacy.length > 0) {
-          const remaining = legacy.map(normalizeDismissedSignature).filter((entry) => entry !== from);
+        const perKeyAt = readEntries(store2).find((entry) => entry.signature === from)?.at;
+        const legacyList = parseDismissed(store2.getItem(REVIEW_DISMISSED_STORAGE_KEY));
+        const inLegacyList = legacyList.map(normalizeDismissedSignature).includes(from);
+        const legacyAt = perKeyAt ?? (inLegacyList ? 0 : Date.now());
+        store2.setItem(`${REVIEW_DISMISSED_STORAGE_PREFIX}${to}`, String(legacyAt));
+        if (legacyList.length > 0) {
+          const remaining = legacyList.map(normalizeDismissedSignature).filter((entry) => entry !== from);
           if (remaining.length === 0) store2.removeItem(REVIEW_DISMISSED_STORAGE_KEY);
           else store2.setItem(REVIEW_DISMISSED_STORAGE_KEY, JSON.stringify(remaining));
         }
-        const legacyAt = readEntries(store2).find((entry) => entry.signature === from)?.at;
         for (const entry of readEntries(store2)) {
           if (entry.signature === from) store2.removeItem(entry.physical);
-        }
-        if (legacyAt !== void 0) {
-          store2.setItem(`${REVIEW_DISMISSED_STORAGE_PREFIX}${to}`, String(legacyAt));
         }
         const kept = writeDismissed(persisted);
         for (const listener of listeners) listener([...kept]);
