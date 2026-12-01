@@ -93,5 +93,9 @@ describe('locale dictionary guard', () => {
     expect(card).toContain('first pending write start reserves')
     expect(card).toContain('competing write start is denied')
     expect(card).toContain('final serial heading')
+    expect(card).toContain('held only while an earlier unfinished lane remains')
+    expect(card).toContain('an unassigned tail can trigger the gate on its own')
+    // The reservation lives under the Git common dir, not the workspace.
+    expect(EN['gates.laneAssignment.record']).toContain('<git-common-dir>/.dsh/lane-roots.json')
   })
 })
