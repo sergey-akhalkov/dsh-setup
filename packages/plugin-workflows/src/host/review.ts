@@ -1074,7 +1074,11 @@ export function renderReviewPrompt(input: ReviewPromptInput): string {
  * the prior findings, or the diff, so two units cannot collapse to the same
  * generic prefix before the cap.
  */
-export function renderReviewPreview(input: ReviewPromptInput, attempt = 1): string {
+export function renderReviewPreview(input: ReviewPromptInput, attempt = 1, workspace = ''): string {
+  // The exact workspace is replaced before the generic redaction: a path with a
+  // space would otherwise be split and leave its directory names in the preview.
+  const redacted = (text: string): string =>
+    workspace === '' ? text : text.replaceAll(workspace, '[path]')
   const lines = [`Rule: ${input.rule}`, `Change: ${input.change}`, `Scope: ${input.scope}`]
   if (input.phase !== undefined) lines.push(`Phase: ${input.phase}`)
   if (input.task !== undefined) {
@@ -1084,12 +1088,12 @@ export function renderReviewPreview(input: ReviewPromptInput, attempt = 1): stri
     // Redact before the display cap: a credential cut mid-value no longer
     // matches the sanitizer and would leak its prefix.
     lines.push(
-      `Task: ${input.task.number ?? ''} ${sanitizeReviewText(input.task.text, 500)}`.trimEnd(),
+      `Task: ${input.task.number ?? ''} ${sanitizeReviewText(redacted(input.task.text), 500)}`.trimEnd(),
     )
   }
   if (input.section !== undefined) {
     const raw = input.section.title === '' ? '(untitled)' : input.section.title
-    const title = sanitizeReviewText(raw, 300)
+    const title = sanitizeReviewText(redacted(raw), 300)
     lines.push(`Section: ${title} (key ${input.section.key})`)
     lines.push(`Covered tasks: ${String(input.section.covered.length)}`)
   }
@@ -2520,7 +2524,7 @@ async function prepareAttempt(
   }
   try {
     const prompt = (input.renderPrompt ?? renderReviewPrompt)(promptInput)
-    const preview = renderReviewPreview(promptInput, input.attempts ?? 1)
+    const preview = renderReviewPreview(promptInput, input.attempts ?? 1, input.context.workspace)
     return {
       kind: 'ready',
       record,

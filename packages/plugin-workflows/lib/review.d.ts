@@ -315,7 +315,7 @@ export declare function renderReviewPrompt(input: ReviewPromptInput): string;
  * the prior findings, or the diff, so two units cannot collapse to the same
  * generic prefix before the cap.
  */
-export declare function renderReviewPreview(input: ReviewPromptInput, attempt?: number): string;
+export declare function renderReviewPreview(input: ReviewPromptInput, attempt?: number, workspace?: string): string;
 /** The per-scope digest lives with the evidence verifier; kept importable here. */
 export { reviewDigest } from './evidence.js';
 /** Write one file atomically: temp beside the target, then rename. */
