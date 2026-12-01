@@ -1283,7 +1283,7 @@ function isResourceScope(value: string): boolean {
 /** A path-valued resource is not a usable identifier: it never serializes. */
 function isPathResource(value: string): boolean {
   const name = value.slice('resource:'.length).trim()
-  return name !== '' && /^[A-Za-z]:[\\/]|^[/\\]/u.test(name)
+  return name !== '' && !name.includes('[path]') && /^[A-Za-z]:[\\/]|^[/\\]/u.test(name)
 }
 
 /** Whether one runnable lane shares a `resource:` entry with another runnable lane. */
