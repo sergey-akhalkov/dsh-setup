@@ -942,7 +942,7 @@ export class ReviewScheduler {
       )
       return
     }
-    await this.publishAndSettle(entry, outcome, Date.now())
+    await this.publishAndSettle(entry, outcome)
   }
 
   /** The request stamped with the transport attempts this settlement used. */
@@ -1056,7 +1056,6 @@ export class ReviewScheduler {
   private async publishAndSettle(
     entry: ScheduledEntry,
     outcome: ReviewAttemptOutcome,
-    now: number,
   ): Promise<void> {
     const teardownConfirmed = await this.teardownConfirmed(entry)
     // Disposal or a superseded admission during the awaited teardown must not
@@ -1116,7 +1115,10 @@ export class ReviewScheduler {
       }
     }
     const finalOutcome = teardownConfirmed ? outcome : withUnconfirmedTeardown(outcome)
-    const result = await this.publish(entry, finalOutcome, now)
+    // Sample the publication clock after the awaited checks so the record and
+    // the settlement callback share the time the verdict actually landed.
+    const publishedAt = Date.now()
+    const result = await this.publish(entry, finalOutcome, publishedAt)
     // The fence can land while the record is being verified/written; remove
     // any surviving PASS for the settled run before reporting completion.
     if (this.fenced.has(entry.run.id)) {

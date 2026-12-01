@@ -711,7 +711,7 @@ export class ReviewScheduler {
             await this.queue.scheduleRetry(entry, failure, result.error === undefined ? undefined : new Error(result.error));
             return;
         }
-        await this.publishAndSettle(entry, outcome, Date.now());
+        await this.publishAndSettle(entry, outcome);
     }
     /** The request stamped with the transport attempts this settlement used. */
     attemptRequest(entry) {
@@ -802,7 +802,7 @@ export class ReviewScheduler {
         }
     }
     /** Publish the settled attempt, then release or quarantine the key. */
-    async publishAndSettle(entry, outcome, now) {
+    async publishAndSettle(entry, outcome) {
         const teardownConfirmed = await this.teardownConfirmed(entry);
         // Disposal or a superseded admission during the awaited teardown must not
         // publish; ownership is rechecked immediately before any record write.
@@ -864,7 +864,10 @@ export class ReviewScheduler {
             }
         }
         const finalOutcome = teardownConfirmed ? outcome : withUnconfirmedTeardown(outcome);
-        const result = await this.publish(entry, finalOutcome, now);
+        // Sample the publication clock after the awaited checks so the record and
+        // the settlement callback share the time the verdict actually landed.
+        const publishedAt = Date.now();
+        const result = await this.publish(entry, finalOutcome, publishedAt);
         // The fence can land while the record is being verified/written; remove
         // any surviving PASS for the settled run before reporting completion.
         if (this.fenced.has(entry.run.id)) {
