@@ -490,7 +490,7 @@ export class ReviewScheduler {
    */
   private holdPendingRestore(
     workspace: string,
-    restore: { readonly path: string; readonly content: string },
+    restore: { readonly path: string; readonly content: string; readonly producingRunId?: string },
     approvalTime: string | undefined,
     remove = false,
   ): void {
@@ -502,6 +502,7 @@ export class ReviewScheduler {
       path: restore.path,
       content: restore.content,
       approvalTime,
+      ...(restore.producingRunId === undefined ? {} : { producingRunId: restore.producingRunId }),
       ...(remove ? {} : { staged: stagedRestoreName(restore.path, approvalTime) }),
       ...(remove ? { remove: true } : {}),
       ...(pending?.timer === undefined ? {} : { timer: pending.timer }),
@@ -668,6 +669,9 @@ export class ReviewScheduler {
 
   /** Queue one atomic registry write; a failed write never fails the rollback. */
   private persistPendingRestores(workspace: string): void {
+    // Never replace a registry this host has not read yet: a new rollback would
+    // erase the previous host's outstanding recovery work.
+    if (!this.loadedRestores.has(workspace)) return
     // Snapshot now: a disposal must leave exactly the state the replacement sees.
     const entries = this.pendingRestoreEntries(workspace)
     const previous = this.restoreWrites.get(workspace) ?? Promise.resolve()
@@ -774,6 +778,9 @@ export class ReviewScheduler {
       loaded.push(key)
     }
     for (const key of loaded) this.schedulePendingRestore(key)
+    // The workspace is loaded now: rewrite the union so pre-load rollbacks and
+    // the recovered entries are both durable.
+    this.persistPendingRestores(workspace)
   }
 
   private async discardFencedRecordUnlocked(
