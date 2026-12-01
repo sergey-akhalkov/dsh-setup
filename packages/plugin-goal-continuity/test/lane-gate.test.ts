@@ -233,9 +233,7 @@ describe('cold resume after a second writer', () => {
       message: 'continue',
     })
     expect((denied as { kind?: string }).kind).toBe('deny')
-    expect((denied as { reason?: string }).reason).toContain(
-      'two writers would share one checkout',
-    )
+    expect((denied as { reason?: string }).reason).toContain('two writers would share one checkout')
   })
 })
 

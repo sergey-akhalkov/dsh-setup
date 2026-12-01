@@ -523,9 +523,9 @@ describe('session-1950ab52 replay', () => {
     git('add', '-f', ':(top)openspec/changes/replay')
     git('commit', '--allow-empty', '-m', 'lane checkpoint before fan-out')
     git('worktree', 'add', path2, '-b', branch2)
-    expect(await readFile(join(root, path2, 'openspec', 'changes', 'replay', 'tasks.md'), 'utf8')).toContain(
-      '1.2 Revised task',
-    )
+    expect(
+      await readFile(join(root, path2, 'openspec', 'changes', 'replay', 'tasks.md'), 'utf8'),
+    ).toContain('1.2 Revised task')
     // The first sibling and branch keep the old plan.
     expect(
       await readFile(join(root, path, 'openspec', 'changes', 'replay', 'tasks.md'), 'utf8'),

@@ -605,7 +605,7 @@ export function createWorkflowRoutes(services: WorkflowApiServices): FetchRoute[
         const resolved = resolveSession(services, request)
         if ('response' in resolved) return resolved.response
         const stopped =
-        (await services.cancelReviewFor?.(resolved.workspace, resolved.session, runId)) ?? false
+          (await services.cancelReviewFor?.(resolved.workspace, resolved.session, runId)) ?? false
         return json(200, { stopped })
       },
       ['POST'],

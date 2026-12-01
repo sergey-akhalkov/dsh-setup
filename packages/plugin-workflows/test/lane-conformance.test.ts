@@ -334,9 +334,7 @@ describe('the shared lane conformance fixture', () => {
       '.',
     )
     expect((decision as { kind?: string }).kind).toBe('deny')
-    expect((decision as { reason?: string }).reason).toContain(
-      'may carry exactly one lane tag',
-    )
+    expect((decision as { reason?: string }).reason).toContain('may carry exactly one lane tag')
   })
 
   it('marks only the matching session live and keeps the other reservation pending', async () => {

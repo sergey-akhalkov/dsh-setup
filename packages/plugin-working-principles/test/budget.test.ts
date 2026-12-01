@@ -264,7 +264,9 @@ describe('always-on contract budget', () => {
     expect(delegation).toContain('`lane-tag: <change>#<n>`')
     expect(delegation).toContain('`checkpoint-lane: <checkpointId>/<laneId>`')
     expect(delegation).toContain('in its name or description')
-    expect(delegation).toContain('final heading carries `serial` and a `resource:` only when that resource serializes')
+    expect(delegation).toContain(
+      'final heading carries `serial` and a `resource:` only when that resource serializes',
+    )
     expect(delegation).toContain('never an owner')
     expect(delegation).toContain('A `mode: write` lane')
     expect(delegation).toContain('default including a new file')
