@@ -393,7 +393,7 @@ describe('live reviews', () => {
       unit: 'tasks',
       label: '2. Live surface',
       state: 'waiting',
-      since: new Date(1_762_500_010_000).toISOString(),
+      since: new Date(1_762_500_000_000).toISOString(),
     })
   })
 

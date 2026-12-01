@@ -385,7 +385,12 @@ export function live(workspace, source) {
         if (!CHANGE_NAME.test(change))
             continue;
         const definition = definitions.find((entry) => entry.id === run.definition.id);
-        const step = definition?.steps.find((entry) => entry.executor === 'review');
+        const reviewSteps = definition?.steps.filter((entry) => entry.executor === 'review') ?? [];
+        // The running phase owns the live row: the first review step may be closed.
+        const step = reviewSteps.find((entry) => {
+            const row = run.steps.find((candidate) => candidate.id === entry.id);
+            return row !== undefined && (row.state === 'open' || row.state === 'blocked');
+        }) ?? reviewSteps[0];
         const stored = step === undefined ? undefined : run.steps.find((entry) => entry.id === step.id);
         if (definition === undefined || step === undefined || stored === undefined)
             continue;
@@ -410,7 +415,7 @@ export function live(workspace, source) {
             ...(preview === undefined ? {} : { prompt: sanitizeReviewText(preview) }),
             state: starting ? 'starting' : liveness.state,
             attempt: stored.attempts ?? liveness.attempt ?? 1,
-            since: new Date(stored.requestedAt ?? run.updatedAt).toISOString(),
+            since: new Date(run.createdAt).toISOString(),
         };
         // A unit can be both running and waited on; the first entry a client picks
         // for that unit must be the running one, never its waiter.
@@ -580,7 +585,7 @@ export function createSettledReviewCache(options) {
 /**
  * The durable settled tail: terminal review records under
  * `.dsh/workflows/records/**`, selected by settlement time, deduplicated by run
- * id and bounded to MAX_RETAINED_REVIEWS. The read is tolerant and stays inside
+ * id plus unit and bounded to MAX_RETAINED_REVIEWS. The read is tolerant and stays inside
  * the workspace; a malformed, linked, or above-the-publisher-bound record is
  * skipped, and a disk-derived identity that looks like a path is never returned.
  */
@@ -595,15 +600,17 @@ export async function settledFromRecords(workspace, definitions) {
             return starts.get(runId);
         let value;
         try {
-            const text = await readFile(join(workspace, '.dsh', 'workflows', 'runs', `${runId}.json`), 'utf8');
-            const parsed = JSON.parse(text);
-            const createdAt = isRecord(parsed) ? parsed.createdAt : undefined;
-            if (typeof createdAt === 'number' && Number.isFinite(createdAt)) {
-                value = new Date(createdAt).toISOString();
+            const read = await readWorkspaceFile(workspace, `.dsh/workflows/runs/${runId}.json`, MAX_REVIEW_RECORD_BYTES);
+            if (read !== undefined) {
+                const parsed = JSON.parse(read.text);
+                const createdAt = isRecord(parsed) ? parsed.createdAt : undefined;
+                if (typeof createdAt === 'number' && Number.isFinite(createdAt)) {
+                    value = new Date(createdAt).toISOString();
+                }
             }
         }
         catch {
-            // A missing run file keeps the settlement-time fallback.
+            // A missing or refused run file keeps the settlement-time fallback.
         }
         starts.set(runId, value);
         return value;

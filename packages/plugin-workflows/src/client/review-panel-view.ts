@@ -61,13 +61,6 @@ export function reviewSignature(entry: ReviewEntry): string {
     : `${entry.runId ?? ''}|${entry.unit}|${entry.state}`
 }
 
-/** The pre-unit settled signature, kept readable so old settlements survive the upgrade. */
-export function legacyReviewSignature(entry: ReviewEntry): string | undefined {
-  // A legacy live key has no unit, so it cannot be matched to one phase of a
-  // run without hiding another phase the owner never dismissed.
-  return entry.state === 'settled' ? `${entry.runId ?? ''}|settled|${entry.verdict}` : undefined
-}
-
 /** Most dismissed signatures remembered; older ones fall off the front. */
 export const MAX_DISMISSED = 200
 
@@ -97,11 +90,9 @@ export function visibleReviews(
   entries: readonly ReviewEntry[],
   dismissed: ReadonlySet<string>,
 ): ReviewEntry[] {
-  return entries.filter((entry) => {
-    if (dismissed.has(reviewSignature(entry))) return false
-    const legacy = legacyReviewSignature(entry)
-    return legacy === undefined || !dismissed.has(legacy)
-  })
+  // Legacy unitless keys cannot identify one phase of a run, so they are not
+  // matched: an old dismissal must never hide a phase the owner never dismissed.
+  return entries.filter((entry) => !dismissed.has(reviewSignature(entry)))
 }
 
 /** The trigger's visible count and state summary. */

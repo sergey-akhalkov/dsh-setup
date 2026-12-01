@@ -13870,9 +13870,6 @@ window.__ModuleLoader__.load({
       }
       return entry.state === "settled" ? `${entry.runId ?? ""}|${entry.unit}|settled|${entry.verdict}` : `${entry.runId ?? ""}|${entry.unit}|${entry.state}`;
     }
-    function legacyReviewSignature(entry) {
-      return entry.state === "settled" ? `${entry.runId ?? ""}|settled|${entry.verdict}` : void 0;
-    }
     var MAX_DISMISSED = 200;
     function parseDismissed(raw) {
       if (raw === null || raw === void 0) return [];
@@ -13889,11 +13886,7 @@ window.__ModuleLoader__.load({
       }
     }
     function visibleReviews(entries, dismissed) {
-      return entries.filter((entry) => {
-        if (dismissed.has(reviewSignature(entry))) return false;
-        const legacy = legacyReviewSignature(entry);
-        return legacy === void 0 || !dismissed.has(legacy);
-      });
+      return entries.filter((entry) => !dismissed.has(reviewSignature(entry)));
     }
     function reviewTriggerView(entries, dismissed, t) {
       const visible = visibleReviews(entries, dismissed);
