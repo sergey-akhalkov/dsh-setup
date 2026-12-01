@@ -132,5 +132,15 @@ describe('task ids', () => {
       '# Tasks\n\n## 1. Encode our own `Packet` (owns `src/a.ts`)\n\n- [ ] 1.1 A\n\n## 2. Decode our own `Packet` (owns `docs/a.md`)\n\n- [ ] 2.1 B\n',
     )
     expect(disjoint.map((lane) => lane.owned)).toEqual([['src/a.ts'], ['docs/a.md']])
+    // Trailing prose "our own releases" must not override the clause.
+    const trailing = taskLanes(
+      '# Tasks\n\n## 1. Generate build IDs (owns `BUILD_ID`, `src/build.ts`) for our own releases\n\n- [ ] 1.1 Build\n',
+    )
+    expect(trailing[0]?.owned).toEqual(['BUILD_ID', 'src/build.ts'])
+    // Without a declaration, a bare symbol stays prose and a pathlike token a path.
+    const proseOnly = taskLanes(
+      '# Tasks\n\n## 1. Encode our own `Packet` in `src/encode.ts`\n\n- [ ] 1.1 A\n\n## 2. Decode our own `Packet` in `src/ui.ts`\n\n- [ ] 2.1 B\n',
+    )
+    expect(proseOnly.map((lane) => lane.owned)).toEqual([['src/encode.ts'], ['src/ui.ts']])
   })
 })

@@ -102,12 +102,13 @@ export function taskLanes(markdown) {
             const owned = [];
             const resources = [];
             let mode = 'write';
-            // Tokens after the ownership keyword declare ownership until the clause's
-            // closing parenthesis (or the end); earlier prose (even a word "own") is
-            // never a path. The last keyword is the clause, not a prose mention.
+            // A bare "own" in prose ("our own Packet") is not a declaration; only
+            // owns/owned/owning introduces a filename list. Tokens after that keyword
+            // count until the clause's closing parenthesis (or the heading end).
             let ownsAt = -1;
-            for (const keyword of title.matchAll(/\bowns?\b/giu))
+            for (const keyword of title.matchAll(/\b(?:owns|owned|owning)\b/giu)) {
                 ownsAt = keyword.index ?? ownsAt;
+            }
             const ownsClose = ownsAt >= 0 ? title.indexOf(')', ownsAt) : -1;
             const ownsEnd = ownsAt < 0 ? -1 : ownsClose >= 0 ? ownsClose : title.length;
             for (const match of title.matchAll(/`([^`]+)`/gu)) {
