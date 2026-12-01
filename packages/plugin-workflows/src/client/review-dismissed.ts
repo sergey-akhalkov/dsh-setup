@@ -74,10 +74,18 @@ export function readDismissed(): string[] {
     const legacy = parseDismissed(store.getItem(REVIEW_DISMISSED_STORAGE_KEY)).map(
       normalizeDismissedSignature,
     )
-    const entries = readEntries(store).sort((left, right) => left.at - right.at)
-    return [...new Set([...legacy, ...entries.map((entry) => entry.signature)])].slice(
-      -MAX_DISMISSED,
-    )
+    // A normalized signature may still have several physical keys during the
+    // upgrade; its newest timestamp is the one the cap ranks.
+    const newest = new Map<string, number>()
+    for (const entry of readEntries(store)) {
+      const previous = newest.get(entry.signature)
+      newest.set(entry.signature, previous === undefined ? entry.at : Math.max(previous, entry.at))
+    }
+    const ordered = [...newest.entries()]
+      .sort((left, right) => left[1] - right[1])
+      .map(([signature]) => signature)
+    const legacyOnly = legacy.filter((signature) => !newest.has(signature))
+    return [...legacyOnly, ...ordered].slice(-MAX_DISMISSED)
   } catch {
     return []
   }
@@ -93,10 +101,10 @@ export function mergeDismissed(
 }
 
 /** Keep every existing entry's timestamp so the oldest signatures prune first. */
-function writeDismissed(dismissed: ReadonlySet<string>): void {
+function writeDismissed(dismissed: ReadonlySet<string>): string[] {
   try {
     const store = storage()
-    if (store === undefined) return
+    if (store === undefined) return [...dismissed].slice(-MAX_DISMISSED)
     const at = String(Date.now())
     const groups = new Map<string, Array<{ physical: string; at: number }>>()
     for (const entry of readEntries(store)) {
@@ -110,39 +118,41 @@ function writeDismissed(dismissed: ReadonlySet<string>): void {
       store.setItem(physical, at)
       groups.set(signature, [{ physical, at: Date.now() }])
     }
-    // The cap counts distinct signatures: an upgraded legacy key is the one
-    // physical entry for its signature and is never written a second time.
-    const keep = new Set(
-      [...groups.entries()]
-        .sort((left, right) => {
-          const newest = (group: Array<{ at: number }>): number =>
-            Math.max(...group.map((entry) => entry.at))
-          return newest(right[1]) - newest(left[1])
-        })
-        .slice(0, MAX_DISMISSED)
-        .map(([signature]) => signature),
-    )
+    // The cap counts distinct signatures by their newest timestamp; an upgraded
+    // legacy key is the one physical entry for its signature and is never
+    // written a second time.
+    const ranked = [...groups.entries()]
+      .map(([signature, group]) => ({
+        signature,
+        newest: Math.max(...group.map((entry) => entry.at)),
+      }))
+      .sort((left, right) => right.newest - left.newest)
+    const keep = ranked.slice(0, MAX_DISMISSED)
+    const keepSet = new Set(keep.map((entry) => entry.signature))
     for (const [signature, group] of groups) {
-      if (!keep.has(signature)) {
+      if (!keepSet.has(signature)) {
         for (const entry of group) store.removeItem(entry.physical)
         continue
       }
-      // Preserve the original key and timestamp; drop only a redundant copy.
-      const survivor = group[0]
-      if (survivor === undefined) continue
+      // Preserve the physical key with the newest timestamp; drop duplicates.
+      const survivor = group.reduce((best, entry) => (entry.at > best.at ? entry : best))
       store.setItem(survivor.physical, String(survivor.at))
-      for (const entry of group.slice(1)) store.removeItem(entry.physical)
+      for (const entry of group) {
+        if (entry.physical !== survivor.physical) store.removeItem(entry.physical)
+      }
     }
+    return keep.map((entry) => entry.signature).reverse()
   } catch {
     // Dismissal memory is optional; the mounted controls still hide the rows.
+    return [...dismissed].slice(-MAX_DISMISSED)
   }
 }
 
-/** Persist and notify every mounted control with the merged set. */
+/** Persist and notify every mounted control with the set storage retained. */
 export function publishDismissed(dismissed: ReadonlySet<string>): void {
   const merged = mergeDismissed(dismissed)
-  writeDismissed(merged)
-  for (const listener of listeners) listener([...merged])
+  const kept = writeDismissed(merged)
+  for (const listener of listeners) listener([...kept])
 }
 
 /** One mounted control's subscription to the shared dismissal set. */

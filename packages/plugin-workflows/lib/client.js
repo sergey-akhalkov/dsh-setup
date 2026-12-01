@@ -14014,10 +14014,14 @@ window.__ModuleLoader__.load({
         const legacy = parseDismissed(store2.getItem(REVIEW_DISMISSED_STORAGE_KEY)).map(
           normalizeDismissedSignature
         );
-        const entries = readEntries(store2).sort((left, right) => left.at - right.at);
-        return [.../* @__PURE__ */ new Set([...legacy, ...entries.map((entry) => entry.signature)])].slice(
-          -MAX_DISMISSED
-        );
+        const newest = /* @__PURE__ */ new Map();
+        for (const entry of readEntries(store2)) {
+          const previous = newest.get(entry.signature);
+          newest.set(entry.signature, previous === void 0 ? entry.at : Math.max(previous, entry.at));
+        }
+        const ordered = [...newest.entries()].sort((left, right) => left[1] - right[1]).map(([signature]) => signature);
+        const legacyOnly = legacy.filter((signature) => !newest.has(signature));
+        return [...legacyOnly, ...ordered].slice(-MAX_DISMISSED);
       } catch {
         return [];
       }
@@ -14029,7 +14033,7 @@ window.__ModuleLoader__.load({
     function writeDismissed(dismissed) {
       try {
         const store2 = storage();
-        if (store2 === void 0) return;
+        if (store2 === void 0) return [...dismissed].slice(-MAX_DISMISSED);
         const at = String(Date.now());
         const groups = /* @__PURE__ */ new Map();
         for (const entry of readEntries(store2)) {
@@ -14043,29 +14047,32 @@ window.__ModuleLoader__.load({
           store2.setItem(physical, at);
           groups.set(signature, [{ physical, at: Date.now() }]);
         }
-        const keep = new Set(
-          [...groups.entries()].sort((left, right) => {
-            const newest = (group) => Math.max(...group.map((entry) => entry.at));
-            return newest(right[1]) - newest(left[1]);
-          }).slice(0, MAX_DISMISSED).map(([signature]) => signature)
-        );
+        const ranked = [...groups.entries()].map(([signature, group]) => ({
+          signature,
+          newest: Math.max(...group.map((entry) => entry.at))
+        })).sort((left, right) => right.newest - left.newest);
+        const keep = ranked.slice(0, MAX_DISMISSED);
+        const keepSet = new Set(keep.map((entry) => entry.signature));
         for (const [signature, group] of groups) {
-          if (!keep.has(signature)) {
+          if (!keepSet.has(signature)) {
             for (const entry of group) store2.removeItem(entry.physical);
             continue;
           }
-          const survivor = group[0];
-          if (survivor === void 0) continue;
+          const survivor = group.reduce((best, entry) => entry.at > best.at ? entry : best);
           store2.setItem(survivor.physical, String(survivor.at));
-          for (const entry of group.slice(1)) store2.removeItem(entry.physical);
+          for (const entry of group) {
+            if (entry.physical !== survivor.physical) store2.removeItem(entry.physical);
+          }
         }
+        return keep.map((entry) => entry.signature).reverse();
       } catch {
+        return [...dismissed].slice(-MAX_DISMISSED);
       }
     }
     function publishDismissed(dismissed) {
       const merged = mergeDismissed(dismissed);
-      writeDismissed(merged);
-      for (const listener of listeners) listener([...merged]);
+      const kept = writeDismissed(merged);
+      for (const listener of listeners) listener([...kept]);
     }
     function subscribeDismissed(listener) {
       listeners.add(listener);

@@ -459,4 +459,37 @@ describe('review dismissal sync', () => {
     // The oldest settled review is not evicted by a duplicate physical key.
     expect(read).toContain('run-0|settled|PASS')
   })
+
+  it('keeps the mounted and reloaded dismissal sets equal at the cap', () => {
+    const values = new Map<string, string>()
+    for (let index = 0; index < 198; index += 1) {
+      values.set(
+        `${REVIEW_DISMISSED_STORAGE_PREFIX}run-${String(index)}|settled|PASS`,
+        String(index + 1),
+      )
+    }
+    // Two physical forms of one upgraded live dismissal: the newest wins.
+    values.set(`${REVIEW_DISMISSED_STORAGE_PREFIX}run-live|live|1`, '5')
+    values.set(`${REVIEW_DISMISSED_STORAGE_PREFIX}run-live|live`, '50')
+    ROOT.window = {
+      localStorage: {
+        get length() {
+          return values.size
+        },
+        key: (index: number) => [...values.keys()][index] ?? null,
+        getItem: (key: string) => values.get(key) ?? null,
+        setItem: (key: string, value: string) => values.set(key, value),
+        removeItem: (key: string) => values.delete(key),
+        clear: () => values.clear(),
+      },
+    }
+    const published: string[][] = []
+    const off = subscribeDismissed((next) => published.push([...next]))
+    publishDismissed(new Set(['run-x|settled|FINDINGS', 'run-y|settled|FINDINGS']))
+    off()
+    const mounted = new Set(published.at(-1))
+    expect(mounted).toEqual(new Set(readDismissed()))
+    expect(mounted.has('run-live|live')).toBe(true)
+    expect(mounted.size).toBe(200)
+  })
 })
