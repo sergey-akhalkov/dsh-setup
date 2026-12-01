@@ -130,3 +130,7 @@ unknown `settled` array.
 ## Rollback recovery across a plugin reload
 
 The scheduler persists its held-rollback registry to the workspace-contained `.dsh/workflows/pending-restores.json` (bounded to 32 entries and 256 KiB) on every hold, reloads it on the first enqueue of that workspace, and resumes the retries under the workspace approval lock; entries leave the file after a confirmed restore or a verified successor. This stays process metadata, never part of the portable approval schema. Still process-local: the set of fenced run ids, so a fence recorded before a host restart cannot suppress a restore the replacement host performs.
+
+## Review threshold and deferred hardening
+
+This unit has passed its third review round. After this threshold only a new in-envelope P0 blocks archiving; remaining out-of-envelope approval-transaction hardening (a persistent fenced-run registry across host restarts, unwinding two pending replacements of one path, and recovery of a registry write interrupted by a reload) is deferred to the follow-up change captured in openspec/changes/add-reviews-panel/issues.md. The scenarios this change owns are the single failed publication: created approvals removed, replaced approvals restored byte-for-byte, a fenced producer's evidence suppressed, terminal ERROR preserved, and transient locks retried while the host lives.
