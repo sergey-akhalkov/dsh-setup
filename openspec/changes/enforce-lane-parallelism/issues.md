@@ -63,7 +63,8 @@ Later task/spec rounds, filed for the fix pass:
 - Cold resume write-safety (open, next block): a `send_message` to a settled tagged writer restores
   its checkout; when another live writer now holds that root both writers can edit it. Fix: keep a
   retired-child root map, resolve the target with the subagent catalog, and deny the resume in
-  `tools/pre-execute` in both plugins; cover finish, reuse, and resume.
+  `tools/pre-execute` in both plugins; cover finish, reuse, and resume. The guard is the next code
+  block.
 - Lane annotations are backticked only: a plan heading declares `mode: read` / `resource:stand`;
   unquoted `mode:`/`resource:` text is prose and never changes the lane. The unquoted forms were an
   untracked addition and stay deferred until a field-level grammar exists.
