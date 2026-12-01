@@ -39,6 +39,7 @@ import {
   linkedWorktreeRoot,
   markLaneRootLive,
   releaseLaneRoot,
+  laneRootOfChild,
   releaseLaneRootByChild,
   reserveLaneRoot,
 } from './lane-roots.js'
@@ -8398,11 +8399,18 @@ function installLaneLifecycle(ctx: Context, stateFor: (agent: Agent) => AgentSta
         // A writer's root survives its exit: a cold resume may not reopen a root
         // another live writer now holds.
         const reserved = state.laneRootChildren.get(handle)
-        if (reserved?.root !== undefined) {
-          state.retiredLaneRoots.set(handle, reserved.root)
-          if (workspace() !== undefined) {
-            void rememberRetiredRoot(workspace(), handle, reserved.root)
-          }
+        if (reserved !== undefined) state.laneRootChildren.delete(handle)
+        if (workspace() !== undefined) {
+          const exitWorkspace = workspace()
+          // A host reload empties the in-memory map: recover the root from the
+          // durable store so the settled record survives and the release runs.
+          void (async () => {
+            const durableRoot = reserved?.root ?? (await laneRootOfChild(exitWorkspace, handle))
+            if (durableRoot !== undefined) {
+              state.retiredLaneRoots.set(handle, durableRoot)
+              await rememberRetiredRoot(exitWorkspace, handle, durableRoot)
+            }
+          })().catch(() => undefined)
         }
         state.retiredLaneChildren.add(handle)
         if (runId !== '') state.retiredLaneRuns.add(runId)
@@ -8418,7 +8426,6 @@ function installLaneLifecycle(ctx: Context, stateFor: (agent: Agent) => AgentSta
         // reservation, so always release by the scoped child identity.
         void releaseLaneRootByChild(workspace(), handle, session()).catch(() => undefined)
         if (reserved !== undefined) {
-          state.laneRootChildren.delete(handle)
           void releaseLaneRoot(
             workspace(),
             reserved.callId,

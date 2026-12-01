@@ -5,7 +5,7 @@ import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import z from '@deepseek-ai/schemastery';
-import { LaneRootStoreError, linkedWorktreeRoot, markLaneRootLive, releaseLaneRoot, releaseLaneRootByChild, reserveLaneRoot, } from './lane-roots.js';
+import { LaneRootStoreError, linkedWorktreeRoot, markLaneRootLive, releaseLaneRoot, laneRootOfChild, releaseLaneRootByChild, reserveLaneRoot, } from './lane-roots.js';
 import { forgetRetiredRoot, rememberRetiredRoot, retiredRootOf } from './retired-roots.js';
 /** Cordis plugin name, equal to the package name. */
 export const name = '@dsh-setup/plugin-goal-continuity';
@@ -6385,11 +6385,19 @@ function installLaneLifecycle(ctx, stateFor) {
                 // A writer's root survives its exit: a cold resume may not reopen a root
                 // another live writer now holds.
                 const reserved = state.laneRootChildren.get(handle);
-                if (reserved?.root !== undefined) {
-                    state.retiredLaneRoots.set(handle, reserved.root);
-                    if (workspace() !== undefined) {
-                        void rememberRetiredRoot(workspace(), handle, reserved.root);
-                    }
+                if (reserved !== undefined)
+                    state.laneRootChildren.delete(handle);
+                if (workspace() !== undefined) {
+                    const exitWorkspace = workspace();
+                    // A host reload empties the in-memory map: recover the root from the
+                    // durable store so the settled record survives and the release runs.
+                    void (async () => {
+                        const durableRoot = reserved?.root ?? (await laneRootOfChild(exitWorkspace, handle));
+                        if (durableRoot !== undefined) {
+                            state.retiredLaneRoots.set(handle, durableRoot);
+                            await rememberRetiredRoot(exitWorkspace, handle, durableRoot);
+                        }
+                    })().catch(() => undefined);
                 }
                 state.retiredLaneChildren.add(handle);
                 if (runId !== '')
@@ -6407,7 +6415,6 @@ function installLaneLifecycle(ctx, stateFor) {
                 // reservation, so always release by the scoped child identity.
                 void releaseLaneRootByChild(workspace(), handle, session()).catch(() => undefined);
                 if (reserved !== undefined) {
-                    state.laneRootChildren.delete(handle);
                     void releaseLaneRoot(workspace(), reserved.callId, reserved.session, reserved.store).catch(() => undefined);
                     void releaseLaneRootByChild(workspace(), handle, reserved.session, reserved.store).catch(() => undefined);
                 }

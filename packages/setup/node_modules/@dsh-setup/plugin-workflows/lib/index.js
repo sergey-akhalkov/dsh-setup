@@ -25,7 +25,7 @@ import { HostAuth } from './host-auth.js';
 import { advanceIntake } from './intake.js';
 import { readInvolvement, readInvolvementResult, writeInvolvement } from './involvement.js';
 import { Journal, MAX_RECORD_BYTES, toolResultText, workflowsDirectory, } from './journal.js';
-import { LaneRootStoreError, linkedWorktreeRoot, markLaneRootLive, releaseLaneRoot, releaseLaneRootByChild, reserveLaneRoot, } from './lane-roots.js';
+import { LaneRootStoreError, linkedWorktreeRoot, markLaneRootLive, releaseLaneRoot, laneRootOfChild, releaseLaneRootByChild, reserveLaneRoot, } from './lane-roots.js';
 import { writeProgressNote } from './notes.js';
 import { forgetRetiredRoot, rememberRetiredRoot, retiredRootOf } from './retired-roots.js';
 import { checkpointGateIssue, parityLoadIssues, portableTaskReview, readParityReport, readPortableApproval, resolveVerifySettings, retiredGateIssue, reviewerBinding, shippedParityReportPath, taskReviewCompletion, withVerifySettings, } from './parity.js';
@@ -4154,10 +4154,22 @@ export function apply(ctx, config = {}) {
                     // A writer's root survives its exit: a cold resume may not reopen a
                     // root another live writer now holds.
                     const reserved = laneRootChildren.get(handle);
-                    if (reserved?.root !== undefined) {
-                        retiredLaneRoots.set(handle, reserved.root);
-                        if (workspace !== undefined)
-                            void rememberRetiredRoot(workspace, handle, reserved.root);
+                    if (reserved !== undefined)
+                        laneRootChildren.delete(handle);
+                    if (workspace !== undefined) {
+                        // A host reload empties the in-memory map: recover the root and the
+                        // reservation from the durable store so exit still releases it.
+                        void (async () => {
+                            const durableRoot = reserved?.root ?? (await laneRootOfChild(workspace, handle));
+                            if (durableRoot !== undefined) {
+                                retiredLaneRoots.set(handle, durableRoot);
+                                await rememberRetiredRoot(workspace, handle, durableRoot);
+                            }
+                            await releaseLaneRootByChild(workspace, handle, reserved?.session);
+                            if (reserved !== undefined) {
+                                await releaseLaneRoot(workspace, reserved.callId, reserved.session, reserved.store);
+                            }
+                        })().catch(() => undefined);
                     }
                     retiredLaneChildren.add(handle);
                     if (String(info.runId) !== '')
