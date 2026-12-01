@@ -793,8 +793,8 @@ const PANEL_CSS = `
   gap: 8px;
   box-sizing: border-box;
   width: 100%;
-  min-height: 44px;
-  padding: 5px 7px;
+  min-height: 40px;
+  padding: 4px 8px;
   border: 0;
   border-radius: var(--dsw-radius-md);
   background: transparent;
@@ -806,8 +806,10 @@ const PANEL_CSS = `
 }
 .dsh-wf-reviews-row:focus-visible { background: var(--dsw-alias-fill-l1); }
 @media (hover: hover) { .dsh-wf-reviews-row:hover { background: var(--dsw-alias-fill-l1); } }
-.dsh-wf-reviews-main { display: flex; flex: 1; flex-direction: column; gap: 1px; min-width: 0; }
+.dsh-wf-reviews-main { display: flex; flex: 1; align-items: center; gap: 10px; min-width: 0; }
 .dsh-wf-reviews-title {
+  flex: 1;
+  min-width: 0;
   overflow: hidden;
   font-size: 13px;
   line-height: 18px;
@@ -815,9 +817,12 @@ const PANEL_CSS = `
   white-space: nowrap;
 }
 .dsh-wf-reviews-secondary {
+  flex: none;
+  max-width: 46%;
+  margin-left: auto;
   overflow: hidden;
   color: var(--dsw-alias-label-tertiary);
-  font-size: 11px;
+  font-size: 12px;
   line-height: 16px;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -836,8 +841,8 @@ const PANEL_CSS = `
   white-space: nowrap;
 }
  .dsh-wf-reviews-dot {
-  width: 8px;
-  height: 8px;
+  width: 7px;
+  height: 7px;
   flex: none;
   border-radius: 999px;
   background: currentColor;
