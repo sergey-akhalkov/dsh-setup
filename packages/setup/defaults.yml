@@ -262,7 +262,7 @@
         reasoningEffort: xhigh
         fallback: flash
       flash:
-        provider: deepseek-official
+        provider: spawn
         model: deepseek-flash
         reasoningEffort: max
     # Reviews start only from an explicit workflows call; the close gate and the

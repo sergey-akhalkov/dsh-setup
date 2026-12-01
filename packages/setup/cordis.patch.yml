@@ -383,7 +383,7 @@
         reasoningEffort: xhigh
         fallback: flash
       flash:
-        provider: deepseek-official
+        provider: spawn
         model: deepseek-flash
         reasoningEffort: max
     reviewAutostart: false
