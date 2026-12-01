@@ -581,7 +581,10 @@ export function createSettledReviewCache(options) {
     const now = options.now ?? Date.now;
     const cache = new Map();
     const discarded = new Set();
-    const hide = (entries) => entries.filter((entry) => !discarded.has(entry.runId));
+    const hide = (entries) => 
+    // A published terminal ERROR stays observable even when its run is discarded;
+    // only a fenced PASS is suppressed from the feed.
+    entries.filter((entry) => !discarded.has(entry.runId) || entry.verdict === 'ERROR');
     return {
         async entriesFor(workspace, definitions) {
             const cached = cache.get(workspace);
