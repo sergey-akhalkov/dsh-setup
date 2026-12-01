@@ -14780,6 +14780,9 @@ window.__ModuleLoader__.load({
                   focusOnOpenRef.current = true;
                   if (open && hoverOpenedRef.current) {
                     hoverOpenedRef.current = false;
+                    focusOnOpenRef.current = true;
+                    const menu = menuRef.current;
+                    if (menu !== null) (focusableButtons(menu)[0] ?? menu).focus();
                     return;
                   }
                   changeOpen(!open);

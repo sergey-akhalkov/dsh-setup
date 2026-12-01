@@ -22,3 +22,4 @@
   rejected by a transient lock, the publication reports the path for rollback only when a prior
   approval existed; the created approval then survives as archive evidence. Needs the writer to report
   the committed-but-unclean path with its timestamp.
+- **Two-session Stop regression.** No test yet proves that session A cannot fence session B's live run in one workspace; the ownership check runs in cancelReviewFor but a removal would pass the suite.

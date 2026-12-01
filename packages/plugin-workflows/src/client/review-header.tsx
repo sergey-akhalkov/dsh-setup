@@ -381,7 +381,12 @@ export function ReviewsControl(props: {
           onClick={() => {
             focusOnOpenRef.current = true
             if (open && hoverOpenedRef.current) {
+              // A click confirms the hover-opened panel: move focus into it now,
+              // since the opening effect's dependencies do not change.
               hoverOpenedRef.current = false
+              focusOnOpenRef.current = true
+              const menu = menuRef.current
+              if (menu !== null) (focusableButtons(menu)[0] ?? menu).focus()
               return
             }
             changeOpen(!open)
