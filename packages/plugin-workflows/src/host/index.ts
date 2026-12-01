@@ -117,6 +117,7 @@ import {
   reserveLaneRoot,
 } from './lane-roots.js'
 import { type NoteInput, type WrittenNote, writeProgressNote } from './notes.js'
+import { forgetRetiredRoot, rememberRetiredRoot, retiredRootOf } from './retired-roots.js'
 import {
   type CheckpointObservation,
   checkpointGateIssue,
@@ -5092,6 +5093,7 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
               })
               retiredLaneRoots.delete(handle)
               const resumedWorkspace = workspaceFor(services, agent.session)
+              if (resumedWorkspace !== undefined) void forgetRetiredRoot(resumedWorkspace, handle)
               if (resumedWorkspace !== undefined) {
                 void markLaneRootLive(
                   resumedWorkspace,
@@ -5140,7 +5142,10 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
             // A writer's root survives its exit: a cold resume may not reopen a
             // root another live writer now holds.
             const reserved = laneRootChildren.get(handle)
-            if (reserved?.root !== undefined) retiredLaneRoots.set(handle, reserved.root)
+            if (reserved?.root !== undefined) {
+              retiredLaneRoots.set(handle, reserved.root)
+              if (workspace !== undefined) void rememberRetiredRoot(workspace, handle, reserved.root)
+            }
             retiredLaneChildren.add(handle)
             if (String(info.runId) !== '') retiredLaneRuns.add(String(info.runId))
             observedLaneChildren.delete(handle)
@@ -8877,7 +8882,14 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
               target = undefined
             }
           }
-          const root = target === undefined ? undefined : retiredLaneRoots.get(target)
+          const guardWorkspace = workspaceFor(services, agent.session)
+          const root =
+            target === undefined
+              ? undefined
+              : (retiredLaneRoots.get(target) ??
+                (guardWorkspace === undefined
+                  ? undefined
+                  : await retiredRootOf(guardWorkspace, target)))
           if (root !== undefined) {
             const held = [...laneRootChildren].some(
               ([handle, entry]) => handle !== target && entry.root === root,

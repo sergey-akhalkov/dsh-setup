@@ -386,6 +386,14 @@ export async function releaseLaneRootByChild(workspace, child, session, store) {
             await writeReservations(root, next);
     });
 }
+/** The verified root a child holds in the durable store, if any. */
+export async function laneRootOfChild(workspace, child, session) {
+    let found;
+    await transaction(workspace, async (reservations) => {
+        found = reservations.find((entry) => entry.child === child && (session === undefined || entry.session === session))?.root;
+    });
+    return found;
+}
 function git(cwd, args) {
     return new Promise((resolvePromise) => {
         execFile('git', ['-C', cwd, ...args], { windowsHide: true, timeout: 15_000 }, (error, stdout) => {

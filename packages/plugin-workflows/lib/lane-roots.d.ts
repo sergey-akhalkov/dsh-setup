@@ -52,6 +52,8 @@ export declare function markLaneRootLive(workspace: string, callId: string, chil
 export declare function releaseLaneRoot(workspace: string, callId: string, session?: string, store?: string): Promise<void>;
 /** Release the reservation a live child held when it exits. */
 export declare function releaseLaneRootByChild(workspace: string, child: string, session?: string, store?: string): Promise<void>;
+/** The verified root a child holds in the durable store, if any. */
+export declare function laneRootOfChild(workspace: string, child: string, session?: string): Promise<string | undefined>;
 export type WorktreeCheck = {
     readonly root: string;
 } | {

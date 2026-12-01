@@ -42,6 +42,7 @@ import {
   releaseLaneRootByChild,
   reserveLaneRoot,
 } from './lane-roots.js'
+import { forgetRetiredRoot, rememberRetiredRoot, retiredRootOf } from './retired-roots.js'
 
 declare module '@deepseek-ai/dsh-llm' {
   interface MessageSourceMap {
@@ -8350,6 +8351,7 @@ function installLaneLifecycle(ctx: Context, stateFor: (agent: Agent) => AgentSta
             root: resumed.root,
           })
           state.retiredLaneRoots.delete(handle)
+          void forgetRetiredRoot(workspace(), handle)
           void markLaneRootLive(
             workspace(),
             resumed.callId,
@@ -8396,7 +8398,12 @@ function installLaneLifecycle(ctx: Context, stateFor: (agent: Agent) => AgentSta
         // A writer's root survives its exit: a cold resume may not reopen a root
         // another live writer now holds.
         const reserved = state.laneRootChildren.get(handle)
-        if (reserved?.root !== undefined) state.retiredLaneRoots.set(handle, reserved.root)
+        if (reserved?.root !== undefined) {
+          state.retiredLaneRoots.set(handle, reserved.root)
+          if (workspace() !== undefined) {
+            void rememberRetiredRoot(workspace(), handle, reserved.root)
+          }
+        }
         state.retiredLaneChildren.add(handle)
         if (runId !== '') state.retiredLaneRuns.add(runId)
         state.observedLaneChildren.delete(handle)
@@ -8527,6 +8534,7 @@ function installLaneLifecycle(ctx: Context, stateFor: (agent: Agent) => AgentSta
         })
         if (pending.mode === 'write') {
           state.retiredLaneRoots.delete(handle)
+          void forgetRetiredRoot(workspace, handle)
           void markLaneRootLive(workspace, callId, handle, sessionId, pending.store).catch(
             () => undefined,
           )
@@ -8620,7 +8628,14 @@ function installLaneRootGuard(ctx: Context, stateFor: (agent: Agent) => AgentSta
               target = undefined
             }
           }
-          const root = target === undefined ? undefined : state.retiredLaneRoots.get(target)
+          const guardWorkspace = workspaceFor(ctx, agent)
+          const root =
+            target === undefined
+              ? undefined
+              : (state.retiredLaneRoots.get(target) ??
+                (guardWorkspace === undefined
+                  ? undefined
+                  : await retiredRootOf(guardWorkspace, target)))
           if (root !== undefined) {
             const held = [...state.laneRootChildren].some(
               ([handle, entry]) => handle !== target && entry.root === root,

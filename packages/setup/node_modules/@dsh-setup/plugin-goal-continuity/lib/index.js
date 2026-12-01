@@ -6,6 +6,7 @@ import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import z from '@deepseek-ai/schemastery';
 import { LaneRootStoreError, linkedWorktreeRoot, markLaneRootLive, releaseLaneRoot, releaseLaneRootByChild, reserveLaneRoot, } from './lane-roots.js';
+import { forgetRetiredRoot, rememberRetiredRoot, retiredRootOf } from './retired-roots.js';
 /** Cordis plugin name, equal to the package name. */
 export const name = '@dsh-setup/plugin-goal-continuity';
 /** Services the supervisor and the checkpoint tool need. */
@@ -6345,6 +6346,7 @@ function installLaneLifecycle(ctx, stateFor) {
                         root: resumed.root,
                     });
                     state.retiredLaneRoots.delete(handle);
+                    void forgetRetiredRoot(workspace(), handle);
                     void markLaneRootLive(workspace(), resumed.callId, handle, resumed.session, resumed.store).catch(() => undefined);
                     return;
                 }
@@ -6383,8 +6385,12 @@ function installLaneLifecycle(ctx, stateFor) {
                 // A writer's root survives its exit: a cold resume may not reopen a root
                 // another live writer now holds.
                 const reserved = state.laneRootChildren.get(handle);
-                if (reserved?.root !== undefined)
+                if (reserved?.root !== undefined) {
                     state.retiredLaneRoots.set(handle, reserved.root);
+                    if (workspace() !== undefined) {
+                        void rememberRetiredRoot(workspace(), handle, reserved.root);
+                    }
+                }
                 state.retiredLaneChildren.add(handle);
                 if (runId !== '')
                     state.retiredLaneRuns.add(runId);
@@ -6508,6 +6514,7 @@ function installLaneLifecycle(ctx, stateFor) {
                 });
                 if (pending.mode === 'write') {
                     state.retiredLaneRoots.delete(handle);
+                    void forgetRetiredRoot(workspace, handle);
                     void markLaneRootLive(workspace, callId, handle, sessionId, pending.store).catch(() => undefined);
                 }
             };
@@ -6595,7 +6602,13 @@ function installLaneRootGuard(ctx, stateFor) {
                             target = undefined;
                         }
                     }
-                    const root = target === undefined ? undefined : state.retiredLaneRoots.get(target);
+                    const guardWorkspace = workspaceFor(ctx, agent);
+                    const root = target === undefined
+                        ? undefined
+                        : (state.retiredLaneRoots.get(target) ??
+                            (guardWorkspace === undefined
+                                ? undefined
+                                : await retiredRootOf(guardWorkspace, target)));
                     if (root !== undefined) {
                         const held = [...state.laneRootChildren].some(([handle, entry]) => handle !== target && entry.root === root);
                         if (held) {

@@ -467,8 +467,22 @@ export async function releaseLaneRootByChild(
   })
 }
 
-function git(cwd: string, args: readonly string[]): Promise<string | undefined> {
-  return new Promise((resolvePromise) => {
+/** The verified root a child holds in the durable store, if any. */
+export async function laneRootOfChild(
+  workspace: string,
+  child: string,
+  session?: string,
+): Promise<string | undefined> {
+  let found: string | undefined
+  await transaction(workspace, async (reservations) => {
+    found = reservations.find(
+      (entry) => entry.child === child && (session === undefined || entry.session === session),
+    )?.root
+  })
+  return found
+}
+
+function git(cwd: string, args: readonly string[]): Promise<string | undefined> {  return new Promise((resolvePromise) => {
     execFile(
       'git',
       ['-C', cwd, ...args],

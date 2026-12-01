@@ -27,6 +27,7 @@ import { readInvolvement, readInvolvementResult, writeInvolvement } from './invo
 import { Journal, MAX_RECORD_BYTES, toolResultText, workflowsDirectory, } from './journal.js';
 import { LaneRootStoreError, linkedWorktreeRoot, markLaneRootLive, releaseLaneRoot, releaseLaneRootByChild, reserveLaneRoot, } from './lane-roots.js';
 import { writeProgressNote } from './notes.js';
+import { forgetRetiredRoot, rememberRetiredRoot, retiredRootOf } from './retired-roots.js';
 import { checkpointGateIssue, parityLoadIssues, portableTaskReview, readParityReport, readPortableApproval, resolveVerifySettings, retiredGateIssue, reviewerBinding, shippedParityReportPath, taskReviewCompletion, withVerifySettings, } from './parity.js';
 import { registerActiveRunsContext } from './prompt.js';
 import { issueCompletionReceipt, listReceipts } from './receipts.js';
@@ -4110,6 +4111,8 @@ export function apply(ctx, config = {}) {
                         });
                         retiredLaneRoots.delete(handle);
                         const resumedWorkspace = workspaceFor(services, agent.session);
+                        if (resumedWorkspace !== undefined)
+                            void forgetRetiredRoot(resumedWorkspace, handle);
                         if (resumedWorkspace !== undefined) {
                             void markLaneRootLive(resumedWorkspace, resumed.callId, handle, resumed.session, resumed.store).catch(() => undefined);
                         }
@@ -4151,8 +4154,11 @@ export function apply(ctx, config = {}) {
                     // A writer's root survives its exit: a cold resume may not reopen a
                     // root another live writer now holds.
                     const reserved = laneRootChildren.get(handle);
-                    if (reserved?.root !== undefined)
+                    if (reserved?.root !== undefined) {
                         retiredLaneRoots.set(handle, reserved.root);
+                        if (workspace !== undefined)
+                            void rememberRetiredRoot(workspace, handle, reserved.root);
+                    }
                     retiredLaneChildren.add(handle);
                     if (String(info.runId) !== '')
                         retiredLaneRuns.add(String(info.runId));
@@ -7399,7 +7405,13 @@ export function apply(ctx, config = {}) {
                         target = undefined;
                     }
                 }
-                const root = target === undefined ? undefined : retiredLaneRoots.get(target);
+                const guardWorkspace = workspaceFor(services, agent.session);
+                const root = target === undefined
+                    ? undefined
+                    : (retiredLaneRoots.get(target) ??
+                        (guardWorkspace === undefined
+                            ? undefined
+                            : await retiredRootOf(guardWorkspace, target)));
                 if (root !== undefined) {
                     const held = [...laneRootChildren].some(([handle, entry]) => handle !== target && entry.root === root);
                     if (held) {
