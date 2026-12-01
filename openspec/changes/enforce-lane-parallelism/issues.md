@@ -9,3 +9,13 @@ Spec-review FINDINGS at 32082e4a, filed for the follow-up round:
 - Section 5 is no longer the final level-2 heading (Review rounds owed follows it).
 - The shipped OpenSpec task-lanes guidance still recommends rejected serial forms.
 - A host interruption between reservation and dispatch can reserve a worktree indefinitely.
+
+Later task/spec rounds, filed for the fix pass:
+
+- 2.4: post-dispatch ABORTED releases a live writer's root; resolve mode from the accepted call and deny when unverifiable; the guard misses a write lane from the preceding turn.
+- 2.5: an expired checkpoint can close with an unassigned worker lane; the close counts a decision-blocked lane as runnable.
+- 3.1: an absolute checkpoint scope is not resolved against the workspace, so a blocked lane still gets a worker call.
+- 3.3: a heading owning only `VERSION` yields no owned paths without the ownership context.
+- 3.4: checkout reuse never verifies the new checkpoint commit, so a retry dispatches from an obsolete plan.
+- 3.5: the retro close compares a pre-redaction fingerprint with a stored display scope.
+- 3.2: resource names match by prefix; the tail tests pass when the tail is excluded forever.
