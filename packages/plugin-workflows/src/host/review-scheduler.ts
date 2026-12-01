@@ -377,19 +377,26 @@ export class ReviewScheduler {
     // Publish and cleanup take the workspace approval lock before the record
     // lock, so a queued publication and its fence can never deadlock.
     await this.withApprovalLock(entry.workspace, async () => {
-      await this.withRecordLock(this.recordKey(entry), async () => {
-        await this.discardFencedRecordUnlocked(
-          entry,
-          approvalPaths,
-          approvalTime,
-          onlyApprovals,
-          restores,
-        )
-      })
+      // Claim once: the fence, the settled callback, and a failed publication
+      // can each clean one attempt; only the first claim replays the saved bytes.
+      const claimed = this.attemptApprovals.get(entry.run.id)
+      this.attemptApprovals.delete(entry.run.id)
+      try {
+        await this.withRecordLock(this.recordKey(entry), async () => {
+          await this.discardFencedRecordUnlocked(
+            entry,
+            approvalPaths,
+            approvalTime,
+            onlyApprovals,
+            claimed?.restores ?? restores,
+          )
+        })
+      } catch (error) {
+        // Return the claim before releasing the lock so the next cleanup retries.
+        if (claimed !== undefined) this.attemptApprovals.set(entry.run.id, claimed)
+        throw error
+      }
     })
-    // A restoration is consumed once: a later cleanup must not recreate a
-    // fenced run's approval from the same saved bytes.
-    this.attemptApprovals.delete(entry.run.id)
   }
 
   private async discardFencedRecordUnlocked(
