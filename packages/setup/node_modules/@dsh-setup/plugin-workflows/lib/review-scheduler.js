@@ -313,7 +313,9 @@ export class ReviewScheduler {
                 }
             }
             if (pending.remove === true) {
-                // A failed deletion retries while the file still belongs to this attempt.
+                // A held deletion retries only while the record still belongs to this
+                // attempt: a published terminal ERROR or another run's record is never
+                // this cleanup's to remove.
                 if (current !== undefined) {
                     try {
                         const parsed = JSON.parse(current);
