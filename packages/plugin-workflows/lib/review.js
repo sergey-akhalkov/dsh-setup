@@ -2154,6 +2154,8 @@ export async function publishReviewOutcome(input, outcome, now = input.now ?? Da
     const superseded = await supersededOutcome(input, now);
     if (superseded !== undefined)
         return superseded;
+    // The approvals this publication writes, so a later fence removes only them.
+    let approvalPaths;
     if (input.cancelled?.() === true) {
         return {
             run: settleStep(input.run, input.step.id, 'failed', {
@@ -2203,6 +2205,7 @@ export async function publishReviewOutcome(input, outcome, now = input.now ?? Da
         // A section PASS approves every covered checked task: one per-task commit
         // each, then the single section verdict record below.
         const approved = published.section === undefined ? [published.taskId] : (published.taskIds ?? []);
+        const writtenApprovals = [];
         if (approved.length === 0 || approved.some((taskId) => taskId === undefined)) {
             return await writeErrorRecord(input, recordWithThread, 'a PASS review has no covered task to approve', 'unknown', now);
         }
@@ -2216,6 +2219,12 @@ export async function publishReviewOutcome(input, outcome, now = input.now ?? Da
             if (!approval.ok) {
                 return await writeErrorRecord(input, recordWithThread, `the committed approval at ${portableApprovalPath(published.change, taskId)} could not be written: ${approval.error}`, 'unknown', now);
             }
+            writtenApprovals.push(portableApprovalPath(published.change, taskId));
+        }
+        if (writtenApprovals.length > 0) {
+            // The result names what this publication wrote: a later fence removes only
+            // these approvals, never another run's same-digest file.
+            approvalPaths = writtenApprovals;
         }
     }
     const writeLocal = input.writeLocal ??
@@ -2240,6 +2249,7 @@ export async function publishReviewOutcome(input, outcome, now = input.now ?? Da
         ...(settled.settled === undefined
             ? {}
             : { record: settled.settled.record, recordPath: settled.settled.recordPath }),
+        ...(approvalPaths === undefined ? {} : { approvalPaths }),
     };
 }
 /**

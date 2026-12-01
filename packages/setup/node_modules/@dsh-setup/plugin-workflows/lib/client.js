@@ -14065,7 +14065,10 @@ window.__ModuleLoader__.load({
             for (const entry of group) store2.removeItem(entry.physical);
             continue;
           }
-          for (const entry of group.slice(1)) store2.removeItem(entry.physical);
+          const survivor = group.reduce((best, entry) => entry.at > best.at ? entry : best);
+          for (const entry of group) {
+            if (entry.physical !== survivor.physical) store2.removeItem(entry.physical);
+          }
         }
         return keep.map((entry) => entry.signature).reverse();
       } catch {
@@ -14578,9 +14581,13 @@ window.__ModuleLoader__.load({
         const roomBelow = viewportHeight - below - margin;
         const roomAbove = above - margin;
         const menuHeight = Math.min(480, viewportHeight - margin * 2);
-        const placeBelow = roomBelow >= Math.min(240, roomAbove) ? true : roomBelow >= 160 ? true : roomAbove >= 160 ? false : roomBelow >= roomAbove;
+        const preferBelow = roomBelow >= Math.min(240, roomAbove) || roomAbove < 160;
+        const placeBelow = preferBelow ? roomBelow > 0 || roomAbove <= 0 : roomAbove > 0 || roomBelow <= 0;
         const maxHeight = Math.max(0, Math.min(menuHeight, placeBelow ? roomBelow : roomAbove));
-        const top = placeBelow ? Math.max(margin, Math.min(below, viewportHeight - margin - maxHeight)) : Math.max(margin, Math.min(above - maxHeight, viewportHeight - margin - maxHeight));
+        const top = Math.max(
+          margin,
+          Math.min(placeBelow ? below : above - maxHeight, viewportHeight - margin - maxHeight)
+        );
         setPlacement({ top, left, width, maxHeight });
       }, []);
       (0, import_react9.useEffect)(() => {

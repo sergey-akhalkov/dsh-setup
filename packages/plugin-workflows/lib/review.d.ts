@@ -416,6 +416,8 @@ export interface ReviewRunResult {
     readonly error?: string;
     /** A newer authoritative record superseded this attempt; nothing was written. */
     readonly discarded?: boolean;
+    /** The portable approval files this publication actually wrote. */
+    readonly approvalPaths?: readonly string[];
 }
 /**
  * The authoritative record fingerprint captured immediately before a review's

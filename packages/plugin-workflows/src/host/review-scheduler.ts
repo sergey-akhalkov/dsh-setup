@@ -305,7 +305,7 @@ export class ReviewScheduler {
     this.fenced.add(runId)
     const entry = this.admitted.get(runId)
     if (entry === undefined) return
-    void this.discardFencedRecord(entry)
+    void this.discardFencedRecord(entry, [])
     if (entry.started) return
     void this.queue.cancel(entry.file.id).catch(() => undefined)
   }
@@ -330,13 +330,19 @@ export class ReviewScheduler {
   }
 
   /** Remove a PASS record/approval a fenced settlement must not leave behind. */
-  private async discardFencedRecord(entry: ScheduledEntry): Promise<void> {
+  private async discardFencedRecord(
+    entry: ScheduledEntry,
+    approvalPaths: readonly string[] = [],
+  ): Promise<void> {
     await this.withRecordLock(this.recordKey(entry), async () => {
-      await this.discardFencedRecordUnlocked(entry)
+      await this.discardFencedRecordUnlocked(entry, approvalPaths)
     })
   }
 
-  private async discardFencedRecordUnlocked(entry: ScheduledEntry): Promise<void> {
+  private async discardFencedRecordUnlocked(
+    entry: ScheduledEntry,
+    approvalPaths: readonly string[] = [],
+  ): Promise<void> {
     // The publisher may write a store that differs from the workflow id: a
     // change-intake run publishes into the spec-review store.
     const store = reviewStoreOf(entry.request.definition, entry.request.step)
@@ -383,14 +389,8 @@ export class ReviewScheduler {
       await unlink(target).catch(() => undefined)
     }
     await removeIfOwned(`.dsh/workflows/records/${store}/${entry.change}/${suffix}`, true)
-    if (section !== undefined) {
-      // A section PASS published one approval per covered checked task.
-      for (const task of section.covered) {
-        await removeIfOwned(`openspec/changes/${entry.change}/reviews/${task.id}.json`, false)
-      }
-    } else if (taskId !== undefined) {
-      await removeIfOwned(`openspec/changes/${entry.change}/reviews/${taskId}.json`, false)
-    }
+    // Remove only the portable approvals this very publication wrote.
+    for (const relative of approvalPaths) await removeIfOwned(relative, false)
   }
 
   /** The live review of this workflow run, regardless of current input changes. */
@@ -1146,7 +1146,7 @@ export class ReviewScheduler {
     // The fence can land while the record is being verified/written; remove
     // any surviving PASS for the settled run before reporting completion.
     if (this.fenced.has(entry.run.id)) {
-      await this.discardFencedRecord(entry)
+      await this.discardFencedRecord(entry, result.approvalPaths)
       await this.queue.complete(entry, 'discarded')
       return
     }

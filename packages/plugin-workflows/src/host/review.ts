@@ -1395,6 +1395,8 @@ export interface ReviewRunResult {
   readonly error?: string
   /** A newer authoritative record superseded this attempt; nothing was written. */
   readonly discarded?: boolean
+  /** The portable approval files this publication actually wrote. */
+  readonly approvalPaths?: readonly string[]
 }
 
 /**
@@ -2881,6 +2883,8 @@ export async function publishReviewOutcome(
   // approval nor the local record.
   const superseded = await supersededOutcome(input, now)
   if (superseded !== undefined) return superseded
+  // The approvals this publication writes, so a later fence removes only them.
+  let approvalPaths: string[] | undefined
   if (input.cancelled?.() === true) {
     return {
       run: settleStep(input.run, input.step.id, 'failed', {
@@ -2941,6 +2945,7 @@ export async function publishReviewOutcome(
     // each, then the single section verdict record below.
     const approved =
       published.section === undefined ? [published.taskId] : (published.taskIds ?? [])
+    const writtenApprovals: string[] = []
     if (approved.length === 0 || approved.some((taskId) => taskId === undefined)) {
       return await writeErrorRecord(
         input,
@@ -2968,6 +2973,12 @@ export async function publishReviewOutcome(
           now,
         )
       }
+      writtenApprovals.push(portableApprovalPath(published.change, taskId))
+    }
+    if (writtenApprovals.length > 0) {
+      // The result names what this publication wrote: a later fence removes only
+      // these approvals, never another run's same-digest file.
+      approvalPaths = writtenApprovals
     }
   }
   const writeLocal =
@@ -2994,6 +3005,7 @@ export async function publishReviewOutcome(
     ...(settled.settled === undefined
       ? {}
       : { record: settled.settled.record, recordPath: settled.settled.recordPath }),
+    ...(approvalPaths === undefined ? {} : { approvalPaths }),
   }
 }
 

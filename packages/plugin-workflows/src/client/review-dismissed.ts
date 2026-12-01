@@ -135,9 +135,13 @@ function writeDismissed(dismissed: ReadonlySet<string>): string[] {
         for (const entry of group) store.removeItem(entry.physical)
         continue
       }
-      // Leave surviving keys untouched: rewriting them could restore a key a
-      // concurrent tab evicted between this snapshot and the write.
-      for (const entry of group.slice(1)) store.removeItem(entry.physical)
+      // Keep the newest physical key for this signature; drop duplicates. Never
+      // rewrite the survivor: a key another tab evicted after this snapshot was
+      // ranked would otherwise come back.
+      const survivor = group.reduce((best, entry) => (entry.at > best.at ? entry : best))
+      for (const entry of group) {
+        if (entry.physical !== survivor.physical) store.removeItem(entry.physical)
+      }
     }
     return keep.map((entry) => entry.signature).reverse()
   } catch {
