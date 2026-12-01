@@ -28,3 +28,7 @@
 - **Deferred removal digest.** A held record removal verifies the run id but not the digest of a successor record.
 - **Collapsed-row verdict text.** A collapsed row exposes only an aria-hidden dot; PASS, FINDINGS, and ERROR read the same.
 - **Individual dismissal at the cap.** Settled-signature priority can starve a newly clicked row; reserve its slot.
+- **Prior findings for a PASS row.** The panel shows only the current count and classes; the live route
+  deliberately omits findings text. Plan: extend the settled entry with a bounded history list
+  (severity + title from earlier runs of the same change and unit, cap 10, redacted, no evidence),
+  render it in the expanded row, and add a delta scenario.
