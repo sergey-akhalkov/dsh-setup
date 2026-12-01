@@ -3780,13 +3780,16 @@ export function apply(ctx, config = {}) {
                     if (lanes.size === 0)
                         laneAssignments.get(sessionId)?.delete(change);
                 }
-                for (const [handle, reserved] of [...laneRootChildren]) {
-                    if (reserved.callId === callId && reserved.session === sessionId) {
-                        laneRootChildren.delete(handle);
+                // Only a failed worker start clears a root entry: a failed message to a\n          // live resumed writer must keep its reservation until the child exits.
+                if (failedPending !== undefined) {
+                    for (const [handle, reserved] of [...laneRootChildren]) {
+                        if (reserved.callId === callId && reserved.session === sessionId) {
+                            laneRootChildren.delete(handle);
+                        }
                     }
                 }
                 for (const [handle, resumed] of [...pendingLaneResumes]) {
-                    if (resumed.callId !== callId)
+                    if (resumed.callId !== callId || resumed.session !== sessionId)
                         continue;
                     pendingLaneResumes.delete(handle);
                     void releaseLaneRoot(workspace, callId, sessionId, resumed.store).catch(() => undefined);
@@ -4102,6 +4105,7 @@ export function apply(ctx, config = {}) {
                             ...(resumed.store === undefined ? {} : { store: resumed.store }),
                             root: resumed.root,
                         });
+                        retiredLaneRoots.delete(handle);
                         const resumedWorkspace = workspaceFor(services, agent.session);
                         if (resumedWorkspace !== undefined) {
                             void markLaneRootLive(resumedWorkspace, resumed.callId, handle, resumed.session, resumed.store).catch(() => undefined);

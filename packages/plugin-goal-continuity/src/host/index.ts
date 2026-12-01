@@ -8349,6 +8349,7 @@ function installLaneLifecycle(ctx: Context, stateFor: (agent: Agent) => AgentSta
             ...(resumed.store === undefined ? {} : { store: resumed.store }),
             root: resumed.root,
           })
+          state.retiredLaneRoots.delete(handle)
           void markLaneRootLive(
             workspace(),
             resumed.callId,
@@ -8525,6 +8526,7 @@ function installLaneLifecycle(ctx: Context, stateFor: (agent: Agent) => AgentSta
           ...(pending.root === undefined ? {} : { root: pending.root }),
         })
         if (pending.mode === 'write') {
+          state.retiredLaneRoots.delete(handle)
           void markLaneRootLive(workspace, callId, handle, sessionId, pending.store).catch(
             () => undefined,
           )

@@ -6344,6 +6344,7 @@ function installLaneLifecycle(ctx, stateFor) {
                         ...(resumed.store === undefined ? {} : { store: resumed.store }),
                         root: resumed.root,
                     });
+                    state.retiredLaneRoots.delete(handle);
                     void markLaneRootLive(workspace(), resumed.callId, handle, resumed.session, resumed.store).catch(() => undefined);
                     return;
                 }
@@ -6506,6 +6507,7 @@ function installLaneLifecycle(ctx, stateFor) {
                     ...(pending.root === undefined ? {} : { root: pending.root }),
                 });
                 if (pending.mode === 'write') {
+                    state.retiredLaneRoots.delete(handle);
                     void markLaneRootLive(workspace, callId, handle, sessionId, pending.store).catch(() => undefined);
                 }
             };
