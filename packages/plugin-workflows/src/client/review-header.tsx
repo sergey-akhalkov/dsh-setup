@@ -91,6 +91,12 @@ export function ReviewsControl(props: {
     (a, b) => rank(a) - rank(b),
   )
   const finished = rows.filter((entry) => entry.state === 'settled')
+  // Every settled row the feed carries: their old dismissals must survive the cap.
+  const settledSignatures = new Set(
+    props.entries
+      .filter((entry) => entry.state === 'settled')
+      .map((entry) => reviewSignature(entry)),
+  )
 
   const changeOpen = useCallback((next: boolean): void => {
     if (!next) {
@@ -290,7 +296,7 @@ export function ReviewsControl(props: {
     if (rows.length === 1 && rows[0] === entry) {
       pendingFocusRef.current = survivingHeaderControl(triggerRef.current, menuRef.current) ?? null
     }
-    publishDismissed(next)
+    publishDismissed(next, settledSignatures)
   }
 
   const clearFinished = (): void => {
@@ -299,7 +305,7 @@ export function ReviewsControl(props: {
     if (finished.length === rows.length) {
       pendingFocusRef.current = survivingHeaderControl(triggerRef.current, menuRef.current) ?? null
     }
-    publishDismissed(next)
+    publishDismissed(next, settledSignatures)
   }
 
   const copyPrompt = (text: string, key: string): void => {

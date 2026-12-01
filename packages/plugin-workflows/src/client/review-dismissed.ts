@@ -95,13 +95,21 @@ export function readDismissed(): string[] {
 export function mergeDismissed(
   current: ReadonlySet<string>,
   persisted: readonly string[] = readDismissed(),
+  /** Settled signatures the feed still carries: kept ahead of older dismissals. */
+  priority: ReadonlySet<string> = new Set(),
 ): Set<string> {
   const merged = [...new Set([...persisted, ...current])]
-  return new Set(merged.slice(-MAX_DISMISSED))
+  const preferred = merged.filter((signature) => priority.has(signature))
+  const rest = merged.filter((signature) => !priority.has(signature))
+  const room = Math.max(0, MAX_DISMISSED - preferred.length)
+  return new Set([...rest.slice(Math.max(0, rest.length - room)), ...preferred])
 }
 
 /** Keep every existing entry's timestamp so the oldest signatures prune first. */
-function writeDismissed(dismissed: ReadonlySet<string>): string[] {
+function writeDismissed(
+  dismissed: ReadonlySet<string>,
+  priority: ReadonlySet<string> = new Set(),
+): string[] {
   try {
     const store = storage()
     if (store === undefined) return [...dismissed].slice(-MAX_DISMISSED)
@@ -128,7 +136,13 @@ function writeDismissed(dismissed: ReadonlySet<string>): string[] {
         newest: Math.max(...group.map((entry) => entry.at)),
       }))
       .sort((left, right) => right.newest - left.newest)
-    const keep = ranked.slice(0, MAX_DISMISSED)
+    // A dismissal of a row the feed still shows outranks an older dismissal of
+    // a row the bounded feed dropped: evicting the latter cannot uncover a row.
+    const preferred = ranked.filter((entry) => priority.has(entry.signature))
+    const rest = ranked.filter((entry) => !priority.has(entry.signature))
+    const keep = [...preferred, ...rest.slice(0, Math.max(0, MAX_DISMISSED - preferred.length))]
+      .slice(0, MAX_DISMISSED)
+      .sort((left, right) => right.newest - left.newest)
     const keepSet = new Set(keep.map((entry) => entry.signature))
     for (const [signature, group] of groups) {
       if (!keepSet.has(signature)) {
@@ -151,9 +165,12 @@ function writeDismissed(dismissed: ReadonlySet<string>): string[] {
 }
 
 /** Persist and notify every mounted control with the set storage retained. */
-export function publishDismissed(dismissed: ReadonlySet<string>): void {
-  const merged = mergeDismissed(dismissed)
-  const kept = writeDismissed(merged)
+export function publishDismissed(
+  dismissed: ReadonlySet<string>,
+  priority: ReadonlySet<string> = new Set(),
+): void {
+  const merged = mergeDismissed(dismissed, readDismissed(), priority)
+  const kept = writeDismissed(merged, priority)
   for (const listener of listeners) listener([...kept])
 }
 

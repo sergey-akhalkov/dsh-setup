@@ -14038,11 +14038,14 @@ window.__ModuleLoader__.load({
         return [];
       }
     }
-    function mergeDismissed(current, persisted = readDismissed()) {
+    function mergeDismissed(current, persisted = readDismissed(), priority = /* @__PURE__ */ new Set()) {
       const merged = [.../* @__PURE__ */ new Set([...persisted, ...current])];
-      return new Set(merged.slice(-MAX_DISMISSED));
+      const preferred = merged.filter((signature) => priority.has(signature));
+      const rest = merged.filter((signature) => !priority.has(signature));
+      const room = Math.max(0, MAX_DISMISSED - preferred.length);
+      return /* @__PURE__ */ new Set([...rest.slice(Math.max(0, rest.length - room)), ...preferred]);
     }
-    function writeDismissed(dismissed) {
+    function writeDismissed(dismissed, priority = /* @__PURE__ */ new Set()) {
       try {
         const store2 = storage();
         if (store2 === void 0) return [...dismissed].slice(-MAX_DISMISSED);
@@ -14062,7 +14065,9 @@ window.__ModuleLoader__.load({
           signature,
           newest: Math.max(...group.map((entry) => entry.at))
         })).sort((left, right) => right.newest - left.newest);
-        const keep = ranked.slice(0, MAX_DISMISSED);
+        const preferred = ranked.filter((entry) => priority.has(entry.signature));
+        const rest = ranked.filter((entry) => !priority.has(entry.signature));
+        const keep = [...preferred, ...rest.slice(0, Math.max(0, MAX_DISMISSED - preferred.length))].slice(0, MAX_DISMISSED).sort((left, right) => right.newest - left.newest);
         const keepSet = new Set(keep.map((entry) => entry.signature));
         for (const [signature, group] of groups) {
           if (!keepSet.has(signature)) {
@@ -14079,9 +14084,9 @@ window.__ModuleLoader__.load({
         return [...dismissed].slice(-MAX_DISMISSED);
       }
     }
-    function publishDismissed(dismissed) {
-      const merged = mergeDismissed(dismissed);
-      const kept = writeDismissed(merged);
+    function publishDismissed(dismissed, priority = /* @__PURE__ */ new Set()) {
+      const merged = mergeDismissed(dismissed, readDismissed(), priority);
+      const kept = writeDismissed(merged, priority);
       for (const listener of listeners) listener([...kept]);
     }
     function migrateDismissed(from, to) {
@@ -14547,6 +14552,9 @@ window.__ModuleLoader__.load({
         (a, b) => rank(a) - rank(b)
       );
       const finished = rows.filter((entry) => entry.state === "settled");
+      const settledSignatures = new Set(
+        props.entries.filter((entry) => entry.state === "settled").map((entry) => reviewSignature(entry))
+      );
       const changeOpen = (0, import_react9.useCallback)((next) => {
         if (!next) {
           hoverOpenedRef.current = false;
@@ -14698,7 +14706,7 @@ window.__ModuleLoader__.load({
         if (rows.length === 1 && rows[0] === entry) {
           pendingFocusRef.current = survivingHeaderControl(triggerRef.current, menuRef.current) ?? null;
         }
-        publishDismissed(next);
+        publishDismissed(next, settledSignatures);
       };
       const clearFinished = () => {
         const next = new Set(dismissed);
@@ -14706,7 +14714,7 @@ window.__ModuleLoader__.load({
         if (finished.length === rows.length) {
           pendingFocusRef.current = survivingHeaderControl(triggerRef.current, menuRef.current) ?? null;
         }
-        publishDismissed(next);
+        publishDismissed(next, settledSignatures);
       };
       const copyPrompt = (text3, key) => {
         try {
