@@ -6621,13 +6621,6 @@ function installLaneRootGuard(ctx, stateFor) {
                     const guardWorkspace = workspaceFor(ctx, agent);
                     if (target !== undefined && state.laneRootChildren.has(target))
                         return next();
-                    // A live child may have bound its reservation before a reload cleared
-                    // the map; the durable reservation still proves it is live.
-                    if (target !== undefined &&
-                        guardWorkspace !== undefined &&
-                        (await laneRootOfChild(guardWorkspace, target)) !== undefined) {
-                        return next();
-                    }
                     const remembered = target === undefined ? undefined : state.retiredLaneRoots.get(target);
                     let root = remembered;
                     let unreadable = false;
@@ -6643,6 +6636,14 @@ function installLaneRootGuard(ctx, stateFor) {
                             kind: 'deny',
                             reason: "lane root guard: the settled writer's checkout record is unreadable, so a cold resume cannot be verified; nothing was sent.",
                         };
+                    }
+                    // A live child may have bound its reservation before a reload cleared the
+                    // map; without a retired record, that durable entry proves liveness.
+                    if (root === undefined &&
+                        target !== undefined &&
+                        guardWorkspace !== undefined &&
+                        (await laneRootOfChild(guardWorkspace, target)) !== undefined) {
+                        return await next();
                     }
                     if (root !== undefined) {
                         const held = [...state.laneRootChildren].some(([handle, entry]) => handle !== target && entry.root === root);

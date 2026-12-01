@@ -8896,15 +8896,6 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
           }
           const guardWorkspace = workspaceFor(services, agent.session)
           if (target !== undefined && laneRootChildren.has(target)) return await next()
-          // A live child may have bound its reservation before a reload cleared
-          // the map; the durable reservation still proves it is live.
-          if (
-            target !== undefined &&
-            guardWorkspace !== undefined &&
-            (await laneRootOfChild(guardWorkspace, target)) !== undefined
-          ) {
-            return await next()
-          }
           const remembered = target === undefined ? undefined : retiredLaneRoots.get(target)
           let root = remembered
           let unreadable = false
@@ -8919,6 +8910,16 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
               reason:
                 "lane root guard: the settled writer's checkout record is unreadable, so a cold resume cannot be verified; nothing was sent.",
             }
+          }
+          // A live child may have bound its reservation before a reload cleared the
+          // map; without a retired record, that durable entry proves liveness.
+          if (
+            root === undefined &&
+            target !== undefined &&
+            guardWorkspace !== undefined &&
+            (await laneRootOfChild(guardWorkspace, target)) !== undefined
+          ) {
+            return await next()
           }
           if (root !== undefined) {
             const held = [...laneRootChildren].some(
