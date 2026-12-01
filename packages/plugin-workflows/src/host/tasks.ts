@@ -188,12 +188,17 @@ export function taskLanes(markdown: string): TaskLaneView[] {
             text,
           )
         if (clause === null) continue
-        const keyword = /(?:owns|owned|owning)\b/iu.exec(clause[0])
-        if (keyword === null) continue
-        // The keyword decides, in title coordinates: a group opened inside a
-        // code span quotes the keyword, so its backticked fields stay prose.
-        const keywordAt = (group.index ?? 0) + clause.index + keyword.index
-        if (!outsideBackticks(title, keywordAt)) continue
+        // The keyword decides, in title coordinates. A prefix may quote the word
+        // inside a backticked resource or lane name, so scan past those matches.
+        let keywordAt = -1
+        for (const match of clause[0].matchAll(/(?:owns|owned|owning)\b/giu)) {
+          const at = (group.index ?? 0) + clause.index + (match.index ?? 0)
+          if (outsideBackticks(title, at)) {
+            keywordAt = at
+            break
+          }
+        }
+        if (keywordAt < 0) continue
         ownsAt = keywordAt
         ownsEnd = (group.index ?? 0) + text.length - 1
         break
