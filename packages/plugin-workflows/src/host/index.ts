@@ -5934,6 +5934,13 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
     // The live reference object, not a snapshot: its getters must survive so a
     // settings edit changes the next retry decision.
     readTimeoutMs: reviewTimeoutMs,
+    // A failed reviewer's configured fallback is tried on the next attempt; a
+    // limit or crash no longer costs a whole review round.
+    nextReviewer: (current) => {
+      if (current.fallback === undefined) return undefined
+      const fallback = resolveReviewer(reviewers, current.fallback)
+      return fallback.ok ? fallback.reviewer : undefined
+    },
     onSettled: rememberSettledReview,
     onRecordedReview: retainTerminalReview,
     persistRun: async (targetWorkspace, settledRun) => {

@@ -20,6 +20,7 @@ const EXPECTED_FAILURE_NAMES = new Set([
     'DiscardedRun',
 ]);
 const CHILD_LIMIT_PATTERN = /active child limit|subagent limit reached/i;
+const PRODUCT_FAILURE_PATTERN = /product subagent failure/i;
 const REVIEWED_CHANGED_PATTERN = /reviewed inputs changed/i;
 const INVALID_OUTPUT_PATTERN = /no fenced JSON verdict|fenced verdict|fenced blocks|returned no text output|verdict digest does not match|verdict must|findings must|requires zero P0\/P1 findings|requires at least one P0\/P1 finding|finding #/i;
 const CONFIG_PATTERN = /not registered|not configured|unknown rule|unknown trigger|unknown contract|unknown gate|must be|does not support|unsupported|invalid configuration|configuration must|target options/i;
@@ -74,6 +75,11 @@ export function classifyFailure(error, phase) {
         if (matchesCause(TIMEOUT_PATTERN)) {
             return { failureClass: 'timeout', transient: true, ...retryEvidence(retryAfterMs) };
         }
+        // A product-level failure (limit, crash) is capacity, not a bad review: it
+        // retries, and the scheduler may hand the retry to the configured fallback.
+        if (matchesCause(PRODUCT_FAILURE_PATTERN)) {
+            return { failureClass: 'child-limit', transient: true, ...retryEvidence(retryAfterMs) };
+        }
         return { failureClass: 'unknown', transient: false, ...retryEvidence(retryAfterMs) };
     }
     // Untyped text is untrusted and may embed rule ids or payload keywords, so
@@ -92,6 +98,9 @@ export function classifyFailure(error, phase) {
         return { failureClass: 'permission', transient: false };
     if (matched(TIMEOUT_PATTERN)) {
         return { failureClass: 'timeout', transient: true, ...retryEvidence(retryAfterMs) };
+    }
+    if (matched(PRODUCT_FAILURE_PATTERN)) {
+        return { failureClass: 'child-limit', transient: true, ...retryEvidence(retryAfterMs) };
     }
     if (phase === 'start' && matched(START_REJECTION_PATTERN)) {
         return { failureClass: 'provider-not-started', transient: true, ...retryEvidence(retryAfterMs) };

@@ -1,4 +1,4 @@
-import { type ConcentratedFindingClass, type ReviewRunInput, type ReviewRunResult } from './review.js';
+import { type ConcentratedFindingClass, type ResolvedReviewer, type ReviewRunInput, type ReviewRunResult } from './review.js';
 import { type FailureClass, type QueueLimits, type SettledRunState } from './review-queue.js';
 import { type WorkflowRun } from './runs.js';
 /**
@@ -55,6 +55,8 @@ export interface ReviewSchedulerHost {
     preserveThreads?: (workspace: string, key: string, reviewCwd: string, sequence: number, settlement?: string) => Promise<number | undefined | void>;
     /** Read the current review timeout when an attempt actually starts. */
     readTimeoutMs?: () => number;
+    /** The next reviewer to try after a failed attempt, when the config declares one. */
+    nextReviewer?: (reviewer: ResolvedReviewer) => ResolvedReviewer | undefined;
     /** Persist the bounded attempt facts on the stored review step of a run. */
     persistReviewAttempts?: (workspace: string, runId: string, stepId: string, attempts: number, failureClass?: FailureClass) => Promise<void>;
     onSettled?: (status: ReviewSettlementStatus) => void;

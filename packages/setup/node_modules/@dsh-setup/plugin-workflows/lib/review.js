@@ -122,7 +122,7 @@ export function concentratedClassSuffix(findings) {
 const REVIEWER_ID = /^[a-z][a-z0-9-]*$/u;
 /** A value that could leak the reviewing machine into a committed approval. */
 const MACHINE_PATH = /[A-Za-z]:[\\/]|\\\\|file:\/\/|(?:^|[\s"'=([{<`])\/[^\s"'`)\]}>]+|(?:^|[\s"'=([{<`])~[/\\]/iu;
-const REVIEWER_KEYS = new Set(['provider', 'model', 'reasoningEffort', 'agentOptions']);
+const REVIEWER_KEYS = new Set(['provider', 'model', 'reasoningEffort', 'agentOptions', 'fallback']);
 const AGENT_OPTION_KEYS = new Set(['provider', 'model', 'reasoningEffort', 'maxTokens']);
 function isRecord(value) {
     return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -156,6 +156,10 @@ export function resolveReviewers(raw, providerSupportsOptions) {
             }
         }
         const provider = nonEmpty(value.provider, `reviewers.${id}.provider`);
+        const fallback = value.fallback === undefined ? undefined : nonEmpty(value.fallback, `reviewers.${id}.fallback`);
+        if (fallback !== undefined && !REVIEWER_ID.test(fallback)) {
+            throw new Error(`workflows reviewers.${id}.fallback must be a reviewer id`);
+        }
         const model = value.model === undefined ? undefined : nonEmpty(value.model, `reviewers.${id}.model`);
         const reasoningEffort = value.reasoningEffort === undefined
             ? undefined
@@ -199,10 +203,18 @@ export function resolveReviewers(raw, providerSupportsOptions) {
         }
         reviewers[id] = {
             provider,
+            ...(fallback === undefined ? {} : { fallback }),
             ...(model === undefined ? {} : { model }),
             ...(reasoningEffort === undefined ? {} : { reasoningEffort }),
             ...(agentOptions === undefined ? {} : { agentOptions }),
         };
+    }
+    for (const [id, config] of Object.entries(reviewers)) {
+        if (config.fallback === undefined)
+            continue;
+        if (reviewers[config.fallback] === undefined) {
+            throw new Error(`workflows reviewers.${id}.fallback names unknown reviewer "${config.fallback}"`);
+        }
     }
     return reviewers;
 }
@@ -222,6 +234,7 @@ export function resolveReviewer(reviewers, target) {
             provider: config.provider,
             ...(config.model === undefined ? {} : { model: config.model }),
             ...(config.reasoningEffort === undefined ? {} : { reasoningEffort: config.reasoningEffort }),
+            ...(config.fallback === undefined ? {} : { fallback: config.fallback }),
             ...(config.agentOptions === undefined ? {} : { agentOptions: config.agentOptions }),
         },
     };

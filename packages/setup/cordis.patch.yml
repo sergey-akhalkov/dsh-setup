@@ -378,6 +378,11 @@
       maxBlocks: 8
     reviewers:
       codex:
+        provider: codex-subagent
+        model: gpt-6.2-astra
+        reasoningEffort: xhigh
+        fallback: flash
+      flash:
         provider: deepseek-official
         model: deepseek-flash
         reasoningEffort: max

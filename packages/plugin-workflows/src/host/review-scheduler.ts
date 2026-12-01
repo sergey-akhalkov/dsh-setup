@@ -17,6 +17,7 @@ import {
   type ReviewAttemptHandle,
   type ReviewAttemptOutcome,
   type ReviewRecordBaseline,
+  type ResolvedReviewer,
   type ReviewRunInput,
   type ReviewRunResult,
   readReviewRecordFingerprint,
@@ -138,6 +139,8 @@ export interface ReviewSchedulerHost {
   ) => Promise<number | undefined | void>
   /** Read the current review timeout when an attempt actually starts. */
   readTimeoutMs?: () => number
+  /** The next reviewer to try after a failed attempt, when the config declares one. */
+  nextReviewer?: (reviewer: ResolvedReviewer) => ResolvedReviewer | undefined
   /** Persist the bounded attempt facts on the stored review step of a run. */
   persistReviewAttempts?: (
     workspace: string,
@@ -1608,6 +1611,12 @@ export class ReviewScheduler {
         failureClass: result.failureClass,
         transient: true,
         ...(result.retryAfterMs === undefined ? {} : { retryAfterMs: result.retryAfterMs }),
+      }
+      // A failed product attempt hands the unit to its configured fallback so a
+      // dead provider stops costing rounds.
+      const nextReviewer = this.host.nextReviewer?.(entry.request.reviewer)
+      if (nextReviewer !== undefined) {
+        entry.request = { ...entry.request, reviewer: nextReviewer }
       }
       entry.waited = true
       // A stopped reviewer's assignment is not offered during backoff.

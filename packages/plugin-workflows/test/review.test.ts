@@ -1425,6 +1425,19 @@ describe('parseReviewVerdict', () => {
     expect(parseReviewVerdict(bad, DIGEST).ok).toBe(false)
   })
 
+  it('resolves a configured fallback reviewer and rejects an unknown one', () => {
+    const map = resolveReviewers({
+      codex: { provider: 'codex-subagent', fallback: 'flash' },
+      flash: { provider: 'deepseek-official', model: 'deepseek-flash', reasoningEffort: 'max' },
+    })
+    expect(map.codex?.fallback).toBe('flash')
+    const resolved = resolveReviewer(map, 'codex')
+    expect(resolved.ok && resolved.reviewer.fallback).toBe('flash')
+    expect(() =>
+      resolveReviewers({ codex: { provider: 'codex-subagent', fallback: 'missing' } }),
+    ).toThrow(/unknown reviewer/u)
+  })
+
   it('records the effective model and effort supplied through agentOptions', async () => {
     const root = await workspace()
     roots.push(root)

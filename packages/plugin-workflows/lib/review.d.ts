@@ -91,6 +91,8 @@ export interface ReviewerTargetConfig {
     readonly model?: string;
     readonly reasoningEffort?: string;
     readonly agentOptions?: Readonly<Record<string, unknown>>;
+    /** The reviewer to retry on when this one's product fails. */
+    readonly fallback?: string;
 }
 export type ReviewerMap = Readonly<Record<string, ReviewerTargetConfig>>;
 export interface ResolvedReviewer {
@@ -99,6 +101,8 @@ export interface ResolvedReviewer {
     readonly model?: string;
     readonly reasoningEffort?: string;
     readonly agentOptions?: Readonly<Record<string, unknown>>;
+    /** The reviewer to retry on when this one's product fails. */
+    readonly fallback?: string;
 }
 /**
  * Validate the row's `reviewers` map. A provider that is registered without

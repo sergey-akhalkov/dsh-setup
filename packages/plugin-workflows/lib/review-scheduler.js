@@ -1286,6 +1286,12 @@ export class ReviewScheduler {
                 transient: true,
                 ...(result.retryAfterMs === undefined ? {} : { retryAfterMs: result.retryAfterMs }),
             };
+            // A failed product attempt hands the unit to its configured fallback so a
+            // dead provider stops costing rounds.
+            const nextReviewer = this.host.nextReviewer?.(entry.request.reviewer);
+            if (nextReviewer !== undefined) {
+                entry.request = { ...entry.request, reviewer: nextReviewer };
+            }
             entry.waited = true;
             // A stopped reviewer's assignment is not offered during backoff.
             this.previews.delete(entry.run.id);
