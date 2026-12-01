@@ -872,6 +872,16 @@ describe('retained review selection and disk safety', () => {
         session: 'session:1',
       }),
     )
+    // A non-string supplied session is invalid, not an absent one.
+    await writeJson(
+      workspace,
+      '.dsh/workflows/records/spec-review/numeric-session/spec.json',
+      recordValue('1'.repeat(64), {
+        change: 'numeric-session',
+        runId: 'run-numsession-00000001',
+        session: 42,
+      }),
+    )
     const entries = await settledFromRecords(workspace, shipped)
     expect(entries.map((entry) => entry.runId)).toEqual(['run-valid-00000001'])
   })
@@ -944,6 +954,24 @@ describe('retained review selection and disk safety', () => {
         time: '2026-11-18T21:00:00.000Z',
       }),
     )
+    // A supplied numeric or blank task id is invalid, not an omitted field.
+    for (const [change, runId, taskId] of [
+      ['numeric-task', 'run-tasknum-00000002', 42],
+      ['blank-task', 'run-taskblank-00000003', ''],
+    ] as const) {
+      await writeJson(
+        workspace,
+        `.dsh/workflows/records/task-review/${change}/tasks/x.json`,
+        recordValue('c'.repeat(64), {
+          change,
+          runId,
+          session: 'session-1',
+          scope: 'task',
+          taskId,
+          time: '2026-11-18T21:00:00.000Z',
+        }),
+      )
+    }
     const entries = await settledFromRecords(workspace, shipped)
     expect(entries.map((entry) => entry.runId)).toEqual(['run-valid-00000001'])
     expect(entries[0]?.unitKey).toBe(`task:${'a'.repeat(16)}`)
@@ -1124,6 +1152,17 @@ describe('retained review selection and disk safety', () => {
         session: 'session-1',
         time: '2026-11-18T21:00:00.000Z',
         settledAt: `2026-11-18T22:00:00.000Z (${pathShaped})`,
+      }),
+    )
+    await writeJson(
+      workspace,
+      '.dsh/workflows/records/spec-review/date-february/spec.json',
+      recordValue('f'.repeat(64), {
+        change: 'date-february',
+        runId: 'run-datefeb-00000005',
+        session: 'session-1',
+        time: '2026-11-18T21:00:00.000Z',
+        settledAt: '2026-02-31T12:00:00.000Z',
       }),
     )
     await writeJson(

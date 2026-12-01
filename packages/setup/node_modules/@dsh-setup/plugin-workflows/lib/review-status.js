@@ -175,6 +175,15 @@ function isRecord(value) {
 function nonEmpty(value) {
     return typeof value === 'string' && value.trim() !== '' ? value : undefined;
 }
+/** A producer timestamp is canonical only when Date.parse round-trips to the same text. */
+function canonicalTimestamp(value) {
+    if (typeof value !== 'string')
+        return undefined;
+    if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/u.test(value))
+        return undefined;
+    const parsed = Date.parse(value);
+    return Number.isFinite(parsed) && new Date(parsed).toISOString() === value ? value : undefined;
+}
 /**
  * The local whole-spec record when it is a readable whole-scope spec record.
  * The record's digest is the artifact digest a current PASS must still match.
@@ -619,12 +628,11 @@ export async function settledFromRecords(workspace, definitions) {
                         continue;
                     // settleStep stores epoch milliseconds; accept an ISO string too.
                     const rawAt = step.at;
-                    const at = typeof rawAt === 'number' && Number.isFinite(rawAt)
+                    const at = canonicalTimestamp(typeof rawAt === 'number' && Number.isFinite(rawAt)
                         ? new Date(rawAt).toISOString()
-                        : nonEmpty(rawAt);
-                    if (at === undefined || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/u.test(at)) {
+                        : rawAt);
+                    if (at === undefined)
                         continue;
-                    }
                     const stepId = nonEmpty(step.id);
                     if (stepId !== undefined)
                         stepAt.set(stepId, at);
@@ -671,24 +679,28 @@ export async function settledFromRecords(workspace, definitions) {
             if (change === undefined ||
                 !CHANGE_NAME.test(change) ||
                 settledAt === undefined ||
-                !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/u.test(settledAt) ||
-                !Number.isFinite(Date.parse(settledAt))) {
+                canonicalTimestamp(settledAt) === undefined) {
                 continue;
             }
             const key = nonEmpty(raw.definition) ?? nonEmpty(raw.rule) ?? 'review';
             if (!DEFINITION_ID.test(key))
                 continue;
+            if (raw.session !== undefined && typeof raw.session !== 'string')
+                continue;
             const session = nonEmpty(raw.session) ?? '';
             if (session !== '' && !SESSION_ID.test(session))
                 continue;
             const scope = raw.scope === 'task' ? 'task' : 'whole';
-            const taskText = nonEmpty(raw.taskId);
-            // A task record's id is the producer's 16-hex hash; anything else is
-            // unvalidated disk text that could carry a path into unitKey or the label.
-            if (scope === 'task' && taskText !== undefined && !/^[0-9a-f]{16}$/u.test(taskText)) {
+            // A supplied task id is an identity: only the producer's 16-hex hash is
+            // valid, and a supplied malformed value is never omitted like an absent one.
+            const suppliedTaskId = raw.taskId;
+            if (suppliedTaskId !== undefined &&
+                (typeof suppliedTaskId !== 'string' || !/^[0-9a-f]{16}$/u.test(suppliedTaskId))) {
                 continue;
             }
-            const taskId = taskText !== undefined && /^[0-9a-f]{16}$/u.test(taskText) ? taskText : undefined;
+            const taskId = typeof suppliedTaskId === 'string' && /^[0-9a-f]{16}$/u.test(suppliedTaskId)
+                ? suppliedTaskId
+                : undefined;
             const section = nonEmpty(raw.section);
             const phase = nonEmpty(raw.phase);
             if (raw.runId !== undefined && typeof raw.runId !== 'string')
@@ -717,7 +729,7 @@ export async function settledFromRecords(workspace, definitions) {
                 .filter((entry) => entry.executor === 'review')
                 .find((entry) => unitOf(entry) === unit) ?? undefined;
             const stepAt = reviewStep === undefined ? undefined : meta?.stepAt?.get(reviewStep.id);
-            const settledAtFinal = nonEmpty(raw.settledAt) ?? stepAt ?? settledAt;
+            const settledAtFinal = canonicalTimestamp(raw.settledAt) ?? stepAt ?? settledAt;
             const label = nonEmpty(raw.sectionTitle) ?? taskId;
             const unitKey = section !== undefined
                 ? `section:${sectionRecordId(section)}`

@@ -209,6 +209,8 @@ export declare class ReviewScheduler {
     private publishAndQuarantine;
     private publish;
     private publishUnlocked;
+    /** Keep this attempt's settled facts for the single final settlement callback. */
+    private rememberSettled;
     /**
      * Hold the run's slot, key, live dedupe entry, and snapshot until the child
      * teardown succeeds; the queue retries the callback with backoff.

@@ -523,17 +523,14 @@ export class ReviewScheduler {
           error: error instanceof Error ? error.message : String(error),
           failureClass,
         }).catch(() => undefined)
-        if (failure === undefined) return
+        if (failure === undefined) {
+          this.rememberSettled(entry, 'failed')
+          return
+        }
         if (!this.disposed)
           this.host.onRecordedReview?.(entry.workspace, failure, entry.request.step.id)
         await this.host.persistRun(entry.workspace, failure.run).catch(() => undefined)
-        this.lastSettled.set(entry.run.id, {
-          state: 'failed',
-          ...(failure.recordPath === undefined ? {} : { recordPath: failure.recordPath }),
-          ...(failure.record?.verdict === undefined ? {} : { verdict: failure.record.verdict }),
-          findings: failure.record?.findings.length ?? 0,
-          classes: concentratedFindingClasses(failure.record?.findings ?? []).classes,
-        })
+        this.rememberSettled(entry, 'failed', failure)
       },
       settled: (entry, state, info) => {
         // A fence that landed while the final publication was awaiting is
@@ -658,7 +655,9 @@ export class ReviewScheduler {
             this.host.onRecordedReview?.(entry.workspace, failure, entry.request.step.id)
           await this.host.persistRun(entry.workspace, failure.run).catch(() => undefined)
         }
-        this.quarantine(entry, failure?.discarded === true ? 'discarded' : 'failed')
+        const state: SettledRunState = failure?.discarded === true ? 'discarded' : 'failed'
+        this.rememberSettled(entry, state, failure)
+        this.quarantine(entry, state)
         return
       }
     } catch (error) {
@@ -1085,7 +1084,9 @@ export class ReviewScheduler {
             this.host.onRecordedReview?.(entry.workspace, failure, entry.request.step.id)
           await this.host.persistRun(entry.workspace, failure.run).catch(() => undefined)
         }
-        this.quarantine(entry, failure?.discarded === true ? 'discarded' : 'failed')
+        const state: SettledRunState = failure?.discarded === true ? 'discarded' : 'failed'
+        this.rememberSettled(entry, state, failure)
+        this.quarantine(entry, state)
         return
       }
       const reason = await this.recheckGuard(entry)
@@ -1110,7 +1111,9 @@ export class ReviewScheduler {
             this.host.onRecordedReview?.(entry.workspace, failure, entry.request.step.id)
           await this.host.persistRun(entry.workspace, failure.run).catch(() => undefined)
         }
-        await this.queue.complete(entry, failure?.discarded === true ? 'discarded' : 'failed')
+        const state: SettledRunState = failure?.discarded === true ? 'discarded' : 'failed'
+        this.rememberSettled(entry, state, failure)
+        await this.queue.complete(entry, state)
         return
       }
     }
@@ -1200,22 +1203,37 @@ export class ReviewScheduler {
     await this.host.persistRun(entry.workspace, result.run).catch(() => undefined)
     if (!this.disposed && !this.fenced.has(entry.run.id))
       this.host.onRecordedReview?.(entry.workspace, result, entry.request.step.id)
-    this.lastSettled.set(entry.run.id, {
-      state:
-        result.discarded === true
-          ? 'discarded'
-          : result.record?.verdict === 'PASS'
-            ? 'completed'
-            : 'failed',
-      ...(result.recordPath === undefined ? {} : { recordPath: result.recordPath }),
-      ...(result.record?.verdict === undefined ? {} : { verdict: result.record.verdict }),
-      findings: result.record?.findings.length ?? 0,
-      classes:
-        result.record === undefined
-          ? []
-          : concentratedFindingClasses(result.record.findings).classes,
-    })
+    const state: SettledRunState =
+      result.discarded === true
+        ? 'discarded'
+        : result.record?.verdict === 'PASS'
+          ? 'completed'
+          : 'failed'
+    this.rememberSettled(entry, state, result)
     return result
+  }
+
+  /** Keep this attempt's settled facts for the single final settlement callback. */
+  private rememberSettled(
+    entry: ScheduledEntry,
+    state: SettledRunState,
+    result?: ReviewRunResult,
+  ): void {
+    this.lastSettled.set(
+      entry.run.id,
+      result === undefined
+        ? { state, findings: 0, classes: [] }
+        : {
+            state,
+            ...(result.recordPath === undefined ? {} : { recordPath: result.recordPath }),
+            ...(result.record?.verdict === undefined ? {} : { verdict: result.record.verdict }),
+            findings: result.record?.findings.length ?? 0,
+            classes:
+              result.record === undefined
+                ? []
+                : concentratedFindingClasses(result.record.findings).classes,
+          },
+    )
   }
 
   /**
