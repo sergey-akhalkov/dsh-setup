@@ -32,4 +32,6 @@
   deliberately omits findings text. Plan: extend the settled entry with a bounded history list
   (severity + title from earlier runs of the same change and unit, cap 10, redacted, no evidence),
   render it in the expanded row, and add a delta scenario.
-- History status: the plan above is filed; implementation starts after the panel reviews settle.
+- History status: the plan above is filed; implementation starts after the panel reviews settle. The
+  render is a plain list of `P0/P1 title` lines under the expanded row, an explicit "no earlier
+  findings" state, and a test that the payload never carries evidence text or workspace paths.
