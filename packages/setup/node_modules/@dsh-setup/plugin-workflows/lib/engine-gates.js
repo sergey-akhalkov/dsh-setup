@@ -649,8 +649,11 @@ function scopeCovers(outer, inner) {
 }
 /** The plan heading one checkpoint lane covers: its plan id, or its scope. */
 /** A stored scope may mark the workspace root as `[workspace]/…`; compare relative. */
-function workspaceRelative(path) {
-    return path.replace(/^\[workspace\][\\/]/u, '');
+function workspaceRelative(path, workspace, checkpointRoot) {
+    const tail = path.replace(/^\[workspace\][\\\\/]/u, '');
+    if (tail === path)
+        return path;
+    return relative(resolve(workspace), resolve(checkpointRoot, tail)).replaceAll('\\\\', '/');
 }
 function headingForLane(lane, change, headings) {
     const plan = PLAN_LANE_ID.exec(lane.id);
@@ -662,7 +665,7 @@ function headingForLane(lane, change, headings) {
         const heading = headings.find((entry) => String(entry.n) === plan[2]);
         if (heading === undefined)
             return undefined;
-        const scopes = lane.scope.filter((entry) => !isResourceEntry(entry)).map(workspaceRelative);
+        const scopes = lane.scope.filter((entry) => !isResourceEntry(entry));
         if (scopes.length === 0 || heading.owned.length === 0)
             return undefined;
         const normalize = (scope) => scope.replace(/\/\*\*$/u, '').replace(/\/+$/u, '');
@@ -674,7 +677,7 @@ function headingForLane(lane, change, headings) {
         return headingCovered && scopesCovered ? heading : undefined;
     }
     // An ad-hoc checkpoint lane has no plan position; its scope names the heading.
-    const scopes = lane.scope.filter((entry) => !isResourceEntry(entry)).map(workspaceRelative);
+    const scopes = lane.scope.filter((entry) => !isResourceEntry(entry));
     return headings.find((heading) => heading.owned.length > 0 &&
         heading.owned.every((owned) => scopes.some((scope) => scopeCovers(scope, owned))) &&
         scopes.every((scope) => heading.owned.some((owned) => scopeCovers(owned, scope))));
@@ -724,7 +727,7 @@ async function readCheckpointLaneViews(workspace, session, turn, checkpointRoot 
             lanes.push({
                 id: entry.id,
                 owner: entry.owner,
-                scope,
+                scope: scope.map((item) => workspaceRelative(item, workspace, checkpointRoot)),
                 state: typeof entry.state === 'string' ? entry.state : 'running',
                 blockedBy,
             });

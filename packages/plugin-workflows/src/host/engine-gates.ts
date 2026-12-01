@@ -866,8 +866,10 @@ function scopeCovers(outer: string, inner: string): boolean {
 
 /** The plan heading one checkpoint lane covers: its plan id, or its scope. */
 /** A stored scope may mark the workspace root as `[workspace]/…`; compare relative. */
-function workspaceRelative(path: string): string {
-  return path.replace(/^\[workspace\][\\/]/u, '')
+function workspaceRelative(path: string, workspace: string, checkpointRoot: string): string {
+  const tail = path.replace(/^\[workspace\][\\\\/]/u, '')
+  if (tail === path) return path
+  return relative(resolve(workspace), resolve(checkpointRoot, tail)).replaceAll('\\\\', '/')
 }
 
 function headingForLane(
@@ -882,7 +884,7 @@ function headingForLane(
     if (plan[1] !== change) return undefined
     const heading = headings.find((entry) => String(entry.n) === plan[2])
     if (heading === undefined) return undefined
-    const scopes = lane.scope.filter((entry) => !isResourceEntry(entry)).map(workspaceRelative)
+    const scopes = lane.scope.filter((entry) => !isResourceEntry(entry))
     if (scopes.length === 0 || heading.owned.length === 0) return undefined
     const normalize = (scope: string): string => scope.replace(/\/\*\*$/u, '').replace(/\/+$/u, '')
     const equivalent = (scope: string, owned: string): boolean =>
@@ -898,7 +900,7 @@ function headingForLane(
     return headingCovered && scopesCovered ? heading : undefined
   }
   // An ad-hoc checkpoint lane has no plan position; its scope names the heading.
-  const scopes = lane.scope.filter((entry) => !isResourceEntry(entry)).map(workspaceRelative)
+  const scopes = lane.scope.filter((entry) => !isResourceEntry(entry))
   return headings.find(
     (heading) =>
       heading.owned.length > 0 &&
@@ -961,7 +963,7 @@ async function readCheckpointLaneViews(
       lanes.push({
         id: entry.id,
         owner: entry.owner,
-        scope,
+        scope: scope.map((item) => workspaceRelative(item, workspace, checkpointRoot)),
         state: typeof entry.state === 'string' ? entry.state : 'running',
         blockedBy,
       })
