@@ -14355,10 +14355,10 @@ window.__ModuleLoader__.load({
       return `${LIVE_REVIEWS_PATH}?sessions=${sessions.map(encodeURIComponent).join(",")}`;
     }
     var REVIEW_CANCEL_PATH = "/api/workflows/reviews/cancel";
-    async function cancelReview(runId) {
-      const response = await fetch(`${REVIEW_CANCEL_PATH}?runId=${encodeURIComponent(runId)}`, {
-        method: "POST"
-      });
+    async function cancelReview(runId, session) {
+      const query = new URLSearchParams({ runId });
+      if (session !== void 0 && session !== "") query.set("session", session);
+      const response = await fetch(`${REVIEW_CANCEL_PATH}?${query.toString()}`, { method: "POST" });
       return response.ok;
     }
     async function defaultFetch(url) {
@@ -14545,12 +14545,16 @@ window.__ModuleLoader__.load({
       const rows = orderReviews(visibleReviews(props.entries, dismissed));
       const finished = rows.filter((entry) => entry.state === "settled");
       const changeOpen = (0, import_react9.useCallback)((next) => {
-        if (!next) hoverOpenedRef.current = false;
+        if (!next) {
+          hoverOpenedRef.current = false;
+          keyboardOpenRef.current = false;
+        }
         setOpen(next);
         if (!next) setExpandedKey(void 0);
       }, []);
       const closeTimerRef = (0, import_react9.useRef)(void 0);
       const hoverOpenedRef = (0, import_react9.useRef)(false);
+      const keyboardOpenRef = (0, import_react9.useRef)(false);
       const hoverOpen = () => {
         clearTimeout(closeTimerRef.current);
         if (!open) {
@@ -14653,7 +14657,8 @@ window.__ModuleLoader__.load({
         if (menu === null) return;
         const active = document.activeElement;
         if (active !== null && menu.contains(active)) return;
-        menu.focus();
+        const first = keyboardOpenRef.current ? menu.querySelector("[data-review-row]") : null;
+        (first ?? menu).focus();
       }, [open, rows.length, placement]);
       (0, import_react9.useEffect)(() => {
         if (!open || typeof document === "undefined") return void 0;
@@ -14784,6 +14789,7 @@ window.__ModuleLoader__.load({
                 onKeyDown: (event) => {
                   if (event.key === "Enter") {
                     event.preventDefault();
+                    keyboardOpenRef.current = true;
                     changeOpen(!open);
                     return;
                   }
@@ -14923,7 +14929,8 @@ window.__ModuleLoader__.load({
                                 onClick: () => {
                                   const runId = entry.runId;
                                   if (runId === void 0) return;
-                                  void cancelReview(runId).catch(() => void 0);
+                                  const session = typeof entry.session === "string" ? entry.session : void 0;
+                                  void cancelReview(runId, session).catch(() => void 0);
                                 },
                                 children: /* @__PURE__ */ (0, import_jsx_runtime13.jsx)("span", { className: "dsh-wf-reviews-stop-icon", "aria-hidden": "true" })
                               }

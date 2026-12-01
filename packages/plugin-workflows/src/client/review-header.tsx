@@ -88,7 +88,10 @@ export function ReviewsControl(props: {
   const finished = rows.filter((entry) => entry.state === 'settled')
 
   const changeOpen = useCallback((next: boolean): void => {
-    if (!next) hoverOpenedRef.current = false
+    if (!next) {
+      hoverOpenedRef.current = false
+      keyboardOpenRef.current = false
+    }
     setOpen(next)
     if (!next) setExpandedKey(undefined)
   }, [])
@@ -96,6 +99,8 @@ export function ReviewsControl(props: {
   const closeTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   /** The pointer opened the panel, so the click that follows must not close it. */
   const hoverOpenedRef = useRef(false)
+  /** A keyboard open moves focus to the first control; a pointer open keeps the dialog. */
+  const keyboardOpenRef = useRef(false)
   const hoverOpen = (): void => {
     clearTimeout(closeTimerRef.current)
     if (!open) {
@@ -230,7 +235,10 @@ export function ReviewsControl(props: {
     if (menu === null) return
     const active = document.activeElement
     if (active !== null && menu.contains(active)) return
-    menu.focus()
+    const first = keyboardOpenRef.current
+      ? menu.querySelector<HTMLElement>('[data-review-row]')
+      : null
+    ;(first ?? menu).focus()
   }, [open, rows.length, placement])
 
   // Escape works from the whole page (a click-opened panel keeps focus in the
@@ -386,6 +394,7 @@ export function ReviewsControl(props: {
               // Keyboard activation is handled here so the panel is guaranteed
               // to open instead of relying on the synthesized click.
               event.preventDefault()
+              keyboardOpenRef.current = true
               changeOpen(!open)
               return
             }
@@ -545,7 +554,11 @@ export function ReviewsControl(props: {
                                     onClick={() => {
                                       const runId = entry.runId
                                       if (runId === undefined) return
-                                      void cancelReview(runId).catch(() => undefined)
+                                      const session =
+                                        typeof entry.session === 'string'
+                                          ? entry.session
+                                          : undefined
+                                      void cancelReview(runId, session).catch(() => undefined)
                                     }}
                                   >
                                     <span className="dsh-wf-reviews-stop-icon" aria-hidden="true" />

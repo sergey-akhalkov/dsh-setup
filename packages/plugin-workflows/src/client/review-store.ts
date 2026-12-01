@@ -339,10 +339,10 @@ export function liveReviewsUrl(sessions: readonly string[]): string {
 export const REVIEW_CANCEL_PATH = '/api/workflows/reviews/cancel'
 
 /** Ask the host to stop one live review run; resolves whether it was accepted. */
-export async function cancelReview(runId: string): Promise<boolean> {
-  const response = await fetch(`${REVIEW_CANCEL_PATH}?runId=${encodeURIComponent(runId)}`, {
-    method: 'POST',
-  })
+export async function cancelReview(runId: string, session?: string): Promise<boolean> {
+  const query = new URLSearchParams({ runId })
+  if (session !== undefined && session !== '') query.set('session', session)
+  const response = await fetch(`${REVIEW_CANCEL_PATH}?${query.toString()}`, { method: 'POST' })
   return response.ok
 }
 
