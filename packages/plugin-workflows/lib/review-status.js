@@ -586,6 +586,28 @@ export function createSettledReviewCache(options) {
  */
 export async function settledFromRecords(workspace, definitions) {
     const files = await recordFiles(join(workspace, '.dsh', 'workflows', 'records'));
+    // The record's `time` is the attempt start, but the panel's order is the run
+    // start. Recover it from the durable run metadata; the settlement time stays
+    // the fallback and the retained-tail selector.
+    const starts = new Map();
+    const runStartedAt = async (runId) => {
+        if (starts.has(runId))
+            return starts.get(runId);
+        let value;
+        try {
+            const text = await readFile(join(workspace, '.dsh', 'workflows', 'runs', `${runId}.json`), 'utf8');
+            const parsed = JSON.parse(text);
+            const createdAt = isRecord(parsed) ? parsed.createdAt : undefined;
+            if (typeof createdAt === 'number' && Number.isFinite(createdAt)) {
+                value = new Date(createdAt).toISOString();
+            }
+        }
+        catch {
+            // A missing run file keeps the settlement-time fallback.
+        }
+        starts.set(runId, value);
+        return value;
+    };
     const entries = [];
     for (const file of files) {
         // One malformed record never fails the scan or hides the valid history.
@@ -627,7 +649,8 @@ export async function settledFromRecords(workspace, definitions) {
             const taskId = taskText !== undefined && /^[0-9a-f]{16}$/u.test(taskText) ? taskText : undefined;
             const section = nonEmpty(raw.section);
             const phase = nonEmpty(raw.phase);
-            const runId = nonEmpty(raw.runId) ?? `record:${key}:${change}:${phase ?? ''}:${taskId ?? section ?? ''}`;
+            const suppliedRunId = nonEmpty(raw.runId);
+            const runId = suppliedRunId ?? `record:${key}:${change}:${phase ?? ''}:${taskId ?? section ?? ''}`;
             if (!validReviewIdentity(runId))
                 continue;
             const definition = recordDefinition(definitions, raw);
@@ -686,7 +709,9 @@ export async function settledFromRecords(workspace, definitions) {
                 title: definition?.name ?? key,
                 state: 'settled',
                 attempt,
-                since: settledAt,
+                since: suppliedRunId !== undefined && /^run-[a-z0-9]+-[0-9a-f]{8}$/u.test(suppliedRunId)
+                    ? ((await runStartedAt(suppliedRunId)) ?? settledAt)
+                    : settledAt,
                 verdict,
                 findings: findings.length,
                 classes: concentratedFindingClasses(findings).classes,

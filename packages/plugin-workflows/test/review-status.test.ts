@@ -924,6 +924,53 @@ describe('retained review selection and disk safety', () => {
     expect(JSON.stringify(entries)).not.toContain('secret')
   })
 
+  it('restores the run start time for panel order', async () => {
+    const workspace = await tempWorkspace()
+    const startA = Date.parse('2026-11-18T20:00:00.000Z')
+    const startB = Date.parse('2026-11-18T20:10:00.000Z')
+    const runA = 'run-aaaaaa-11111111'
+    const runB = 'run-bbbbbb-22222222'
+    await writeJson(workspace, `.dsh/workflows/runs/${runA}.json`, {
+      v: 1,
+      id: runA,
+      createdAt: startA,
+    })
+    await writeJson(workspace, `.dsh/workflows/runs/${runB}.json`, {
+      v: 1,
+      id: runB,
+      createdAt: startB,
+    })
+    // A starts first but finishes last; B finishes first.
+    await writeJson(
+      workspace,
+      '.dsh/workflows/records/spec-review/change-a/spec.json',
+      recordValue('a'.repeat(64), {
+        change: 'change-a',
+        runId: runA,
+        session: 'session-1',
+        time: '2026-11-18T21:00:00.000Z',
+      }),
+    )
+    await writeJson(
+      workspace,
+      '.dsh/workflows/records/spec-review/change-b/spec.json',
+      recordValue('b'.repeat(64), {
+        change: 'change-b',
+        runId: runB,
+        session: 'session-1',
+        time: '2026-11-18T20:30:00.000Z',
+      }),
+    )
+    const entries = await settledFromRecords(workspace, shipped)
+    // The retained tail is selected by settlement time: A (21:00) first.
+    expect(entries.map((entry) => entry.runId)).toEqual([runA, runB])
+    // The panel order uses the recovered start time: A started before B.
+    expect(entries.map((entry) => entry.since)).toEqual([
+      new Date(startA).toISOString(),
+      new Date(startB).toISOString(),
+    ])
+  })
+
   it('reads the newest record beyond the first 1,000 traversal entries', async () => {
     const workspace = await tempWorkspace()
     const old = new Date('2026-11-18T20:00:00.000Z')
