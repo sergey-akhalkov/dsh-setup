@@ -208,7 +208,10 @@ export class ReviewScheduler {
                 return;
             if (expectedTime !== undefined && approvedAt !== expectedTime)
                 return;
-            await unlink(target).catch(() => undefined);
+            // A transient unlink failure must not leave a PASS for a failed review.
+            await unlink(target).catch(async () => {
+                await unlink(target).catch(() => undefined);
+            });
         };
         // On an ordinary failed publication the saved ERROR record stays; only the
         // approvals it wrote are rolled back.
@@ -258,7 +261,12 @@ export class ReviewScheduler {
                 await rename(temporary, target);
             }
             catch {
-                await unlink(temporary).catch(() => undefined);
+                // Retry once: a transient full disk or lock must not drop the restore.
+                await writeFile(temporary, restore.content, 'utf8')
+                    .then(() => rename(temporary, target))
+                    .catch(async () => {
+                    await unlink(temporary).catch(() => undefined);
+                });
             }
         }
         for (const relative of approvalPaths) {
