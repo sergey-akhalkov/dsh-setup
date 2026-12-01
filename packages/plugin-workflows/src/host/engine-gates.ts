@@ -863,7 +863,11 @@ function scopeCovers(outer: string, inner: string): boolean {
 }
 
 /** The plan heading one checkpoint lane covers: its plan id, or its scope. */
-/** A stored scope may mark the workspace root as `[workspace]/…`; compare relative. */
+/**
+ * A stored scope may mark the session directory as `[workspace]/…`; rebase it
+ * onto the plan root so it compares with plan-relative heading paths. A marker
+ * from an unrelated root yields `../…`, which matches no heading.
+ */
 function workspaceRelative(path: string, workspace: string, checkpointRoot: string): string {
   const tail = path.replace(/^\[workspace\][\\\\/]/u, '')
   if (tail === path) return path
