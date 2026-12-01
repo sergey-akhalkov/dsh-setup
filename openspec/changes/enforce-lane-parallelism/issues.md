@@ -60,6 +60,7 @@ Later task/spec rounds, filed for the fix pass:
   overlapping writes are refused instead of dispatched to two writers (9ba606f). A glob scope covers
   everything below its prefix, and two plain paths overlap only with identical segments, so the
   nested source file needs a merge while two distinct README files stay parallel (2c6d08d).
+- Lane annotations are backticked only: a plan heading declares ` `mode: read` ` / ` `resource:stand` `; unquoted mode:/esource: text is prose and never changes the lane. The unquoted forms were an untracked addition and are deferred (see the freeze re-landed in 0e5eaeb lineage); a field-level grammar can revisit them later.
 - Unquoted lane metadata: a heading may spell `mode: read|write` and `resource:<id>` without
   backticks; the lane parser reads those forms once (backticked spans are blanked first), so a read
   lane gets the lead root and a serial tail with an unquoted resource is held (56cd0b6). A

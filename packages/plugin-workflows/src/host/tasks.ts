@@ -145,45 +145,6 @@ function headingToken(
  * heading is a serial tail only when it is the last heading and names a shared
  * resource; a middle or bare `serial` heading stays ordinary work.
  */
-/**
- * The unquoted `mode:` and `resource:` annotations a heading names. Backticked
- * spans are blanked first, so the token scan reads them exactly once.
- */
-function unquotedLaneMeta(title: string): {
-  readonly mode?: TaskLaneMode
-  readonly resources: readonly string[]
-} {
-  // Quoted prose and code spans are text, not metadata: an error message that
-  // mentions `mode: read` must never make the lane read-only. Code spans are
-  // protected first, so a quote inside one cannot pair with a later quote.
-  const stripQuoted = (value: string): string =>
-    value.replace(/(`[^`]*`)|"[^"]*"|'(?=[^']*\s)[^']*'/gu, (_, code?: string) => code ?? ' ')
-  const plain = stripQuoted(title).replace(/`[^`]*`/gu, ' ')
-  // A mode annotation sits at the heading start, after a dash, or anywhere in a
-  // parenthesized metadata list (comma-separated).
-  // A mode annotation is a whole metadata entry: inside parentheses the entry must
-  // be exactly `mode: read|write`, so prose ("reject mode: read for writes") and
-  // compound keys never count.
-  const grouped = [...plain.matchAll(/\(([^()]*)\)/gu)]
-    .flatMap((group) => (group[1] ?? '').split(','))
-    .map((entry) => /^mode:\s*(read|write)$/iu.exec(entry.trim())?.[1])
-    .find((mode) => mode !== undefined)
-  const outside =
-    /(^|\s-\s)mode:\s*(read|write)(?=\s*(?:[),;]|$))/iu.exec(plain.replace(/\([^()]*\)/gu, ' '))?.[2] ??
-    // A trailing declaration after a backticked token is metadata, not prose.
-    /`[^`]*`\s*[,;]\s*mode:\s*(read|write)(?=[\s,;)]|$)/iu.exec(stripQuoted(title))?.[1]
-  const mode = grouped ?? outside
-  const resources: string[] = []
-  for (const match of plain.matchAll(
-    /(?<![A-Za-z0-9_-])resource:([a-z0-9._-]+)(?=[\s,;)]|$)/giu,
-  )) {
-    resources.push(`resource:${match[1] ?? ''}`)
-  }
-  return {
-    ...(mode === undefined ? {} : { mode: mode.toLowerCase() as TaskLaneMode }),
-    resources,
-  }
-}
 
 export function taskLanes(markdown: string): TaskLaneView[] {
   const lanes: TaskLaneView[] = []
@@ -202,10 +163,9 @@ export function taskLanes(markdown: string): TaskLaneView[] {
   for (const line of markdown.split(/\r?\n/u)) {
     if (line.startsWith('## ')) {
       const title = line.slice(3).trim()
-      const annotations = unquotedLaneMeta(title)
       const owned: string[] = []
-      const resources: string[] = [...annotations.resources]
-      let mode: TaskLaneMode = annotations.mode ?? 'write'
+      const resources: string[] = []
+      let mode: TaskLaneMode = 'write'
       // The ownership clause is the parenthesized group whose keyword sits
       // outside backticks and introduces the list (optional "files:" then a
       // backticked filename). Prose such as "formerly owned by X", a trailing

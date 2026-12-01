@@ -45,6 +45,13 @@ export interface TaskLaneView {
     /** The plan tail: the last heading, labelled `serial`, naming a resource. */
     readonly tail: boolean;
 }
+/**
+ * Parse the level-2 headings as lanes. A heading's backticked path-like tokens
+ * are its owned paths; `mode:` and `resource:` annotations are metadata, not
+ * paths. The numbered tasks until the next level-2 heading belong to it. A
+ * heading is a serial tail only when it is the last heading and names a shared
+ * resource; a middle or bare `serial` heading stays ordinary work.
+ */
 export declare function taskLanes(markdown: string): TaskLaneView[];
 /**
  * The plan tail while an earlier unfinished lane still holds it: its exclusion

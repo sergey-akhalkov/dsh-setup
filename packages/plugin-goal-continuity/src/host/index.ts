@@ -3644,24 +3644,7 @@ function planHeadings(workspace: string, change: string): PlanHeading[] | undefi
     if (!line.startsWith('## ')) continue
     const title = line.slice(3).trim()
     const owned: string[] = []
-    // The unquoted annotation is a lane position, not prose: workflows emits the
-    // tagged read worker from it, so both gates must read the same mode.
-    // Quoted prose and code spans are text, not metadata: an error message that
-    // mentions `mode: read` must never make the lane read-only.
-    const stripQuoted = (value: string): string =>
-      value.replace(/(`[^`]*`)|"[^"]*"|'(?=[^']*\s)[^']*'/gu, (_, code?: string) => code ?? ' ')
-    const plainTitle = stripQuoted(title).replace(/`[^`]*`/gu, ' ')
-    const unquotedMode =
-      [...plainTitle.matchAll(/\(([^()]*)\)/gu)]
-        .flatMap((group) => (group[1] ?? '').split(','))
-        .map((entry) => /^mode:\s*(read|write)$/iu.exec(entry.trim())?.[1])
-        .find((mode) => mode !== undefined) ??
-      /(^|\s-\s)mode:\s*(read|write)(?=\s*(?:[),;]|$))/iu.exec(
-        plainTitle.replace(/\([^()]*\)/gu, ' '),
-      )?.[2] ??
-      // A trailing declaration after a backticked token is metadata, not prose.
-      /`[^`]*`\s*[,;]\s*mode:\s*(read|write)(?=[\s,;)]|$)/iu.exec(stripQuoted(title))?.[1]
-    let mode: 'read' | 'write' = unquotedMode?.toLowerCase() === 'read' ? 'read' : 'write'
+    let mode: 'read' | 'write' = 'write'
     for (const match of title.matchAll(/`([^`]+)`/gu)) {
       const token = headingToken(match[1] ?? '')
       if (token.path !== undefined) owned.push(token.path)
