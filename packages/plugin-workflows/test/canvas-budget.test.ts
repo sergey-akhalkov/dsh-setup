@@ -84,20 +84,20 @@ describe('React Flow dependency', () => {
     }
     // Recorded with the resizable three-pane workbench, the card inspector, the
     // review and engine-gate contract cards, the session-row review mark, the
-    // live-review header seat, the interactive review panel, and the settings
-    // page: esbuild bundle 730,666 bytes, the shipped lib/client.js 798,156 bytes
-    // (the loader wrapper indents every line), minified 385,163 bytes, gzip
-    // 111,795 bytes. The workbench added React Flow's Background/Controls, the
-    // shipped brick icons, the splitter and the run menu to the one static client
-    // artifact; the review panel added the retained rows, verdict/prompt detail,
-    // measured placement, dismissal store, and its stylesheet to the same
-    // artifact. The shared build does not minify client bundles, so the whole
-    // artifact stays over the original 250 KB design estimate. Shortcut: revisit the 250 KB budget when
-    // scripts/build.ts minifies clients or permits a canvas chunk; the ceilings
-    // below keep roughly 4 KB of slack over the recorded values so a regression
-    // stays visible.
-    expect(record.minifiedBytes).toBeLessThan(389_500)
-    expect(record.bundleBytes).toBeLessThan(735_000)
+    // live-review header seat, the interactive review panel with its grouped
+    // feed, and the settings page: esbuild bundle 736,951 bytes, the shipped
+    // lib/client.js 804,957 bytes (the loader wrapper indents every line),
+    // minified 387,998 bytes, gzip 112,658 bytes. The workbench added React
+    // Flow's Background/Controls, the shipped brick icons, the splitter and the
+    // run menu to the one static client artifact; the review panel added the
+    // retained rows, verdict/prompt detail, measured placement, dismissal store,
+    // and its stylesheet to the same artifact. The shared build does not minify
+    // client bundles, so the whole artifact stays over the original 250 KB design
+    // estimate. Shortcut: revisit the 250 KB budget when scripts/build.ts
+    // minifies clients or permits a canvas chunk; the ceilings below keep roughly
+    // 4 KB of slack over the recorded values so a regression stays visible.
+    expect(record.minifiedBytes).toBeLessThan(392_000)
+    expect(record.bundleBytes).toBeLessThan(741_000)
     expect(record.gzipBytes).toBeLessThan(114_300)
     expect(record.minifiedBytes).toBeGreaterThan(100 * 1024)
     if (record.artifactBytes !== undefined) {
