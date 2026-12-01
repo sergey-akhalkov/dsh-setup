@@ -142,7 +142,7 @@ export function taskLanes(markdown) {
                 else if (token.resource !== undefined) {
                     // A path-valued resource would print a machine path in the steer; it
                     // is not a usable shared-resource identifier.
-                    if (!/^resource:\\s*[A-Za-z]:[\\\\/]|^resource:\\s*[/\\\\]/iu.test(token.resource)) {
+                    if (!/^resource:\s*[A-Za-z]:[\\/]|^resource:\s*[/\\]/iu.test(token.resource)) {
                         resources.push(token.resource);
                     }
                 }
