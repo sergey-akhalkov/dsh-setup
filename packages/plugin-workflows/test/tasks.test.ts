@@ -184,4 +184,35 @@ describe('task ids', () => {
     )
     expect(proseOnly.map((lane) => lane.owned)).toEqual([['src/encode.ts'], ['src/ui.ts']])
   })
+
+  it('accepts every ownership-clause form and rejects prose', () => {
+    const cases: [string, string[]][] = [
+      ['1. Engine (lane 1, owns `VERSION`, `build.ts`)', ['VERSION', 'build.ts']],
+      ['1. Engine (lane 1, `mode: read`, owns `VERSION`)', ['VERSION']],
+      ['1. Engine (`mode: read`, owns `VERSION`)', ['VERSION']],
+      ['1. Engine (owning: `VERSION`)', ['VERSION']],
+      ['1. Engine (owns files: `VERSION`, `build.ts`)', ['VERSION', 'build.ts']],
+      ['Owns `VERSION`', ['VERSION']],
+      ['1. Version owns `VERSION`', ['VERSION']],
+      ['1. Version: owns `VERSION`', ['VERSION']],
+      ['1. Version; owns `VERSION`', ['VERSION']],
+      ['1. Version - owns `VERSION`', ['VERSION']],
+      ['1. Version — owned `VERSION`', ['VERSION']],
+      ['1. Version: owning `VERSION`', ['VERSION']],
+      ['1. Version owns files: `VERSION`', ['VERSION']],
+      ['1. Version (formerly owned `VERSION`)', []],
+      ['1. Version formerly owned `VERSION`', []],
+      ['1. Version locally owned `VERSION`', []],
+      ['1. Update the `owns` field with `VERSION`', []],
+      ['1. Document the `config: owns` field with `VERSION`', []],
+      ['1. Version (the old service: owns `BuildConfig`) — owns `VERSION`', ['VERSION']],
+      ['1. Engine (serial, owns `VERSION`)', ['VERSION']],
+      ['1. Engine (mode: write, owns `VERSION`)', ['VERSION']],
+      ['1. Keep the aria-owns `VERSION` field', []],
+      ['1. Engine (previously, owns `VERSION`)', []],
+    ]
+    for (const [line, owned] of cases) {
+      expect(taskLanes(`# Tasks\n\n## ${line}\n\n- [ ] 1.1 T\n`)[0]?.owned, line).toEqual(owned)
+    }
+  })
 })
