@@ -51,7 +51,7 @@ dispatch; a lane branch without a PR runs no CI, so its local checks are authori
 runs (`host process ended`), and drops the review gate. Batch fixes, build once, then review, and
 resume interrupted runs after any reload.
 `pnpm test:runtime <file>` is the narrow check for the three dominant suites (`git`, `host-wiring`,
-`lane-gate`). Command reference and CI sequence: [docs/contributing.md](docs/contributing.md#commands-reference).
+`lane-gate`).
 
 ## 3. Repository map: handwritten vs generated
 
@@ -123,7 +123,7 @@ Bump `enginesDsh` in `dsh.json`, `install.ps1`'s `$DshEngineRange`, every plugin
 the client devDependencies together, then `pnpm gen`, `pnpm check`, and release. The range is the
 installer's only allowlist; CI derives its matrix at run time (range floor + runtime + newest
 published matching version), so a DSH update inside the range needs no `dsh.json`/`install.ps1`
-edit. Detail: [docs/contributing.md](docs/contributing.md#change-dsh-support).
+edit.
 
 ## 8. Release
 
@@ -205,6 +205,7 @@ local reproduction: [docs/contributing.md](docs/contributing.md#ci-gate-what-blo
 - **Develop in the Web dev host** (`pnpm dev`): plugin edits apply live and the dev profile mirrors the
   Desktop one, so verify there; never restart or reload that host from a session.
 - **UI follows the house palette**: copy the nearest shipped control's tokens, sizes, and fonts; invent none.
+- **Re-check before asking**: inspect the live state (goal, inbox, pending asks) first; never ask for an action the state already shows.
 - **Do not combine** the setup bundle with an individual plugin bundle for the same plugin.
 - On Windows the DSH CLI is usually a `.cmd` shim; `DSH_CLI` is a command line, and child stdin is not
   interactive.
