@@ -44,7 +44,9 @@ the fallback. The durable store writes one latest record per unit (`<phase>.json
 `tasks/<taskId>.json`), so it can restore only the latest surviving settlement of each unit; the
 in-memory tail carries the current host session's recent settlements. A discarded or fenced run is
 removed from the tail and the disk cache as soon as the discard is observed, so a cached or in-flight
-scan started before the discard cannot serve its PASS. The disk scan reads the 1,000 most recently
+scan started before the discard cannot serve its PASS. A run that already published a terminal ERROR
+is the exception: fence cleanup keeps that record and its feed row observable while suppressing its
+PASS, so a recorded failure survives a late fence. The disk scan reads the 1,000 most recently
 modified record files of up to 10,000 scanned files (depth 6), stays inside the workspace via
 `readWorkspaceFile`, and caches briefly so a 4-second poll does not re-read the tail; a malformed
 record is skipped and never fails the scan. A restart therefore keeps the latest surviving review per
