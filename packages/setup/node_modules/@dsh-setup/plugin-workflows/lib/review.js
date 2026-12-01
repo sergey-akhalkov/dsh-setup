@@ -1036,12 +1036,13 @@ async function supersededOutcome(input, now) {
 /** Record an engine-side failure (queue full, timeout) as an ERROR review record. */
 export async function recordReviewFailure(input) {
     const now = input.now ?? Date.now();
+    const publishedAt = input.publishedAt ?? Date.now();
     const request = { ...input, runner: {}, timeoutMs: 0 };
     const base = baseRecord(request, now);
     const record = input.thread === undefined
         ? base
         : { ...base, threadId: input.thread.id, threadReuse: input.thread.reuse };
-    return writeErrorRecord(request, record, input.error, input.failureClass, now);
+    return writeErrorRecord(request, record, input.error, input.failureClass, publishedAt);
 }
 function targetIdentity(reviewer) {
     // The record carries the effective selection, including options supplied

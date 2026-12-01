@@ -524,7 +524,7 @@ export class ReviewScheduler {
           ...this.attemptRequest(entry),
           error: error instanceof Error ? error.message : String(error),
           failureClass,
-          now: Date.now(),
+          publishedAt: Date.now(),
         }).catch(() => undefined)
         if (failure === undefined) {
           this.rememberSettled(entry, 'failed')
@@ -653,7 +653,7 @@ export class ReviewScheduler {
           error:
             'provider activation timed out before the reviewer started; the reviewer could not be confirmed cancelled, so its review slot stays held until teardown completes',
           failureClass: 'timeout',
-          now: Date.now(),
+          publishedAt: Date.now(),
         }).catch(() => undefined)
         if (failure !== undefined) {
           if (!this.disposed)
@@ -1087,7 +1087,7 @@ export class ReviewScheduler {
             'the reviewer teardown could not be confirmed, so its verdict is not published; the review slot stays held until teardown completes',
           failureClass: 'timeout',
           thread: outcome.thread,
-          now: Date.now(),
+          publishedAt: Date.now(),
         }).catch(() => undefined)
         if (failure !== undefined) {
           if (!this.disposed)
@@ -1115,7 +1115,7 @@ export class ReviewScheduler {
           error: `reviewed inputs changed after the reviewer finished: ${reason}`,
           failureClass: 'reviewed-inputs-changed',
           thread: outcome.thread,
-          now: Date.now(),
+          publishedAt: Date.now(),
         }).catch(() => undefined)
         if (failure !== undefined) {
           if (!this.disposed)

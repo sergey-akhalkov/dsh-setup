@@ -446,7 +446,10 @@ export declare function recordReviewFailure(input: {
     readonly session: string;
     readonly error: string;
     readonly failureClass: string;
+    /** The attempt start, kept in the record's `time`. */
     readonly now?: number;
+    /** The publication time; the record's `settledAt` and the callbacks use it. */
+    readonly publishedAt?: number;
     readonly writeLocal?: typeof writeLocalReviewRecord;
     /** A started attempt's start baseline; a pre-start failure carries none. */
     readonly baseline?: ReviewRecordBaseline;

@@ -530,4 +530,42 @@ describe('review dismissal sync', () => {
     expect(mounted.has('run-live|live')).toBe(true)
     expect(mounted.size).toBe(200)
   })
+
+  it('caps interleaved dismissal writes at 200 physical keys', () => {
+    const values = new Map<string, string>()
+    for (let index = 0; index < MAX_DISMISSED - 1; index += 1) {
+      values.set(
+        `${REVIEW_DISMISSED_STORAGE_PREFIX}run-${String(index)}|spec|settled|PASS`,
+        String(index + 1),
+      )
+    }
+    const secondTab = `${REVIEW_DISMISSED_STORAGE_PREFIX}run-second-tab|spec|settled|FINDINGS`
+    let revealed = false
+    ROOT.window = {
+      localStorage: {
+        get length() {
+          return values.size
+        },
+        key: (index: number) => [...values.keys()][index] ?? null,
+        getItem: (key: string) => values.get(key) ?? null,
+        setItem: (key: string, value: string) => {
+          values.set(key, value)
+          // The other tab's key lands after this tab's snapshot, so only the
+          // post-write re-read inside writeDismissed can count it.
+          if (!revealed) {
+            revealed = true
+            values.set(secondTab, '9999999999999')
+          }
+        },
+        removeItem: (key: string) => values.delete(key),
+        clear: () => values.clear(),
+      },
+    }
+    expect(values.size).toBe(MAX_DISMISSED - 1)
+    publishDismissed(new Set(['run-first-tab|spec|settled|PASS']))
+    expect(values.size).toBe(MAX_DISMISSED)
+    const read = readDismissed()
+    expect(read).toContain('run-first-tab|spec|settled|PASS')
+    expect(read).toContain('run-second-tab|spec|settled|FINDINGS')
+  })
 })

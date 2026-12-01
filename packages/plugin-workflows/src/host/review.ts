@@ -1468,7 +1468,10 @@ export async function recordReviewFailure(input: {
   readonly session: string
   readonly error: string
   readonly failureClass: string
+  /** The attempt start, kept in the record's `time`. */
   readonly now?: number
+  /** The publication time; the record's `settledAt` and the callbacks use it. */
+  readonly publishedAt?: number
   readonly writeLocal?: typeof writeLocalReviewRecord
   /** A started attempt's start baseline; a pre-start failure carries none. */
   readonly baseline?: ReviewRecordBaseline
@@ -1478,13 +1481,14 @@ export async function recordReviewFailure(input: {
   readonly thread?: { readonly id: string; readonly reuse: 'resumed' | 'created' | 'inferred' }
 }): Promise<ReviewRunResult> {
   const now = input.now ?? Date.now()
+  const publishedAt = input.publishedAt ?? Date.now()
   const request: ReviewRunInput = { ...input, runner: {} as SubagentRunner, timeoutMs: 0 }
   const base = baseRecord(request, now)
   const record =
     input.thread === undefined
       ? base
       : { ...base, threadId: input.thread.id, threadReuse: input.thread.reuse }
-  return writeErrorRecord(request, record, input.error, input.failureClass, now)
+  return writeErrorRecord(request, record, input.error, input.failureClass, publishedAt)
 }
 
 function targetIdentity(reviewer: ResolvedReviewer): ReviewRecord['target'] {

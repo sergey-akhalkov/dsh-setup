@@ -536,6 +536,30 @@ describe('review panel interaction', () => {
     expect(hasPanel(tree)).toBe(true)
   })
 
+  it('clamps a short viewport panel without a minimum max height', () => {
+    const document = fakeDocument()
+    // The fake document is a plain object; only its type is readonly.
+    ;(document.documentElement as { clientHeight: number }).clientHeight = 200
+    ROOT.document = document
+    const runtime = createRuntime(document)
+    const module = runtime.load()
+    const control = module.ReviewsControl as (props: Record<string, unknown>) => unknown
+    const render = (): unknown => control({ entries: [review()], t })
+    let tree = runtime.flush(render)
+    ;(byClass(tree, 'dsh-wf-reviews-trigger')[0]?.props.onClick as (() => void) | undefined)?.()
+    tree = runtime.flush(render)
+    const menu = elements(tree).find(
+      (element) => element.props['data-workflows-reviews-panel'] !== undefined,
+    )
+    const style = menu?.props.style as
+      | { top?: number; left?: number; width?: number; maxHeight?: number }
+      | undefined
+    expect(typeof style?.top).toBe('number')
+    expect(typeof style?.maxHeight).toBe('number')
+    expect((style?.top ?? 0) + (style?.maxHeight ?? 0)).toBeLessThanOrEqual(200 - 8)
+    expect(style?.maxHeight).toBeLessThan(160)
+  })
+
   it('lists newest-first rows with the unit line, the change line, a status chip, and the detail', () => {
     const document = fakeDocument()
     ROOT.document = document
