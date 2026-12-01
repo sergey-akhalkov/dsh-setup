@@ -668,6 +668,7 @@ export function createWorkflowRoutes(services: WorkflowApiServices): FetchRoute[
           if (
             !validReviewIdentity(entry.runId) ||
             !validReviewIdentity(entry.definition) ||
+            (entry.store !== undefined && !validReviewIdentity(entry.store)) ||
             (entry.session !== '' && !validReviewIdentity(entry.session))
           ) {
             continue

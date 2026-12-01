@@ -387,6 +387,7 @@ describe('live reviews', () => {
       runId: liveSpec.id,
       change: CHANGE,
       definition: 'spec-review',
+      store: 'spec-review',
       unit: 'spec',
       title: 'Whole-spec review',
       state: 'live',

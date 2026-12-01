@@ -1,7 +1,7 @@
 import { readdir, readFile, realpath, stat } from 'node:fs/promises'
 import { join, relative } from 'node:path'
 import { CHANGE_NAME } from './command-parse.js'
-import { DEFINITION_ID, type Definition, type Step } from './definitions.js'
+import { DEFINITION_ID, type Definition, reviewStoreOf, type Step } from './definitions.js'
 import { currentSpecDigest, MAX_REVIEW_RECORD_BYTES, readWorkspaceFile } from './evidence.js'
 import { isInside } from './fs-change.js'
 import { SESSION_ID } from './involvement.js'
@@ -57,6 +57,8 @@ export interface ReviewLiveEntry {
   readonly runId: string
   readonly change: string
   readonly definition: string
+  /** The record store the review publishes to; a gated producer writes it. */
+  readonly store?: string
   /** `spec` for a whole spec phase, `tasks` for task scope, `integration` for integration. */
   readonly unit: 'spec' | 'tasks' | 'integration'
   /** Stable unit identity (`task:<id>` or `section:<key>`); labels are display only. */
@@ -92,6 +94,8 @@ export interface ReviewSettledEntry extends Omit<ReviewLiveEntry, 'state' | 'pro
   readonly state: 'settled'
   /** The installed definition's display name; the definition id when unknown. */
   readonly title: string
+  /** The record store the settlement was published to; a gated producer writes it. */
+  readonly store?: string
   readonly verdict: 'PASS' | 'FINDINGS' | 'ERROR'
   /** The verdict record's finding count. */
   readonly findings: number
@@ -233,7 +237,10 @@ export function forgetDueReviews(
  * never hides a section that grew.
  */
 export function liveReviewCovers(entry: ReviewLiveEntry, row: ReviewDueEntry): boolean {
-  if (entry.change !== row.change || entry.definition !== row.definition) return false
+  if (entry.change !== row.change) return false
+  // A due row names the definition its start command runs, which is the record
+  // store for a gated producer (change-intake writes spec-review): either matches.
+  if (entry.definition !== row.definition && entry.store !== row.definition) return false
   if (entry.unit !== row.unit) return false
   // A whole-scope row is covered only by a review of the same reviewed inputs;
   // a missing digest is not identity.
@@ -259,7 +266,10 @@ export function liveReviewCovers(entry: ReviewLiveEntry, row: ReviewDueEntry): b
  * non-terminal ERROR record never covers, and time never decides.
  */
 export function settledReviewCovers(entry: ReviewSettledEntry, row: ReviewDueEntry): boolean {
-  if (entry.change !== row.change || entry.definition !== row.definition) return false
+  if (entry.change !== row.change) return false
+  // A due row names the definition its start command runs, which is the record
+  // store for a gated producer (change-intake writes spec-review): either matches.
+  if (entry.definition !== row.definition && entry.store !== row.definition) return false
   if (entry.unit !== row.unit) return false
   // A transport failure that delivered no verdict is not a settlement.
   if (entry.verdict === 'ERROR' && entry.failureClass !== 'invalid-output') return false
@@ -659,6 +669,7 @@ export function live(workspace: string, source: ReviewLiveSource): ReviewLiveEnt
       runId: run.id,
       change,
       definition: run.definition.id,
+      store: reviewStoreOf(definition, step),
       unit: unitOf(step),
       ...(unitKey === undefined ? {} : { unitKey }),
       ...(label === undefined ? {} : { label }),
@@ -711,6 +722,7 @@ export function settled(
     runId: run.id,
     change,
     definition: run.definition.id,
+    store: reviewStoreOf(definition, step),
     unit: unitOf(step),
     ...(unitKey === undefined ? {} : { unitKey }),
     ...(label === undefined ? {} : { label }),
@@ -1094,6 +1106,7 @@ export async function settledFromRecords(
         runId,
         change,
         definition: producer?.id ?? key,
+        store: key,
         unit,
         ...(unitKey === undefined ? {} : { unitKey }),
         ...(label === undefined ? {} : { label }),

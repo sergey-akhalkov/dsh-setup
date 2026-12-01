@@ -565,6 +565,7 @@ export function createWorkflowRoutes(services) {
                     // them here so a malformed producer cannot leak a workspace path.
                     if (!validReviewIdentity(entry.runId) ||
                         !validReviewIdentity(entry.definition) ||
+                        (entry.store !== undefined && !validReviewIdentity(entry.store)) ||
                         (entry.session !== '' && !validReviewIdentity(entry.session))) {
                         continue;
                     }

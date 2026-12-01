@@ -1,7 +1,7 @@
 import { readdir, readFile, realpath, stat } from 'node:fs/promises';
 import { join, relative } from 'node:path';
 import { CHANGE_NAME } from './command-parse.js';
-import { DEFINITION_ID } from './definitions.js';
+import { DEFINITION_ID, reviewStoreOf } from './definitions.js';
 import { currentSpecDigest, MAX_REVIEW_RECORD_BYTES, readWorkspaceFile } from './evidence.js';
 import { isInside } from './fs-change.js';
 import { SESSION_ID } from './involvement.js';
@@ -75,7 +75,11 @@ export function forgetDueReviews(previous, change, unit) {
  * never hides a section that grew.
  */
 export function liveReviewCovers(entry, row) {
-    if (entry.change !== row.change || entry.definition !== row.definition)
+    if (entry.change !== row.change)
+        return false;
+    // A due row names the definition its start command runs, which is the record
+    // store for a gated producer (change-intake writes spec-review): either matches.
+    if (entry.definition !== row.definition && entry.store !== row.definition)
         return false;
     if (entry.unit !== row.unit)
         return false;
@@ -104,7 +108,11 @@ export function liveReviewCovers(entry, row) {
  * non-terminal ERROR record never covers, and time never decides.
  */
 export function settledReviewCovers(entry, row) {
-    if (entry.change !== row.change || entry.definition !== row.definition)
+    if (entry.change !== row.change)
+        return false;
+    // A due row names the definition its start command runs, which is the record
+    // store for a gated producer (change-intake writes spec-review): either matches.
+    if (entry.definition !== row.definition && entry.store !== row.definition)
         return false;
     if (entry.unit !== row.unit)
         return false;
@@ -418,6 +426,7 @@ export function live(workspace, source) {
             runId: run.id,
             change,
             definition: run.definition.id,
+            store: reviewStoreOf(definition, step),
             unit: unitOf(step),
             ...(unitKey === undefined ? {} : { unitKey }),
             ...(label === undefined ? {} : { label }),
@@ -468,6 +477,7 @@ export function settled(workspace, facts, definitions) {
         runId: run.id,
         change,
         definition: run.definition.id,
+        store: reviewStoreOf(definition, step),
         unit: unitOf(step),
         ...(unitKey === undefined ? {} : { unitKey }),
         ...(label === undefined ? {} : { label }),
@@ -790,6 +800,7 @@ export async function settledFromRecords(workspace, definitions) {
                 runId,
                 change,
                 definition: producer?.id ?? key,
+                store: key,
                 unit,
                 ...(unitKey === undefined ? {} : { unitKey }),
                 ...(label === undefined ? {} : { label }),

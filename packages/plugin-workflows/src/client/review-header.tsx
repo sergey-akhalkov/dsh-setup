@@ -77,6 +77,9 @@ export function ReviewsControl(props: {
   const menuRef = useRef<HTMLDivElement>(null)
   /** Where focus goes when the seat itself disappears with its last row. */
   const pendingFocusRef = useRef<HTMLElement | null>(null)
+  /** The latest entries for the once-mounted dismissal sync. */
+  const entriesRef = useRef<readonly ReviewEntry[]>(props.entries)
+  entriesRef.current = props.entries
   const activityId = useId()
   const panelId = `${activityId}-panel`
 
@@ -92,7 +95,20 @@ export function ReviewsControl(props: {
   // Another mounted header control (or another tab) applies the same merged set.
   useEffect(() => {
     const apply = (next: readonly string[]): void => {
-      setDismissed(new Set(next))
+      const set = new Set(next)
+      // A synchronized dismissal that removes the last visible row unmounts the
+      // panel and its trigger under the keyboard: capture a survivor first.
+      const menu = menuRef.current
+      const active = typeof document === 'undefined' ? null : document.activeElement
+      if (
+        menu !== null &&
+        active !== null &&
+        menu.contains(active) &&
+        visibleReviews(entriesRef.current, set).length === 0
+      ) {
+        pendingFocusRef.current = survivingHeaderControl(triggerRef.current, menu) ?? null
+      }
+      setDismissed(set)
     }
     const unsubscribe = subscribeDismissed(apply)
     const onStorage = (event: StorageEvent): void => {

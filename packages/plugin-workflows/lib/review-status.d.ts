@@ -38,6 +38,8 @@ export interface ReviewLiveEntry {
     readonly runId: string;
     readonly change: string;
     readonly definition: string;
+    /** The record store the review publishes to; a gated producer writes it. */
+    readonly store?: string;
     /** `spec` for a whole spec phase, `tasks` for task scope, `integration` for integration. */
     readonly unit: 'spec' | 'tasks' | 'integration';
     /** Stable unit identity (`task:<id>` or `section:<key>`); labels are display only. */
@@ -71,6 +73,8 @@ export interface ReviewSettledEntry extends Omit<ReviewLiveEntry, 'state' | 'pro
     readonly state: 'settled';
     /** The installed definition's display name; the definition id when unknown. */
     readonly title: string;
+    /** The record store the settlement was published to; a gated producer writes it. */
+    readonly store?: string;
     readonly verdict: 'PASS' | 'FINDINGS' | 'ERROR';
     /** The verdict record's finding count. */
     readonly findings: number;

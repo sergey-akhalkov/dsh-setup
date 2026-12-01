@@ -14526,6 +14526,8 @@ window.__ModuleLoader__.load({
       const triggerRef = (0, import_react9.useRef)(null);
       const menuRef = (0, import_react9.useRef)(null);
       const pendingFocusRef = (0, import_react9.useRef)(null);
+      const entriesRef = (0, import_react9.useRef)(props.entries);
+      entriesRef.current = props.entries;
       const activityId = (0, import_react9.useId)();
       const panelId = `${activityId}-panel`;
       const view = reviewTriggerView(props.entries, dismissed, t);
@@ -14537,7 +14539,13 @@ window.__ModuleLoader__.load({
       }, []);
       (0, import_react9.useEffect)(() => {
         const apply2 = (next) => {
-          setDismissed(new Set(next));
+          const set3 = new Set(next);
+          const menu = menuRef.current;
+          const active = typeof document === "undefined" ? null : document.activeElement;
+          if (menu !== null && active !== null && menu.contains(active) && visibleReviews(entriesRef.current, set3).length === 0) {
+            pendingFocusRef.current = survivingHeaderControl(triggerRef.current, menu) ?? null;
+          }
+          setDismissed(set3);
         };
         const unsubscribe = subscribeDismissed(apply2);
         const onStorage = (event) => {
