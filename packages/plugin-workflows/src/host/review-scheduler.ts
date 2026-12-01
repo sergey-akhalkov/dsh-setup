@@ -1352,13 +1352,15 @@ export class ReviewScheduler {
       this.quarantine(entry, state)
       return
     }
-    // A settled publication no longer has a fence window: its staged copies are
-    // no longer needed.
-    const stamp = (result.approvalTime ?? '').replace(/[^0-9A-Za-z]/g, '')
-    for (const restore of result.approvalRestores ?? []) {
-      await unlink(join(entry.workspace, `${restore.path}.${stamp}.orig`)).catch(() => undefined)
-    }
     await this.queue.complete(entry, state)
+    // Only after the queue write is confirmed: a fence landing during it still
+    // needs the staged copy to restore the previous approval.
+    if (!this.fenced.has(entry.run.id)) {
+      const stamp = (result.approvalTime ?? '').replace(/[^0-9A-Za-z]/g, '')
+      for (const restore of result.approvalRestores ?? []) {
+        await unlink(join(entry.workspace, `${restore.path}.${stamp}.orig`)).catch(() => undefined)
+      }
+    }
   }
 
   /** The request's live-input guard, treated as a failure when it throws. */
