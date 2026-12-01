@@ -23,7 +23,7 @@ facts, the client review store and header control, their tests, and the docs.
 - [x] 1.16 Keep previews live-only: build the preview from assignment fields before the cap, clear a stale preview on a new attempt that never renders, release it at settlement, and show a waiting row's pending message without copy or the covering run's preview.
 - [x] 1.17 Move focus into the dialog on every open (the first visible enabled control), cycle only visible enabled controls, keep Shift+Tab inside, and close the panel with focus on the nearest surviving header control when the last visible row is cleared or dismissed; persist dismissals one entry per signature so interleaved two-tab writes both survive, cap at 200, and sync two mounted controls.
 - [x] 1.18 Add the missing coverage: unavailable reviewer retained once in both feed forms, settled-only sidebar, missing change name, expansion `aria-expanded`/visibility, the dialog focus trap, and the last-row focus destination.
-- [ ] 1.11 Run the full `packages/plugin-workflows/test` suite, `pnpm typecheck`, `pnpm lint`, `pnpm gen`, `pnpm build`, and commit the generated output.
+- [x] 1.11 Run the full `packages/plugin-workflows/test` suite, `pnpm typecheck`, `pnpm lint`, `pnpm gen`, `pnpm build`, and commit the generated output. (full suite green 1859/1859 on the lane run; typecheck/lint/gen/build clean, no generated drift)
 
 ## 2. Verification and archive readiness
 
