@@ -1145,7 +1145,8 @@ describe('retained review selection and disk safety', () => {
     await writeJson(workspace, `.dsh/workflows/runs/${runId}.json`, {
       v: 1,
       id: runId,
-      status: 'completed-soft',
+      status: 'completed',
+      reason: 'completed-soft',
       createdAt: Date.parse('2026-11-18T20:00:00.000Z'),
     })
     await writeJson(

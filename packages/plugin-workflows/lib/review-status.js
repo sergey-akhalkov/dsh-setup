@@ -642,7 +642,7 @@ export async function settledFromRecords(workspace, definitions) {
                 const definitionId = isRecord(parsed) && isRecord(parsed.definition)
                     ? nonEmpty(parsed.definition.id)
                     : undefined;
-                const fenced = isRecord(parsed) && parsed.status === 'completed-soft';
+                const fenced = isRecord(parsed) && parsed.status === 'completed' && parsed.reason === 'completed-soft';
                 if (createdAt !== undefined || latestStepAt !== undefined || fenced) {
                     meta = {
                         ...(createdAt === undefined ? {} : { createdAt }),
