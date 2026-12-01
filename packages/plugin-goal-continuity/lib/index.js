@@ -6335,6 +6335,18 @@ function installLaneLifecycle(ctx, stateFor) {
                     return;
                 const handle = String(info.id);
                 const runId = String(info.runId ?? '');
+                const resumed = state.pendingLaneResumes.get(handle);
+                if (resumed !== undefined) {
+                    state.pendingLaneResumes.delete(handle);
+                    state.laneRootChildren.set(handle, {
+                        callId: resumed.callId,
+                        session: resumed.session,
+                        ...(resumed.store === undefined ? {} : { store: resumed.store }),
+                        root: resumed.root,
+                    });
+                    void markLaneRootLive(workspace(), resumed.callId, handle, resumed.session, resumed.store).catch(() => undefined);
+                    return;
+                }
                 if (state.retiredLaneChildren.has(handle))
                     return;
                 // Older hosts and tests still carry the call id as the run id.
@@ -6582,13 +6594,42 @@ function installLaneRootGuard(ctx, stateFor) {
                         }
                     }
                     const root = target === undefined ? undefined : state.retiredLaneRoots.get(target);
-                    // shortcut: deny-only; an allowed resume is not re-reserved, so a later start can claim the root.
-                    if (root !== undefined &&
-                        [...state.laneRootChildren].some(([handle, entry]) => handle !== target && entry.root === root)) {
-                        return {
-                            kind: 'deny',
-                            reason: 'lane root guard: send_message would cold-resume a settled tagged writer whose worktree root another live worker now holds, so two writers would share one checkout. Nothing was sent; message the live worker or wait for its exit.',
-                        };
+                    if (root !== undefined) {
+                        const held = [...state.laneRootChildren].some(([handle, entry]) => handle !== target && entry.root === root);
+                        if (held) {
+                            return {
+                                kind: 'deny',
+                                reason: 'lane root guard: send_message would cold-resume a settled tagged writer whose worktree root another live worker now holds, so two writers would share one checkout. Nothing was sent; message the live worker or wait for its exit.',
+                            };
+                        }
+                        // A resume must hold its root too: reacquire it under this call and
+                        // bind the reservation to the resumed child on its scoped start.
+                        const resumeWorkspace = workspaceFor(ctx, agent);
+                        if (resumeWorkspace !== undefined) {
+                            const callId = String(exec.callId);
+                            const sessionId = String(agent.session.id);
+                            try {
+                                const reserved = await reserveLaneRoot(resumeWorkspace, { root, callId, laneKey: name, session: sessionId }, { store: root });
+                                if (!reserved.ok) {
+                                    return {
+                                        kind: 'deny',
+                                        reason: `lane root guard: the resumed writer's worktree root ${reserved.reason}; nothing was sent.`,
+                                    };
+                                }
+                                state.pendingLaneResumes.set(target, {
+                                    callId,
+                                    session: sessionId,
+                                    root,
+                                    ...(reserved.store === undefined ? {} : { store: reserved.store }),
+                                });
+                            }
+                            catch {
+                                return {
+                                    kind: 'deny',
+                                    reason: 'lane root guard: the resumed writer needs its worktree root reserved, but the reservation could not be committed; nothing was sent.',
+                                };
+                            }
+                        }
                     }
                 }
                 return next();
@@ -6682,6 +6723,12 @@ function installLaneRootGuard(ctx, stateFor) {
                 state.laneAssignments.delete(key);
             }
             void releaseLaneRoot(workspaceFor(ctx, exec.agent), callId, String(exec.agent.session.id), pending?.store).catch(() => undefined);
+            for (const [handle, resumed] of [...state.pendingLaneResumes]) {
+                if (resumed.callId !== callId)
+                    continue;
+                state.pendingLaneResumes.delete(handle);
+                void releaseLaneRoot(workspaceFor(ctx, exec.agent), callId, String(exec.agent.session.id), resumed.store).catch(() => undefined);
+            }
         }
         catch {
             // A failed call's cleanup never fails the call.
@@ -7046,6 +7093,7 @@ export function apply(ctx, config) {
                 laneStartReceipts: new Map(),
                 retiredLaneChildren: new Set(),
                 retiredLaneRoots: new Map(),
+                pendingLaneResumes: new Map(),
                 retiredLaneRuns: new Set(),
                 laneAssignments: new Map(),
                 restartReviewed: new Set(),

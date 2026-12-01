@@ -2308,6 +2308,8 @@ export function apply(ctx, config = {}) {
     const retiredLaneRuns = new Set();
     /** The verified root each writer held when it ended, so a cold resume can be refused. */
     const retiredLaneRoots = new Map();
+    /** Roots a permitted cold resume reacquired, consumed by its scoped start. */
+    const pendingLaneResumes = new Map();
     /** Bind one tagged call to its returned child handle and publish the assignment. */
     const completeLaneStart = (session, pending, handle, workspace) => {
         const queue = pendingLaneStarts.get(session) ?? [];
@@ -3783,6 +3785,12 @@ export function apply(ctx, config = {}) {
                         laneRootChildren.delete(handle);
                     }
                 }
+                for (const [handle, resumed] of [...pendingLaneResumes]) {
+                    if (resumed.callId !== callId)
+                        continue;
+                    pendingLaneResumes.delete(handle);
+                    void releaseLaneRoot(workspace, callId, sessionId, resumed.store).catch(() => undefined);
+                }
                 // Only a call the lane module knows can hold a reservation; an
                 // unrelated failed tool call must not touch the lane store.
                 if (affected) {
@@ -4085,6 +4093,21 @@ export function apply(ctx, config = {}) {
                         return;
                     const runId = String(info.runId ?? '');
                     const handle = String(info.id);
+                    const resumed = pendingLaneResumes.get(handle);
+                    if (resumed !== undefined) {
+                        pendingLaneResumes.delete(handle);
+                        laneRootChildren.set(handle, {
+                            callId: resumed.callId,
+                            session: resumed.session,
+                            ...(resumed.store === undefined ? {} : { store: resumed.store }),
+                            root: resumed.root,
+                        });
+                        const resumedWorkspace = workspaceFor(services, agent.session);
+                        if (resumedWorkspace !== undefined) {
+                            void markLaneRootLive(resumedWorkspace, resumed.callId, handle, resumed.session, resumed.store).catch(() => undefined);
+                        }
+                        return;
+                    }
                     if (retiredLaneChildren.has(handle))
                         return;
                     const queue = pendingLaneStarts.get(session) ?? [];
@@ -7370,13 +7393,42 @@ export function apply(ctx, config = {}) {
                     }
                 }
                 const root = target === undefined ? undefined : retiredLaneRoots.get(target);
-                // shortcut: deny-only; an allowed resume is not re-reserved, so a later start can claim the root.
-                if (root !== undefined &&
-                    [...laneRootChildren].some(([handle, entry]) => handle !== target && entry.root === root)) {
-                    return {
-                        kind: 'deny',
-                        reason: 'lane root guard: send_message would cold-resume a settled tagged writer whose worktree root another live worker now holds, so two writers would share one checkout. Nothing was sent; message the live worker or wait for its exit.',
-                    };
+                if (root !== undefined) {
+                    const held = [...laneRootChildren].some(([handle, entry]) => handle !== target && entry.root === root);
+                    if (held) {
+                        return {
+                            kind: 'deny',
+                            reason: 'lane root guard: send_message would cold-resume a settled tagged writer whose worktree root another live worker now holds, so two writers would share one checkout. Nothing was sent; message the live worker or wait for its exit.',
+                        };
+                    }
+                    // A resume must hold its root too: reacquire it under this call and
+                    // bind the reservation to the resumed child on its scoped start.
+                    const resumeWorkspace = workspaceFor(services, agent.session);
+                    if (resumeWorkspace !== undefined) {
+                        const callId = String(exec.callId);
+                        const sessionId = String(agent.session.id);
+                        try {
+                            const reserved = await reserveLaneRoot(resumeWorkspace, { root, callId, laneKey: name, session: sessionId }, { store: root });
+                            if (!reserved.ok) {
+                                return {
+                                    kind: 'deny',
+                                    reason: `lane root guard: the resumed writer's worktree root ${reserved.reason}; nothing was sent.`,
+                                };
+                            }
+                            pendingLaneResumes.set(target, {
+                                callId,
+                                session: sessionId,
+                                root,
+                                ...(reserved.store === undefined ? {} : { store: reserved.store }),
+                            });
+                        }
+                        catch {
+                            return {
+                                kind: 'deny',
+                                reason: 'lane root guard: the resumed writer needs its worktree root reserved, but the reservation could not be committed; nothing was sent.',
+                            };
+                        }
+                    }
                 }
             }
             if (!WORKER_TOOL_NAMES.has(exec.name))

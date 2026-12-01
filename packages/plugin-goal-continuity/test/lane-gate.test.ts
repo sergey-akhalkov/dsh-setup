@@ -173,6 +173,38 @@ describe('one lead lane', () => {
 })
 
 describe('cold resume', () => {
+  it('reacquires the root when the resume happens before a second writer starts', async () => {
+    let firstChild = ''
+    const harness = await create({
+      availableTools: ['subagent'],
+      resolveName: (name: string) => (name === 'worker-a' ? firstChild : undefined),
+    })
+    harness.turnStart()
+    await harness.checkpoint(
+      plan([lane('one', 'lane-one', ['src/a.ts']), lane('two', 'lane-two', ['src/b.ts'])]),
+    )
+    const id = String((await harness.readRecord()).checkpoint)
+    const first = await harness.workerStart('subagent', {
+      description: `checkpoint-lane: ${id}/one. Take lane one.`,
+      cwd: '../wt-shared',
+    })
+    firstChild = first.child
+    harness.endWorker(first.child)
+    const resumed = await harness.preExecute('send_message', {
+      agent: 'worker-a',
+      message: 'continue',
+    })
+    expect((resumed as { kind?: string }).kind).toBe('continue')
+    const second = await harness.workerStart('subagent', {
+      description: `checkpoint-lane: ${id}/two. Take lane two.`,
+      cwd: '../wt-shared',
+    })
+    expect((second.decision as { kind?: string }).kind).toBe('deny')
+    expect((second.decision as { reason?: string }).reason).toContain('already reserved')
+  })
+})
+
+describe('cold resume after a second writer', () => {
   it('denies a cold resume into a root another live writer holds', async () => {
     let firstChild = ''
     const harness = await create({
