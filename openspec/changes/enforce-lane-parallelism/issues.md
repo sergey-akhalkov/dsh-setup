@@ -58,4 +58,6 @@ Later task/spec rounds, filed for the fix pass:
   including `aria-owns`, quoted `owns`, and prose prefixes (dee418a); workspace-owned scopes in the
   overlap refusal render relative (1460ac5). A mixed pair — one absolute path under the lead root and
   one workspace-relative path — is compared by the relative path against the absolute tail, so
-  overlapping writes are refused instead of dispatched to two writers (9ba606f).
+  overlapping writes are refused instead of dispatched to two writers (9ba606f). A glob scope covers
+  everything below its prefix, and two plain paths overlap only with identical segments, so the
+  nested source file needs a merge while two distinct README files stay parallel (2c6d08d).
