@@ -15284,7 +15284,7 @@ window.__ModuleLoader__.load({
     }
     .dsh-wf-reviews-dismiss:focus-visible { background: var(--dsw-alias-fill-l1); color: var(--dsw-alias-label-primary); }
     @media (hover: hover) { .dsh-wf-reviews-dismiss:hover { background: var(--dsw-alias-fill-l1); color: var(--dsw-alias-label-primary); } }
-    .dsh-wf-reviews-detail { margin: 0 8px 8px; }
+    .dsh-wf-reviews-detail { margin: 0 8px 8px; padding-left: 40px; box-sizing: border-box; }
     .dsh-wf-reviews-summary { margin: 0 0 4px; color: var(--dsw-alias-label-secondary); font-size: 12px; line-height: 18px; }
     .dsh-wf-reviews-classes { margin: 0 0 4px; color: var(--dsw-alias-label-tertiary); font-size: 11px; line-height: 16px; }
     .dsh-wf-reviews-prompt-head {
