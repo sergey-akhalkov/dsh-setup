@@ -67,4 +67,4 @@ Later task/spec rounds, filed for the fix pass:
   block.
 - Lane annotations are backticked only: a plan heading declares `mode: read` / `resource:stand`;
   unquoted `mode:`/`resource:` text is prose and never changes the lane. The unquoted forms were an
-  untracked addition and stay deferred until a field-level grammar exists.
+  untracked addition and stay deferred until a field-level grammar exists. Contract confirmed.
