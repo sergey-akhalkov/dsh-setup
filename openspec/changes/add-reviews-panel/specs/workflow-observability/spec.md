@@ -114,7 +114,7 @@ settlement of each unit. A discarded or fenced run MUST NOT surface as PASS.
 #### Scenario: A failed publication rolls back its approvals
 
 - **WHEN** a task or section publication fails or is fenced after writing one portable approval
-- **THEN** an approval it created is removed, a replaced approval regains its exact previous bytes, the terminal ERROR record stays observable, and a successor's newer approval is never overwritten
+- **THEN** an approval it created is removed, a replaced approval regains its exact previous bytes, the terminal ERROR record stays observable even when a fence follows it, a successor's newer approval is never overwritten (an unreadable destination is left untouched), and a transient cleanup failure is retried rather than dropped
 
 #### Scenario: A late settlement is retained
 
