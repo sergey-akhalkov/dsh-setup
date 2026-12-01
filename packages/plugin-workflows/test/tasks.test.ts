@@ -12,6 +12,7 @@ import {
   sectionSelectable,
   sectionSelector,
   taskIdOf,
+  taskLanes,
 } from '../src/host/tasks.ts'
 
 const SECTIONS = `# Tasks
@@ -114,5 +115,14 @@ describe('task ids', () => {
       '- [X] 2.3 Third',
     ].join('\n')
     expect(checkedTaskIds(markdown)).toEqual([taskIdOf('First task'), taskIdOf('Third')])
+  })
+
+  it('owns only paths inside an explicit ownership clause', () => {
+    const version = taskLanes('# Tasks\n\n## 1. Version (owns `VERSION`)\n\n- [ ] 1.1 Bump it\n')
+    expect(version[0]?.owns).toEqual(['VERSION'])
+    const packet = taskLanes(
+      '# Tasks\n\n## 1. Encode `Packet` (owns `src/encode.ts`) for `Packet`\n\n- [ ] 1.1 Encode\n',
+    )
+    expect(packet[0]?.owns).toEqual(['src/encode.ts'])
   })
 })

@@ -939,17 +939,19 @@ function noteResource(reason: string, resources: readonly string[]): string | un
   const marker = /(?:^|[^A-Za-z0-9_])resource:\s*/u.exec(reason)
   if (marker === null) return undefined
   const tail = reason.slice((marker.index ?? 0) + marker[0].length)
-  return resources
-    .map((entry) => entry.slice('resource:'.length))
-    // A declared resource matches only as a complete name: `resource:ci` never
-    // matches a note naming `resource:ci-linux`.
-    .filter(
-      (name) =>
-        name !== '' &&
-        tail.startsWith(name) &&
-        (tail.length === name.length || !/[A-Za-z0-9_.-]/u.test(tail.charAt(name.length))),
-    )
-    .sort((left, right) => right.length - left.length)[0]
+  return (
+    resources
+      .map((entry) => entry.slice('resource:'.length))
+      // A declared resource matches only as a complete name: `resource:ci` never
+      // matches a note naming `resource:ci-linux` or `resource:ci/linux`.
+      .filter(
+        (name) =>
+          name !== '' &&
+          tail.startsWith(name) &&
+          (tail.length === name.length || !/[A-Za-z0-9_.\-/]/u.test(tail.charAt(name.length))),
+      )
+      .sort((left, right) => right.length - left.length)[0]
+  )
 }
 
 /**

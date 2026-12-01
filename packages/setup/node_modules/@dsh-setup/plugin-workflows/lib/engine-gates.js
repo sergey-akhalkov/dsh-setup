@@ -712,14 +712,14 @@ function noteResource(reason, resources) {
     if (marker === null)
         return undefined;
     const tail = reason.slice((marker.index ?? 0) + marker[0].length);
-    return resources
+    return (resources
         .map((entry) => entry.slice('resource:'.length))
         // A declared resource matches only as a complete name: `resource:ci` never
-        // matches a note naming `resource:ci-linux`.
+        // matches a note naming `resource:ci-linux` or `resource:ci/linux`.
         .filter((name) => name !== '' &&
         tail.startsWith(name) &&
-        (tail.length === name.length || !/[A-Za-z0-9_.-]/u.test(tail.charAt(name.length))))
-        .sort((left, right) => right.length - left.length)[0];
+        (tail.length === name.length || !/[A-Za-z0-9_.\-/]/u.test(tail.charAt(name.length))))
+        .sort((left, right) => right.length - left.length)[0]);
 }
 /**
  * The current, blocked, and serial lane evidence for one close. The newest
