@@ -14708,13 +14708,6 @@ window.__ModuleLoader__.load({
         }
         publishDismissed(next);
       };
-      const focusFirstRow = () => {
-        queueMicrotask(() => {
-          const menu = menuRef.current;
-          const target = menu?.querySelector("[data-review-row]") ?? menu;
-          target?.focus();
-        });
-      };
       const copyPrompt = (text3, key) => {
         try {
           const clipboard = typeof navigator === "undefined" ? void 0 : navigator.clipboard;
@@ -14800,8 +14793,8 @@ window.__ModuleLoader__.load({
                   }
                   if (event.key === "ArrowDown") {
                     event.preventDefault();
+                    focusOnOpenRef.current = true;
                     changeOpen(true);
-                    focusFirstRow();
                     return;
                   }
                   if (event.key !== "Tab" || !open) return;
@@ -14848,7 +14841,10 @@ window.__ModuleLoader__.load({
                   tabIndex: -1,
                   "aria-label": t("panel.aria"),
                   onKeyDown: onMenuKeyDown,
-                  onPointerEnter: hoverOpen,
+                  onPointerEnter: () => {
+                    hoverOpenedRef.current = false;
+                    hoverOpen();
+                  },
                   onPointerLeave: hoverClose,
                   "data-workflows-reviews-panel": "",
                   children: /* @__PURE__ */ (0, import_jsx_runtime13.jsx)("ul", { id: panelId, className: "dsh-wf-reviews-body", "aria-label": t("panel.listAria"), children: rows.length === 0 ? /* @__PURE__ */ (0, import_jsx_runtime13.jsx)("li", { className: "dsh-wf-reviews-empty", children: t("panel.empty") }) : rows.flatMap((entry, index2) => {
@@ -14900,7 +14896,10 @@ window.__ModuleLoader__.load({
                                 "data-review-row": "",
                                 "aria-expanded": expanded,
                                 "aria-controls": detailId,
-                                onClick: () => setExpandedKey(expanded ? void 0 : key),
+                                onClick: () => {
+                                  hoverOpenedRef.current = false;
+                                  setExpandedKey(expanded ? void 0 : key);
+                                },
                                 children: [
                                   statusDot(entry),
                                   /* @__PURE__ */ (0, import_jsx_runtime13.jsxs)("span", { className: "dsh-wf-reviews-main", children: [

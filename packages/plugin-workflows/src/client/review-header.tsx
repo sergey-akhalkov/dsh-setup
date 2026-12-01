@@ -302,14 +302,6 @@ export function ReviewsControl(props: {
     publishDismissed(next)
   }
 
-  const focusFirstRow = (): void => {
-    queueMicrotask(() => {
-      const menu = menuRef.current
-      const target = menu?.querySelector<HTMLElement>('[data-review-row]') ?? menu
-      target?.focus()
-    })
-  }
-
   const copyPrompt = (text: string, key: string): void => {
     try {
       const clipboard =
@@ -405,8 +397,10 @@ export function ReviewsControl(props: {
             }
             if (event.key === 'ArrowDown') {
               event.preventDefault()
+              // The opening effect focuses the first visible enabled control, so
+              // ArrowDown routes through it rather than jumping to a row.
+              focusOnOpenRef.current = true
               changeOpen(true)
-              focusFirstRow()
               return
             }
             if (event.key !== 'Tab' || !open) return
@@ -452,7 +446,10 @@ export function ReviewsControl(props: {
               tabIndex={-1}
               aria-label={t('panel.aria')}
               onKeyDown={onMenuKeyDown}
-              onPointerEnter={hoverOpen}
+              onPointerEnter={() => {
+                hoverOpenedRef.current = false
+                hoverOpen()
+              }}
               onPointerLeave={hoverClose}
               data-workflows-reviews-panel=""
             >
@@ -527,7 +524,10 @@ export function ReviewsControl(props: {
                                   data-review-row=""
                                   aria-expanded={expanded}
                                   aria-controls={detailId}
-                                  onClick={() => setExpandedKey(expanded ? undefined : key)}
+                                  onClick={() => {
+                                    hoverOpenedRef.current = false
+                                    setExpandedKey(expanded ? undefined : key)
+                                  }}
                                 >
                                   {statusDot(entry)}
                                   <span className="dsh-wf-reviews-main">
