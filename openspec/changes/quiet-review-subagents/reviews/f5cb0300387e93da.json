@@ -1,0 +1,16 @@
+{
+  "rule": "task-review",
+  "change": "quiet-review-subagents",
+  "scope": "task",
+  "taskId": "f5cb0300387e93da",
+  "digest": "cd1372949dd475cb8bbe399072fd5dcf4d337dbc5a66a745d92ad76de81edac0",
+  "worktreeDigest": "0ce633d3be6a38c23147eb47d08a6236d79d720886b54289698f872e859e4d39",
+  "verdict": "PASS",
+  "findings": [],
+  "target": {
+    "provider": "codex-subagent",
+    "model": "gpt-6.2-astra",
+    "reasoningEffort": "xhigh"
+  },
+  "time": "2026-12-01T01:24:08.488Z"
+}
