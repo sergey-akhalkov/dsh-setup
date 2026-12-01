@@ -470,7 +470,12 @@ export async function releaseLaneRootByChild(
 /** Reserve a root, retrying briefly while another operation releases it. */
 export async function reserveLaneRootWhenFree(
   workspace: string,
-  request: { readonly root: string; readonly callId: string; readonly laneKey: string; readonly session: string },
+  request: {
+    readonly root: string
+    readonly callId: string
+    readonly laneKey: string
+    readonly session: string
+  },
   options: { readonly store?: string } = {},
 ): Promise<Awaited<ReturnType<typeof reserveLaneRoot>>> {
   let last: Awaited<ReturnType<typeof reserveLaneRoot>> | undefined
@@ -505,7 +510,8 @@ export async function laneRootOfChild(
   return found
 }
 
-function git(cwd: string, args: readonly string[]): Promise<string | undefined> {  return new Promise((resolvePromise) => {
+function git(cwd: string, args: readonly string[]): Promise<string | undefined> {
+  return new Promise((resolvePromise) => {
     execFile(
       'git',
       ['-C', cwd, ...args],

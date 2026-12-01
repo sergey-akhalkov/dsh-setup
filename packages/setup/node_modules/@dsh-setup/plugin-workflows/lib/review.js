@@ -156,7 +156,9 @@ export function resolveReviewers(raw, providerSupportsOptions) {
             }
         }
         const provider = nonEmpty(value.provider, `reviewers.${id}.provider`);
-        const fallback = value.fallback === undefined ? undefined : nonEmpty(value.fallback, `reviewers.${id}.fallback`);
+        const fallback = value.fallback === undefined
+            ? undefined
+            : nonEmpty(value.fallback, `reviewers.${id}.fallback`);
         if (fallback !== undefined && !REVIEWER_ID.test(fallback)) {
             throw new Error(`workflows reviewers.${id}.fallback must be a reviewer id`);
         }

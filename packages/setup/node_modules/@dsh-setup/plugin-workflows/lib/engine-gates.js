@@ -558,12 +558,12 @@ async function checkpointSuffix(leadRoot, runGit) {
 }
 /** A steer never prints an absolute machine path: it becomes `[path]`. */
 function redactLanePaths(text) {
-    return text
+    return (text
         // A backticked path with spaces must vanish whole, not leave its tail.
         .replace(/`[^`]*`/gu, (span) => /^[A-Za-z]:[\\/]|^[/\\]/u.test(span.slice(1, -1).trim()) ? '[path]' : span)
         .replace(/\\\\[^\s'`)]+/gu, '[path]')
         .replace(/[A-Za-z]:[\\/][^\s'`)]+/gu, '[path]')
-        .replace(/(^|[\s`'"(=])\/[^\s'`)]+/gu, '$1[path]');
+        .replace(/(^|[\s`'"(=])\/[^\s'`)]+/gu, '$1[path]'));
 }
 /**
  * One ready-to-paste worker call for a lane. It carries exactly one plan tag in
@@ -701,7 +701,10 @@ function headingForLane(lane, change, headings) {
         // absolute path, or src/old/../a.ts): normalize before comparing.
         const collapse = (value) => {
             const parts = [];
-            for (const part of value.replace(/^\[workspace\][\\/]?/u, '').replaceAll('\\\\', '/').split('/')) {
+            for (const part of value
+                .replace(/^\[workspace\][\\/]?/u, '')
+                .replaceAll('\\\\', '/')
+                .split('/')) {
                 if (part === '' || part === '.')
                     continue;
                 if (part === '..') {

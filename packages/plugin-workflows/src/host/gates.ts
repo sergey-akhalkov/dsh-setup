@@ -1157,7 +1157,8 @@ export function laneScopeContains(outer: string, inner: string): boolean {
     /^[A-Za-z]:$/u.test(segments[0] ?? '') ? (segments[0] ?? '').toLowerCase() : undefined
   const oneVolume = volume(one)
   const otherVolume = volume(other)
-  if (oneVolume !== undefined && otherVolume !== undefined && oneVolume !== otherVolume) return false
+  if (oneVolume !== undefined && otherVolume !== undefined && oneVolume !== otherVolume)
+    return false
   const parentGlob = (segments: readonly string[]): boolean =>
     segments[0] === '..' && segments.includes('**')
   // A scope that is only parent segments covers an unknown tree above the root.

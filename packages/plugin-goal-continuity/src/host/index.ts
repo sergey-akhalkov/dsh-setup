@@ -36,14 +36,14 @@ import type { WorkingDirectoryService } from '@deepseek-ai/dsh-working-directory
 import z from '@deepseek-ai/schemastery'
 import {
   LaneRootStoreError,
+  laneRootOfChild,
+  laneRootStoreRoot,
   linkedWorktreeRoot,
   markLaneRootLive,
   releaseLaneRoot,
-  laneRootOfChild,
-  laneRootStoreRoot,
   releaseLaneRootByChild,
-  reserveLaneRootWhenFree,
   reserveLaneRoot,
+  reserveLaneRootWhenFree,
 } from './lane-roots.js'
 import { forgetRetiredRoot, rememberRetiredRoot, retiredRootOf } from './retired-roots.js'
 
@@ -8265,7 +8265,12 @@ function readJsonRecord(path: string): Record<string, unknown> | undefined {
 /** Roots a permitted cold resume reacquired, consumed by its scoped start. */
 const pendingLaneResumes = new Map<
   string,
-  { readonly callId: string; readonly session: string; readonly store?: string; readonly root: string }
+  {
+    readonly callId: string
+    readonly session: string
+    readonly store?: string
+    readonly root: string
+  }
 >()
 
 function installLaneLifecycle(ctx: Context, stateFor: (agent: Agent) => AgentState): void {
@@ -8550,8 +8555,8 @@ function installLaneLifecycle(ctx: Context, stateFor: (agent: Agent) => AgentSta
         if (pending.mode === 'write') {
           state.retiredLaneRoots.delete(handle)
           void (async () => {
-          await forgetRetiredRoot(await laneRootStoreRoot(workspace), handle)
-        })().catch(() => undefined)
+            await forgetRetiredRoot(await laneRootStoreRoot(workspace), handle)
+          })().catch(() => undefined)
           void markLaneRootLive(workspace, callId, handle, sessionId, pending.store).catch(
             () => undefined,
           )
@@ -8647,8 +8652,7 @@ function installLaneRootGuard(ctx: Context, stateFor: (agent: Agent) => AgentSta
           }
           const guardWorkspace = workspaceFor(ctx, agent)
           if (target !== undefined && state.laneRootChildren.has(target)) return next()
-          const remembered =
-            target === undefined ? undefined : state.retiredLaneRoots.get(target)
+          const remembered = target === undefined ? undefined : state.retiredLaneRoots.get(target)
           let root = remembered
           let unreadable = false
           if (root === undefined && target !== undefined && guardWorkspace !== undefined) {
@@ -8809,7 +8813,8 @@ function installLaneRootGuard(ctx: Context, stateFor: (agent: Agent) => AgentSta
       }
       // A child that already started keeps its root until its scoped exit.
       const started = [...state.laneRootChildren].some(
-        ([, reserved]) => reserved.callId === callId && reserved.session === String(exec.agent?.session.id),
+        ([, reserved]) =>
+          reserved.callId === callId && reserved.session === String(exec.agent?.session.id),
       )
       if (!started) {
         void releaseLaneRoot(
@@ -8820,7 +8825,8 @@ function installLaneRootGuard(ctx: Context, stateFor: (agent: Agent) => AgentSta
         ).catch(() => undefined)
       }
       for (const [handle, resumed] of [...pendingLaneResumes]) {
-        if (resumed.callId !== callId || resumed.session !== String(exec.agent?.session.id)) continue
+        if (resumed.callId !== callId || resumed.session !== String(exec.agent?.session.id))
+          continue
         pendingLaneResumes.delete(handle)
         void releaseLaneRoot(
           workspaceFor(ctx, exec.agent),

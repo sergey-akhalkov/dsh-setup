@@ -5,7 +5,7 @@ import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import z from '@deepseek-ai/schemastery';
-import { LaneRootStoreError, linkedWorktreeRoot, markLaneRootLive, releaseLaneRoot, laneRootOfChild, laneRootStoreRoot, releaseLaneRootByChild, reserveLaneRootWhenFree, reserveLaneRoot, } from './lane-roots.js';
+import { LaneRootStoreError, laneRootOfChild, laneRootStoreRoot, linkedWorktreeRoot, markLaneRootLive, releaseLaneRoot, releaseLaneRootByChild, reserveLaneRoot, reserveLaneRootWhenFree, } from './lane-roots.js';
 import { forgetRetiredRoot, rememberRetiredRoot, retiredRootOf } from './retired-roots.js';
 /** Cordis plugin name, equal to the package name. */
 export const name = '@dsh-setup/plugin-goal-continuity';

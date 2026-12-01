@@ -1897,7 +1897,10 @@ describe('review-round plan-gate regressions', () => {
     )
     const plan = (
       await readFile(join(root, 'openspec', 'changes', 'change-a', 'tasks.md'), 'utf8')
-    ).replace(`${'{'}ABS{'}'}/docs/README.md`, join(root, 'docs', 'README.md').replaceAll('\\', '/'))
+    ).replace(
+      `${'{'}ABS{'}'}/docs/README.md`,
+      join(root, 'docs', 'README.md').replaceAll('\\', '/'),
+    )
     await writeFile(join(root, 'openspec', 'changes', 'change-a', 'tasks.md'), plan, 'utf8')
     const decision = await gate(root)
     expect(decision.decision).toBe('refuse')

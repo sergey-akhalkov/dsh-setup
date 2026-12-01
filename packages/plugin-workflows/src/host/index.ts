@@ -110,17 +110,16 @@ import {
 } from './journal.js'
 import {
   LaneRootStoreError,
+  laneRootOfChild,
+  laneRootStoreRoot,
   linkedWorktreeRoot,
   markLaneRootLive,
   releaseLaneRoot,
-  laneRootOfChild,
-  laneRootStoreRoot,
   releaseLaneRootByChild,
-  reserveLaneRootWhenFree,
   reserveLaneRoot,
+  reserveLaneRootWhenFree,
 } from './lane-roots.js'
 import { type NoteInput, type WrittenNote, writeProgressNote } from './notes.js'
-import { forgetRetiredRoot, rememberRetiredRoot, retiredRootOf } from './retired-roots.js'
 import {
   type CheckpointObservation,
   checkpointGateIssue,
@@ -140,6 +139,7 @@ import { registerActiveRunsContext } from './prompt.js'
 import { issueCompletionReceipt, listReceipts } from './receipts.js'
 import { definitionsRegistry, type WorkflowsDefinitionsService } from './registry.js'
 import { cancelRun, pendingStep, recoverRuns, resumeRun } from './resume.js'
+import { forgetRetiredRoot, rememberRetiredRoot, retiredRootOf } from './retired-roots.js'
 import {
   concentratedClassSuffix,
   concentratedClassText,
@@ -3006,7 +3006,12 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
   /** Roots a permitted cold resume reacquired, consumed by its scoped start. */
   const pendingLaneResumes = new Map<
     string,
-    { readonly callId: string; readonly session: string; readonly store?: string; readonly root: string }
+    {
+      readonly callId: string
+      readonly session: string
+      readonly store?: string
+      readonly root: string
+    }
   >()
 
   /** Bind one tagged call to its returned child handle and publish the assignment. */
@@ -4732,9 +4737,7 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
           for (const [handle, resumed] of [...pendingLaneResumes]) {
             if (resumed.callId !== callId || resumed.session !== sessionId) continue
             pendingLaneResumes.delete(handle)
-            void releaseLaneRoot(workspace, callId, sessionId, resumed.store).catch(
-              () => undefined,
-            )
+            void releaseLaneRoot(workspace, callId, sessionId, resumed.store).catch(() => undefined)
           }
           // A child that already started keeps its root until its scoped exit;
           // only a launch that never bound a child releases here.
@@ -5168,7 +5171,12 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
                 // release could remove the reservation a resume just reacquired.
                 if (!saved) return
                 if (reserved !== undefined) {
-                  await releaseLaneRoot(workspace, reserved.callId, reserved.session, reserved.store)
+                  await releaseLaneRoot(
+                    workspace,
+                    reserved.callId,
+                    reserved.session,
+                    reserved.store,
+                  )
                 } else {
                   await releaseLaneRootByChild(workspace, handle, session)
                 }

@@ -714,14 +714,16 @@ async function checkpointSuffix(leadRoot: string, runGit: GitRunner): Promise<st
 
 /** A steer never prints an absolute machine path: it becomes `[path]`. */
 function redactLanePaths(text: string): string {
-  return text
-    // A backticked path with spaces must vanish whole, not leave its tail.
-    .replace(/`[^`]*`/gu, (span) =>
-      /^[A-Za-z]:[\\/]|^[/\\]/u.test(span.slice(1, -1).trim()) ? '[path]' : span,
-    )
-    .replace(/\\\\[^\s'`)]+/gu, '[path]')
-    .replace(/[A-Za-z]:[\\/][^\s'`)]+/gu, '[path]')
-    .replace(/(^|[\s`'"(=])\/[^\s'`)]+/gu, '$1[path]')
+  return (
+    text
+      // A backticked path with spaces must vanish whole, not leave its tail.
+      .replace(/`[^`]*`/gu, (span) =>
+        /^[A-Za-z]:[\\/]|^[/\\]/u.test(span.slice(1, -1).trim()) ? '[path]' : span,
+      )
+      .replace(/\\\\[^\s'`)]+/gu, '[path]')
+      .replace(/[A-Za-z]:[\\/][^\s'`)]+/gu, '[path]')
+      .replace(/(^|[\s`'"(=])\/[^\s'`)]+/gu, '$1[path]')
+  )
 }
 
 /**
@@ -924,7 +926,10 @@ function headingForLane(
     // absolute path, or src/old/../a.ts): normalize before comparing.
     const collapse = (value: string): string => {
       const parts: string[] = []
-      for (const part of value.replace(/^\[workspace\][\\/]?/u, '').replaceAll('\\\\', '/').split('/')) {
+      for (const part of value
+        .replace(/^\[workspace\][\\/]?/u, '')
+        .replaceAll('\\\\', '/')
+        .split('/')) {
         if (part === '' || part === '.') continue
         if (part === '..') {
           parts.pop()
