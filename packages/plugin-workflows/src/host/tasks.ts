@@ -177,10 +177,11 @@ export function taskLanes(markdown: string): TaskLaneView[] {
       let ownsEnd = -1
       for (const group of title.matchAll(/\([^()]*\)/gu)) {
         const text = group[0]
-        // The declaration starts the group, optionally after one comma-separated
-        // lane-metadata word ("write, owns …"); a prose group is not a clause.
+        // The declaration starts the group, optionally after lane metadata
+        // ("lane 1,", "`mode: write`,", a resource token); backticked metadata
+        // before the keyword must not hide the list.
         const clause =
-          /^\(\s*(?:[a-z][a-z-]*,\s*)?(?:owns|owned|owning)\b\s*:?\s*(?:files?:)?\s*`/iu.exec(text)
+          /^\(\s*(?:[^()`]*,\s*)?(?:owns|owned|owning)\b\s*:?\s*(?:files?:)?\s*`/iu.exec(text)
         if (clause === null || !outsideBackticks(text, clause.index)) continue
         const keyword = /(?:owns|owned|owning)\b/iu.exec(clause[0])
         if (keyword === null) continue
@@ -193,7 +194,9 @@ export function taskLanes(markdown: string): TaskLaneView[] {
         // "(formerly owned by X)" must not shadow "— owns `A`, `B`". Every match
         // is examined, so a quoted `owns` field never hides the real clause.
         const bareSource = title.replace(/\([^()]*\)/gu, (group) => ' '.repeat(group.length))
-        const barePattern = /(?<![\w-])(?:owns|owned|owning)\b\s*:?\s*(?:files?:)?\s*`/giu
+        // A bare declaration needs an explicit boundary (start, dash, colon,
+        // semicolon): "locally owned `Packet`" in prose is not a clause.
+        const barePattern = /(?:^|[—–:;])\s*(?:owns|owned|owning)\b\s*:?\s*(?:files?:)?\s*`/giu
         for (const bare of bareSource.matchAll(barePattern)) {
           const at = bare.index ?? -1
           if (at < 0 || !outsideBackticks(bareSource, at)) continue
