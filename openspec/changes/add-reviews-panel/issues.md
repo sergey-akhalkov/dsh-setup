@@ -32,3 +32,4 @@
   deliberately omits findings text. Plan: extend the settled entry with a bounded history list
   (severity + title from earlier runs of the same change and unit, cap 10, redacted, no evidence),
   render it in the expanded row, and add a delta scenario.
+- History status: the plan above is filed; implementation starts after the panel reviews settle.
