@@ -8,7 +8,9 @@
  * expected settlement result; a parent start must create exactly the
  * `delegation:<rule>` row for the rule under test and one service notice. Any
  * failed control reports no outcome and the delivery mechanism must change
- * (task 1.4). The drain is observed only after every control passes.
+ * (task 1.4). The drain is observed only after every control passes, and a
+ * missing or non-boolean drain observation is a failed probe, never a safe
+ * default.
  */
 
 export interface ProbeHost {
