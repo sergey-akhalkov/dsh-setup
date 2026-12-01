@@ -7349,6 +7349,13 @@ export function apply(ctx, config = {}) {
                 return await next();
             if (typeof exec.arguments !== 'object' || exec.arguments === null)
                 return await next();
+            // Two tags assign nothing; deny before a writer can reach the lead root.
+            if (startTagsOf(exec.arguments).length > 1) {
+                return {
+                    kind: 'deny',
+                    reason: 'lane root guard: a worker start may carry exactly one lane tag; keep exactly one tag so a write lane gets its own sibling checkout. Nothing was started.',
+                };
+            }
             const workspace = workspaceFor(services, agent.session);
             if (workspace === undefined)
                 return await next();

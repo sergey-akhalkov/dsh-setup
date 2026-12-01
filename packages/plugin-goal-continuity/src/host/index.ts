@@ -8559,6 +8559,14 @@ function installLaneRootGuard(ctx: Context, stateFor: (agent: Agent) => AgentSta
       const agent = exec.agent
       if (agent === undefined) return next()
       if (!WORKER_START_TOOLS.includes(exec.name) || !isRecord(exec.arguments)) return next()
+      // Two tags assign nothing; deny before a writer can reach the lead root.
+      if (startTagsOf(exec.arguments).length > 1) {
+        return {
+          kind: 'deny' as const,
+          reason:
+            'lane root guard: a worker start may carry exactly one lane tag; keep exactly one tag so a write lane gets its own sibling checkout. Nothing was started.',
+        }
+      }
       const target = laneStartOf(ctx, agent, exec.arguments)
       if (target === undefined) return next()
       const callId = String(exec.callId)

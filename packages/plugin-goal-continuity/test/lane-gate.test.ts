@@ -660,10 +660,15 @@ describe('review-round regressions', () => {
     harness.turnStart()
     await harness.checkpoint(plan([lane('docs', 'lane-docs', ['docs'])]))
     const id = String((await harness.readRecord()).checkpoint)
-    await harness.workerStart('subagent', {
+    // cwd "." is the lead tree: a duplicate tag must be refused before dispatch.
+    const started = await harness.workerStart('subagent', {
       description: `checkpoint-lane: ${id}/docs. checkpoint-lane: ${id}/docs. Take it.`,
-      cwd: '../wt-docs',
+      cwd: '.',
     })
+    expect((started.decision as { kind?: string }).kind).toBe('deny')
+    expect((started.decision as { reason?: string }).reason).toContain(
+      'may carry exactly one lane tag',
+    )
     remedy(harness)
     await harness.turnStopping()
     expect(harness.steers).toHaveLength(1)

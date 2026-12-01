@@ -8810,6 +8810,14 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
         const agent = exec.agent
         if (agent === undefined || !WORKER_TOOL_NAMES.has(exec.name)) return await next()
         if (typeof exec.arguments !== 'object' || exec.arguments === null) return await next()
+        // Two tags assign nothing; deny before a writer can reach the lead root.
+        if (startTagsOf(exec.arguments as Record<string, unknown>).length > 1) {
+          return {
+            kind: 'deny' as const,
+            reason:
+              'lane root guard: a worker start may carry exactly one lane tag; keep exactly one tag so a write lane gets its own sibling checkout. Nothing was started.',
+          }
+        }
         const workspace = workspaceFor(services, agent.session)
         if (workspace === undefined) return await next()
         const session = String(agent.session.id)

@@ -318,6 +318,27 @@ describe('the shared lane conformance fixture', () => {
     expect((decision as { reason?: string }).reason).toContain('needs a cwd')
   })
 
+  it('denies a duplicate lane tag on the lead root before dispatch', async () => {
+    const { repo } = await worktreeFixture()
+    const change = join(repo, 'openspec', 'changes', 'demo')
+    await mkdir(change, { recursive: true })
+    await writeFile(
+      join(change, 'tasks.md'),
+      '# Tasks\n\n## 1. Write the file `src/a.ts`\n\n- [ ] 1.1 Do it\n',
+      'utf8',
+    )
+    const host = readerGuardHost(repo)
+    const decision = await host.preExecute(
+      'lane-tag: demo#1. lane-tag: demo#1. Take the write lane.',
+      'call-duplicate-tag',
+      '.',
+    )
+    expect((decision as { kind?: string }).kind).toBe('deny')
+    expect((decision as { reason?: string }).reason).toContain(
+      'may carry exactly one lane tag',
+    )
+  })
+
   it('marks only the matching session live and keeps the other reservation pending', async () => {
     const { repo } = await worktreeFixture()
     const rootA = join(repo, '..', 'reserved-a')
