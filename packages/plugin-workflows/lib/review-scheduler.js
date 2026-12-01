@@ -462,16 +462,17 @@ export class ReviewScheduler {
                 await this.host.persistRun(entry.workspace, failure.run).catch(() => undefined);
                 this.rememberSettled(entry, 'failed', failure, failure.record?.settledAt);
             },
-            settled: (entry, state, info) => {
+            settled: async (entry, state, info) => {
                 // A fence that landed while the final publication was awaiting is
                 // authoritative: never deliver the verdict it removed.
                 const fenced = this.fenced.has(entry.run.id);
                 this.fenced.delete(entry.run.id);
                 if (fenced) {
                     // A fence that lands during the final queue write never reached the
-                    // publish cleanup: remove only the approvals this attempt wrote.
+                    // publish cleanup: remove only the approvals this attempt wrote, and
+                    // await it so the staged backup outlives the rollback.
                     const written = this.attemptApprovals.get(entry.run.id);
-                    void this.discardFencedRecord(entry, written?.paths ?? [], written?.time, false, written?.restores ?? []);
+                    await this.discardFencedRecord(entry, written?.paths ?? [], written?.time, false, written?.restores ?? []);
                 }
                 this.attemptApprovals.delete(entry.run.id);
                 const settled = fenced ? undefined : this.lastSettled.get(entry.run.id);
