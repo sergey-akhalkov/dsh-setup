@@ -20,6 +20,7 @@ import {
 import { createPortal } from 'react-dom'
 import {
   dismissedFromStorageEvent,
+  migrateDismissed,
   publishDismissed,
   readDismissed,
   subscribeDismissed,
@@ -104,6 +105,24 @@ export function ReviewsControl(props: {
       if (typeof window !== 'undefined') window.removeEventListener('storage', onStorage)
     }
   }, [])
+
+  // A legacy unitless settled dismissal identifies one unit only while this run
+  // has a single settlement of that verdict; persist that unit before a second
+  // phase arrives, so the next poll cannot resurrect the dismissed row.
+  useEffect(() => {
+    for (const entry of props.entries) {
+      if (entry.state !== 'settled') continue
+      const legacy = `${entry.runId ?? ''}|settled|${entry.verdict}`
+      if (!dismissed.has(legacy)) continue
+      const same = props.entries.filter(
+        (other) =>
+          other.state === 'settled' &&
+          other.runId === entry.runId &&
+          other.verdict === entry.verdict,
+      )
+      if (same.length === 1) migrateDismissed(legacy, reviewSignature(entry))
+    }
+  }, [dismissed, props.entries])
 
   useDismissOnOutsidePointer(rootRef, open, changeOpen, menuRef)
 

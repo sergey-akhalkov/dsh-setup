@@ -155,6 +155,35 @@ export function publishDismissed(dismissed: ReadonlySet<string>): void {
   for (const listener of listeners) listener([...kept])
 }
 
+/**
+ * Replace a legacy unitless settled dismissal with the unit-specific key it
+ * unambiguously identifies, so a later phase of the same run cannot resurrect
+ * the dismissed one.
+ */
+export function migrateDismissed(from: string, to: string): void {
+  try {
+    const store = storage()
+    if (store === undefined) return
+    const persisted = new Set(readDismissed())
+    if (!persisted.delete(from)) return
+    persisted.add(to)
+    // The legacy whole-list key also carries unitless signatures; rewrite it.
+    const legacy = parseDismissed(store.getItem(REVIEW_DISMISSED_STORAGE_KEY))
+    if (legacy.length > 0) {
+      const remaining = legacy.map(normalizeDismissedSignature).filter((entry) => entry !== from)
+      if (remaining.length === 0) store.removeItem(REVIEW_DISMISSED_STORAGE_KEY)
+      else store.setItem(REVIEW_DISMISSED_STORAGE_KEY, JSON.stringify(remaining))
+    }
+    for (const entry of readEntries(store)) {
+      if (entry.signature === from) store.removeItem(entry.physical)
+    }
+    const kept = writeDismissed(persisted)
+    for (const listener of listeners) listener([...kept])
+  } catch {
+    // Dismissal memory is optional; a failed migration keeps the row visible.
+  }
+}
+
 /** One mounted control's subscription to the shared dismissal set. */
 export function subscribeDismissed(listener: (dismissed: readonly string[]) => void): () => void {
   listeners.add(listener)

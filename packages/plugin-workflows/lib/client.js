@@ -14082,6 +14082,27 @@ window.__ModuleLoader__.load({
       const kept = writeDismissed(merged);
       for (const listener of listeners) listener([...kept]);
     }
+    function migrateDismissed(from, to) {
+      try {
+        const store2 = storage();
+        if (store2 === void 0) return;
+        const persisted = new Set(readDismissed());
+        if (!persisted.delete(from)) return;
+        persisted.add(to);
+        const legacy = parseDismissed(store2.getItem(REVIEW_DISMISSED_STORAGE_KEY));
+        if (legacy.length > 0) {
+          const remaining = legacy.map(normalizeDismissedSignature).filter((entry) => entry !== from);
+          if (remaining.length === 0) store2.removeItem(REVIEW_DISMISSED_STORAGE_KEY);
+          else store2.setItem(REVIEW_DISMISSED_STORAGE_KEY, JSON.stringify(remaining));
+        }
+        for (const entry of readEntries(store2)) {
+          if (entry.signature === from) store2.removeItem(entry.physical);
+        }
+        const kept = writeDismissed(persisted);
+        for (const listener of listeners) listener([...kept]);
+      } catch {
+      }
+    }
     function subscribeDismissed(listener) {
       listeners.add(listener);
       return () => {
@@ -14519,6 +14540,17 @@ window.__ModuleLoader__.load({
           if (typeof window !== "undefined") window.removeEventListener("storage", onStorage);
         };
       }, []);
+      (0, import_react9.useEffect)(() => {
+        for (const entry of props.entries) {
+          if (entry.state !== "settled") continue;
+          const legacy = `${entry.runId ?? ""}|settled|${entry.verdict}`;
+          if (!dismissed.has(legacy)) continue;
+          const same = props.entries.filter(
+            (other) => other.state === "settled" && other.runId === entry.runId && other.verdict === entry.verdict
+          );
+          if (same.length === 1) migrateDismissed(legacy, reviewSignature(entry));
+        }
+      }, [dismissed, props.entries]);
       (0, import_dsh_client_ui_primitives11.useDismissOnOutsidePointer)(rootRef, open, changeOpen, menuRef);
       const measure = (0, import_react9.useCallback)(() => {
         if (typeof document === "undefined") return;

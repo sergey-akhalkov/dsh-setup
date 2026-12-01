@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it } from 'vitest'
 import {
   mergeDismissed,
+  migrateDismissed,
   publishDismissed,
   REVIEW_DISMISSED_STORAGE_KEY,
   REVIEW_DISMISSED_STORAGE_PREFIX,
@@ -415,6 +416,34 @@ describe('review dismissal sync', () => {
     publishDismissed(new Set(['run-a|live']))
     publishDismissed(new Set(['run-b|live']))
     expect(new Set(readDismissed())).toEqual(new Set(['run-a|live', 'run-b|live']))
+  })
+
+  it('migrates a legacy settled dismissal to its unit key', () => {
+    const values = new Map<string, string>()
+    ROOT.window = {
+      localStorage: {
+        get length() {
+          return values.size
+        },
+        key: (index: number) => [...values.keys()][index] ?? null,
+        getItem: (key: string) => values.get(key) ?? null,
+        setItem: (key: string, value: string) => {
+          values.set(key, value)
+        },
+        removeItem: (key: string) => {
+          values.delete(key)
+        },
+        clear: () => {
+          values.clear()
+        },
+      },
+    }
+    publishDismissed(new Set(['run-abc-01234567|settled|PASS', 'run-other|settled|FINDINGS']))
+    migrateDismissed('run-abc-01234567|settled|PASS', 'run-abc-01234567|spec|settled|PASS')
+    const read = new Set(readDismissed())
+    expect(read.has('run-abc-01234567|spec|settled|PASS')).toBe(true)
+    expect(read.has('run-abc-01234567|settled|PASS')).toBe(false)
+    expect(read.has('run-other|settled|FINDINGS')).toBe(true)
   })
 
   it('upgrades a legacy attempt-bearing live dismissal on read', () => {
