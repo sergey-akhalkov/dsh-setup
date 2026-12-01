@@ -1277,7 +1277,13 @@ function runnableLanes(lanes: readonly LanePlan[]): LanePlan[] {
 }
 
 function isResourceScope(value: string): boolean {
-  return value.startsWith('resource:')
+  return value.startsWith('resource:') && !isPathResource(value)
+}
+
+/** A path-valued resource is not a usable identifier: it never serializes. */
+function isPathResource(value: string): boolean {
+  const name = value.slice('resource:'.length).trim()
+  return name !== '' && /^[A-Za-z]:[\\/]|^[/\\]/u.test(name)
 }
 
 /** Whether one runnable lane shares a `resource:` entry with another runnable lane. */

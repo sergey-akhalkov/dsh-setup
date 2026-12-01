@@ -2383,7 +2383,12 @@ function rootContains(outer, inner) {
 }
 /** Whether a scope entry names one shared resource instead of a path. */
 function isResourceScope(entry) {
-    return entry.trim().startsWith('resource:');
+    const trimmed = entry.trim();
+    if (!trimmed.startsWith('resource:'))
+        return false;
+    const name = trimmed.slice('resource:'.length).trim();
+    // A path-valued resource is not a usable identifier: it never serializes.
+    return name !== '' && !/^[A-Za-z]:[\\/]|^[/\\]/u.test(name);
 }
 /** The virtual root of the relative path space; no real path can contain it. */
 const RELATIVE_ROOT = '\u0000';
