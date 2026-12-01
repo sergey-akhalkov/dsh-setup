@@ -546,8 +546,14 @@ function unitOf(step: Step): ReviewLiveEntry['unit'] {
  */
 export function redactReviewLabel(text: string, workspace: string): string | undefined {
   const root = workspace.replaceAll('\\', '/').replace(/\/+$/u, '')
-  let safe = workspace === '' ? text : text.replaceAll(workspace, '[path]')
-  if (root.length > 1) safe = safe.replaceAll(root, '[path]')
+  // Windows paths match case-insensitively and in either slash style.
+  const escapePattern = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&')
+  let safe = text
+  if (workspace !== '') {
+    for (const variant of new Set([workspace, root])) {
+      safe = safe.replace(new RegExp(escapePattern(variant), 'giu'), '[path]')
+    }
+  }
   safe = safe
     .replace(/\b[A-Za-z]:[\\/][^\s"'<>|]*/gu, '[path]')
     .replace(/\\\\[^\s"'<>|]+/gu, '[path]')
@@ -569,8 +575,14 @@ export function sanitizeReviewTextForWorkspace(
   maximum = 2_000,
 ): string {
   const root = workspace.replaceAll('\\', '/').replace(/\/+$/u, '')
-  let safe = workspace === '' ? text : text.replaceAll(workspace, '[path]')
-  if (root.length > 1) safe = safe.replaceAll(root, '[path]')
+  // Windows paths match case-insensitively and in either slash style.
+  const escapePattern = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&')
+  let safe = text
+  if (workspace !== '') {
+    for (const variant of new Set([workspace, root])) {
+      safe = safe.replace(new RegExp(escapePattern(variant), 'giu'), '[path]')
+    }
+  }
   return sanitizeReviewText(safe, maximum)
 }
 

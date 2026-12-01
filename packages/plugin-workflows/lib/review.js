@@ -777,14 +777,15 @@ export function renderReviewPrompt(input) {
 export function renderReviewPreview(input, attempt = 1, workspace = '') {
     // The exact workspace is replaced before the generic redaction: a path with a
     // space would otherwise be split and leave its directory names in the preview.
-    // Match both spellings, since task text may write forward slashes.
+    // Windows paths match case-insensitively and in either slash style.
+    const escapePattern = (text) => text.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&');
     const redacted = (text) => {
         if (workspace === '')
             return text;
-        const normalized = workspace.replaceAll('\\', '/');
-        let safe = text.replaceAll(workspace, '[path]');
-        if (normalized !== workspace)
-            safe = safe.replaceAll(normalized, '[path]');
+        let safe = text;
+        for (const variant of new Set([workspace, workspace.replaceAll('\\', '/')])) {
+            safe = safe.replace(new RegExp(escapePattern(variant), 'giu'), '[path]');
+        }
         return safe;
     };
     const lines = [`Rule: ${input.rule}`, `Change: ${input.change}`, `Scope: ${input.scope}`];

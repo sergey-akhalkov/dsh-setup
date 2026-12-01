@@ -172,7 +172,17 @@ export function migrateDismissed(from: string, to: string): void {
     const perKeyAt = readEntries(store).find((entry) => entry.signature === from)?.at
     const legacyList = parseDismissed(store.getItem(REVIEW_DISMISSED_STORAGE_KEY))
     const inLegacyList = legacyList.map(normalizeDismissedSignature).includes(from)
-    const legacyAt = perKeyAt ?? (inLegacyList ? 0 : Date.now())
+    const listIndex = legacyList.map(normalizeDismissedSignature).indexOf(from)
+    const legacyAt = perKeyAt ?? (inLegacyList ? Math.max(0, listIndex) : Date.now())
+    // The legacy list is oldest-first; give every remaining list entry its own
+    // physical key with that position, so a later migration cannot re-time it.
+    legacyList.forEach((signature, index) => {
+      const normalized = normalizeDismissedSignature(signature)
+      if (normalized === from) return
+      if (!readEntries(store).some((entry) => entry.signature === normalized)) {
+        store.setItem(`${REVIEW_DISMISSED_STORAGE_PREFIX}${normalized}`, String(index))
+      }
+    })
     // Write the replacement first: a rejected write leaves the legacy entry.
     store.setItem(`${REVIEW_DISMISSED_STORAGE_PREFIX}${to}`, String(legacyAt))
     if (legacyList.length > 0) {

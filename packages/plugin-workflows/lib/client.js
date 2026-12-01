@@ -14092,7 +14092,15 @@ window.__ModuleLoader__.load({
         const perKeyAt = readEntries(store2).find((entry) => entry.signature === from)?.at;
         const legacyList = parseDismissed(store2.getItem(REVIEW_DISMISSED_STORAGE_KEY));
         const inLegacyList = legacyList.map(normalizeDismissedSignature).includes(from);
-        const legacyAt = perKeyAt ?? (inLegacyList ? 0 : Date.now());
+        const listIndex = legacyList.map(normalizeDismissedSignature).indexOf(from);
+        const legacyAt = perKeyAt ?? (inLegacyList ? Math.max(0, listIndex) : Date.now());
+        legacyList.forEach((signature, index2) => {
+          const normalized = normalizeDismissedSignature(signature);
+          if (normalized === from) return;
+          if (!readEntries(store2).some((entry) => entry.signature === normalized)) {
+            store2.setItem(`${REVIEW_DISMISSED_STORAGE_PREFIX}${normalized}`, String(index2));
+          }
+        });
         store2.setItem(`${REVIEW_DISMISSED_STORAGE_PREFIX}${to}`, String(legacyAt));
         if (legacyList.length > 0) {
           const remaining = legacyList.map(normalizeDismissedSignature).filter((entry) => entry !== from);

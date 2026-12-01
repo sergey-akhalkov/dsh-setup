@@ -308,9 +308,14 @@ function unitOf(step) {
  */
 export function redactReviewLabel(text, workspace) {
     const root = workspace.replaceAll('\\', '/').replace(/\/+$/u, '');
-    let safe = workspace === '' ? text : text.replaceAll(workspace, '[path]');
-    if (root.length > 1)
-        safe = safe.replaceAll(root, '[path]');
+    // Windows paths match case-insensitively and in either slash style.
+    const escapePattern = (text) => text.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&');
+    let safe = text;
+    if (workspace !== '') {
+        for (const variant of new Set([workspace, root])) {
+            safe = safe.replace(new RegExp(escapePattern(variant), 'giu'), '[path]');
+        }
+    }
     safe = safe
         .replace(/\b[A-Za-z]:[\\/][^\s"'<>|]*/gu, '[path]')
         .replace(/\\\\[^\s"'<>|]+/gu, '[path]');
@@ -327,9 +332,14 @@ export function redactReviewLabel(text, workspace) {
  */
 export function sanitizeReviewTextForWorkspace(text, workspace, maximum = 2_000) {
     const root = workspace.replaceAll('\\', '/').replace(/\/+$/u, '');
-    let safe = workspace === '' ? text : text.replaceAll(workspace, '[path]');
-    if (root.length > 1)
-        safe = safe.replaceAll(root, '[path]');
+    // Windows paths match case-insensitively and in either slash style.
+    const escapePattern = (text) => text.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&');
+    let safe = text;
+    if (workspace !== '') {
+        for (const variant of new Set([workspace, root])) {
+            safe = safe.replace(new RegExp(escapePattern(variant), 'giu'), '[path]');
+        }
+    }
     return sanitizeReviewText(safe, maximum);
 }
 /** The stable unit key a run's context names: a section hash or one task id. */
