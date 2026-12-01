@@ -195,6 +195,13 @@ describe('task lanes', () => {
     expect(lanes[0]?.owns).toEqual(['VERSION'])
   })
 
+  it('keeps a backticked symbol in prose out of the owned paths', () => {
+    const lanes = parseTaskLanes(
+      '# Tasks\n\n## 1. Encode `Packet` (owns `src/encode.ts`)\n\n- [ ] 1.1 Encode\n',
+    )
+    expect(lanes[0]?.owns).toEqual(['src/encode.ts'])
+  })
+
   it('looks a task id up across lanes, including the untitled prefix', () => {
     const lanes = parseTaskLanes(markdown)
     expect(laneOfTask(lanes, taskIdOf('Second'))?.title).toBe(
