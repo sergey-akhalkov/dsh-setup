@@ -1889,6 +1889,31 @@ describe('review-round plan-gate regressions', () => {
     expect(decision.steer?.match(/subagent\(/gu)).toHaveLength(2)
     expect(decision.steer).not.toContain('overlap')
   })
+  it('keeps a sibling file disjoint from an in-repository file', async () => {
+    const root = await workspace(
+      `# Tasks
+
+## 1. Sibling (owns \`${'{'}ABS{'}'}/../shared/build.ts\`)
+
+- [ ] 1.1 Sibling task
+
+## 2. Repository (owns \`shared/build.ts\`)
+
+- [ ] 2.1 Repo task
+`,
+    )
+    const plan = (
+      await readFile(join(root, 'openspec', 'changes', 'change-a', 'tasks.md'), 'utf8')
+    ).replace(
+      `${'{'}ABS{'}'}/../shared/build.ts`,
+      join(root, '..', 'shared', 'build.ts').replaceAll('\\', '/'),
+    )
+    await writeFile(join(root, 'openspec', 'changes', 'change-a', 'tasks.md'), plan, 'utf8')
+    const decision = await gate(root)
+    expect(decision.decision).toBe('refuse')
+    expect(decision.steer?.match(/subagent\(/gu)).toHaveLength(2)
+    expect(decision.steer).not.toContain('overlap')
+  })
 
   it('does not let a resource note hide overlapping writers', async () => {
     const root = await workspace(
