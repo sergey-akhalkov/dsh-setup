@@ -121,8 +121,8 @@ a lost dismissal is P1.
 ## Migration
 
 No config or record format changes. The old `header.reviews` copy keys are removed with the old
-seat; the new panel keys are additive. The pending `quiet-review-subagents` delta's `Live review
-header indicator` requirement is superseded by this change's `Review header item`; when this change
+seat; the new panel keys are additive. The accepted `Live review header indicator` requirement in the workflow-observability spec is
+removed by this change's delta; its `Review header item` replaces it; when this change
 is synced, drop that pending requirement only because the replacement carries the same due-inclusive
 open count, settled fallback, and visible compact-width count. Existing live clients ignore the
 unknown `settled` array.

@@ -297,3 +297,9 @@ in `settled`; another unit of the same run MAY appear.
 
 - **WHEN** a rendered prompt contains a workspace path or a credential-shaped value
 - **THEN** the response carries the redacted, bounded form and no workspace path
+
+## REMOVED Requirements
+
+### Requirement: Live review header indicator
+
+**Reason**: Superseded by the Review header item requirement above; the panel is now the header control.
