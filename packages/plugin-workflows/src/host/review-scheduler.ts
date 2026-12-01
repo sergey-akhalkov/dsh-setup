@@ -830,12 +830,35 @@ export class ReviewScheduler {
       if (target === undefined) return
       // One retry: a transient EBUSY/EPERM read must not strand a failed
       // review's approval on disk.
-      let raw = await readFile(target, 'utf8').catch(() => undefined)
+      let raw: string | undefined
+      let readError: NodeJS.ErrnoException | undefined
+      try {
+        raw = await readFile(target, 'utf8')
+      } catch (error) {
+        readError = error as NodeJS.ErrnoException
+      }
       if (raw === undefined) {
         await new Promise((resolve) => setTimeout(resolve, 20))
-        raw = await readFile(target, 'utf8').catch(() => undefined)
+        try {
+          raw = await readFile(target, 'utf8')
+          readError = undefined
+        } catch (error) {
+          readError = error as NodeJS.ErrnoException
+        }
       }
-      if (raw === undefined) return
+      if (raw === undefined) {
+        // A read lock is not an absent file: hold the deletion and retry it
+        // under the approval lock so the failed PASS cannot survive the lock.
+        if (readError !== undefined && readError.code !== 'ENOENT') {
+          this.holdPendingRestore(
+            entry.workspace,
+            { path: relative, content: '' },
+            expectedTime,
+            true,
+          )
+        }
+        return
+      }
       let digest: string | undefined
       let runId: string | undefined
       let approvedAt: string | undefined
