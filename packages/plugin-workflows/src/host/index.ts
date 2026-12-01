@@ -114,7 +114,9 @@ import {
   markLaneRootLive,
   releaseLaneRoot,
   laneRootOfChild,
+  laneRootStoreRoot,
   releaseLaneRootByChild,
+  reserveLaneRootWhenFree,
   reserveLaneRoot,
 } from './lane-roots.js'
 import { type NoteInput, type WrittenNote, writeProgressNote } from './notes.js'
@@ -5094,7 +5096,11 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
               })
               retiredLaneRoots.delete(handle)
               const resumedWorkspace = workspaceFor(services, agent.session)
-              if (resumedWorkspace !== undefined) void forgetRetiredRoot(resumedWorkspace, handle)
+              if (resumedWorkspace !== undefined) {
+                void (async () => {
+                  await forgetRetiredRoot(await laneRootStoreRoot(resumedWorkspace), handle)
+                })().catch(() => undefined)
+              }
               if (resumedWorkspace !== undefined) {
                 void markLaneRootLive(
                   resumedWorkspace,
@@ -5151,7 +5157,7 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
                 const durableRoot = reserved?.root ?? (await laneRootOfChild(workspace, handle))
                 if (durableRoot !== undefined) {
                   retiredLaneRoots.set(handle, durableRoot)
-                  await rememberRetiredRoot(workspace, handle, durableRoot)
+                  await rememberRetiredRoot(await laneRootStoreRoot(workspace), handle, durableRoot)
                 }
                 await releaseLaneRootByChild(workspace, handle, reserved?.session)
                 if (reserved !== undefined) {
@@ -8902,7 +8908,7 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
               : (retiredLaneRoots.get(target) ??
                 (guardWorkspace === undefined
                   ? undefined
-                  : await retiredRootOf(guardWorkspace, target)))
+                  : await retiredRootOf(await laneRootStoreRoot(guardWorkspace), target)))
           if (root !== undefined) {
             const held = [...laneRootChildren].some(
               ([handle, entry]) => handle !== target && entry.root === root,
@@ -8921,7 +8927,7 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
               const callId = String(exec.callId)
               const sessionId = String(agent.session.id)
               try {
-                const reserved = await reserveLaneRoot(
+                const reserved = await reserveLaneRootWhenFree(
                   resumeWorkspace,
                   { root, callId, laneKey: name as string, session: sessionId },
                   { store: root },

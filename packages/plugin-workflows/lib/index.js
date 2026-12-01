@@ -25,7 +25,7 @@ import { HostAuth } from './host-auth.js';
 import { advanceIntake } from './intake.js';
 import { readInvolvement, readInvolvementResult, writeInvolvement } from './involvement.js';
 import { Journal, MAX_RECORD_BYTES, toolResultText, workflowsDirectory, } from './journal.js';
-import { LaneRootStoreError, linkedWorktreeRoot, markLaneRootLive, releaseLaneRoot, laneRootOfChild, releaseLaneRootByChild, reserveLaneRoot, } from './lane-roots.js';
+import { LaneRootStoreError, linkedWorktreeRoot, markLaneRootLive, releaseLaneRoot, laneRootOfChild, laneRootStoreRoot, releaseLaneRootByChild, reserveLaneRootWhenFree, reserveLaneRoot, } from './lane-roots.js';
 import { writeProgressNote } from './notes.js';
 import { forgetRetiredRoot, rememberRetiredRoot, retiredRootOf } from './retired-roots.js';
 import { checkpointGateIssue, parityLoadIssues, portableTaskReview, readParityReport, readPortableApproval, resolveVerifySettings, retiredGateIssue, reviewerBinding, shippedParityReportPath, taskReviewCompletion, withVerifySettings, } from './parity.js';
@@ -4111,8 +4111,11 @@ export function apply(ctx, config = {}) {
                         });
                         retiredLaneRoots.delete(handle);
                         const resumedWorkspace = workspaceFor(services, agent.session);
-                        if (resumedWorkspace !== undefined)
-                            void forgetRetiredRoot(resumedWorkspace, handle);
+                        if (resumedWorkspace !== undefined) {
+                            void (async () => {
+                                await forgetRetiredRoot(await laneRootStoreRoot(resumedWorkspace), handle);
+                            })().catch(() => undefined);
+                        }
                         if (resumedWorkspace !== undefined) {
                             void markLaneRootLive(resumedWorkspace, resumed.callId, handle, resumed.session, resumed.store).catch(() => undefined);
                         }
@@ -4163,7 +4166,7 @@ export function apply(ctx, config = {}) {
                             const durableRoot = reserved?.root ?? (await laneRootOfChild(workspace, handle));
                             if (durableRoot !== undefined) {
                                 retiredLaneRoots.set(handle, durableRoot);
-                                await rememberRetiredRoot(workspace, handle, durableRoot);
+                                await rememberRetiredRoot(await laneRootStoreRoot(workspace), handle, durableRoot);
                             }
                             await releaseLaneRootByChild(workspace, handle, reserved?.session);
                             if (reserved !== undefined) {
@@ -7423,7 +7426,7 @@ export function apply(ctx, config = {}) {
                     : (retiredLaneRoots.get(target) ??
                         (guardWorkspace === undefined
                             ? undefined
-                            : await retiredRootOf(guardWorkspace, target)));
+                            : await retiredRootOf(await laneRootStoreRoot(guardWorkspace), target)));
                 if (root !== undefined) {
                     const held = [...laneRootChildren].some(([handle, entry]) => handle !== target && entry.root === root);
                     if (held) {
@@ -7439,7 +7442,7 @@ export function apply(ctx, config = {}) {
                         const callId = String(exec.callId);
                         const sessionId = String(agent.session.id);
                         try {
-                            const reserved = await reserveLaneRoot(resumeWorkspace, { root, callId, laneKey: name, session: sessionId }, { store: root });
+                            const reserved = await reserveLaneRootWhenFree(resumeWorkspace, { root, callId, laneKey: name, session: sessionId }, { store: root });
                             if (!reserved.ok) {
                                 return {
                                     kind: 'deny',

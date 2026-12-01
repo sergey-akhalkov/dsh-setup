@@ -40,7 +40,9 @@ import {
   markLaneRootLive,
   releaseLaneRoot,
   laneRootOfChild,
+  laneRootStoreRoot,
   releaseLaneRootByChild,
+  reserveLaneRootWhenFree,
   reserveLaneRoot,
 } from './lane-roots.js'
 import { forgetRetiredRoot, rememberRetiredRoot, retiredRootOf } from './retired-roots.js'
@@ -8352,7 +8354,9 @@ function installLaneLifecycle(ctx: Context, stateFor: (agent: Agent) => AgentSta
             root: resumed.root,
           })
           state.retiredLaneRoots.delete(handle)
-          void forgetRetiredRoot(workspace(), handle)
+          void (async () => {
+            await forgetRetiredRoot(await laneRootStoreRoot(workspace()), handle)
+          })().catch(() => undefined)
           void markLaneRootLive(
             workspace(),
             resumed.callId,
@@ -8400,18 +8404,36 @@ function installLaneLifecycle(ctx: Context, stateFor: (agent: Agent) => AgentSta
         // another live writer now holds.
         const reserved = state.laneRootChildren.get(handle)
         if (reserved !== undefined) state.laneRootChildren.delete(handle)
-        if (workspace() !== undefined) {
+        // One exit operation: recover the root from the durable reservation, write
+        // the settled record, then release. Sequencing matters because release
+        // removes the reservation recovery reads.
+        void (async () => {
           const exitWorkspace = workspace()
-          // A host reload empties the in-memory map: recover the root from the
-          // durable store so the settled record survives and the release runs.
-          void (async () => {
-            const durableRoot = reserved?.root ?? (await laneRootOfChild(exitWorkspace, handle))
-            if (durableRoot !== undefined) {
-              state.retiredLaneRoots.set(handle, durableRoot)
-              await rememberRetiredRoot(exitWorkspace, handle, durableRoot)
+          const durableRoot = reserved?.root ?? (await laneRootOfChild(exitWorkspace, handle))
+          if (durableRoot !== undefined) {
+            state.retiredLaneRoots.set(handle, durableRoot)
+            try {
+              await rememberRetiredRoot(await laneRootStoreRoot(exitWorkspace), handle, durableRoot)
+            } catch {
+              // The settled record is best-effort; the session keeps running.
             }
-          })().catch(() => undefined)
-        }
+          }
+          await releaseLaneRootByChild(exitWorkspace, handle, session()).catch(() => undefined)
+          if (reserved !== undefined) {
+            await releaseLaneRoot(
+              exitWorkspace,
+              reserved.callId,
+              reserved.session,
+              reserved.store,
+            ).catch(() => undefined)
+            await releaseLaneRootByChild(
+              exitWorkspace,
+              handle,
+              reserved.session,
+              reserved.store,
+            ).catch(() => undefined)
+          }
+        })().catch(() => undefined)
         state.retiredLaneChildren.add(handle)
         if (runId !== '') state.retiredLaneRuns.add(runId)
         state.observedLaneChildren.delete(handle)
@@ -8421,20 +8443,6 @@ function installLaneLifecycle(ctx: Context, stateFor: (agent: Agent) => AgentSta
           const tokens = text === undefined ? new Set<string>() : tokensOf(text)
           if (receipt !== handle && !tokens.has(handle) && !tokens.has(runId)) continue
           releasePending(state, pending)
-        }
-        // A reloaded host has no in-memory map: the durable store still owns the
-        // reservation, so always release by the scoped child identity.
-        void releaseLaneRootByChild(workspace(), handle, session()).catch(() => undefined)
-        if (reserved !== undefined) {
-          void releaseLaneRoot(
-            workspace(),
-            reserved.callId,
-            reserved.session,
-            reserved.store,
-          ).catch(() => undefined)
-          void releaseLaneRootByChild(workspace(), handle, reserved.session, reserved.store).catch(
-            () => undefined,
-          )
         }
         for (const [key, assignment] of [...state.laneAssignments]) {
           if (assignment.handle === handle) state.laneAssignments.delete(key)
@@ -8541,7 +8549,9 @@ function installLaneLifecycle(ctx: Context, stateFor: (agent: Agent) => AgentSta
         })
         if (pending.mode === 'write') {
           state.retiredLaneRoots.delete(handle)
-          void forgetRetiredRoot(workspace, handle)
+          void (async () => {
+          await forgetRetiredRoot(await laneRootStoreRoot(workspace), handle)
+        })().catch(() => undefined)
           void markLaneRootLive(workspace, callId, handle, sessionId, pending.store).catch(
             () => undefined,
           )
@@ -8642,7 +8652,7 @@ function installLaneRootGuard(ctx: Context, stateFor: (agent: Agent) => AgentSta
               : (state.retiredLaneRoots.get(target) ??
                 (guardWorkspace === undefined
                   ? undefined
-                  : await retiredRootOf(guardWorkspace, target)))
+                  : await retiredRootOf(await laneRootStoreRoot(guardWorkspace), target)))
           if (root !== undefined) {
             const held = [...state.laneRootChildren].some(
               ([handle, entry]) => handle !== target && entry.root === root,
@@ -8661,7 +8671,7 @@ function installLaneRootGuard(ctx: Context, stateFor: (agent: Agent) => AgentSta
               const callId = String(exec.callId)
               const sessionId = String(agent.session.id)
               try {
-                const reserved = await reserveLaneRoot(
+                const reserved = await reserveLaneRootWhenFree(
                   resumeWorkspace,
                   { root, callId, laneKey: name as string, session: sessionId },
                   { store: root },

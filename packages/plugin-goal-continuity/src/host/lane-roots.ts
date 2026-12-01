@@ -467,6 +467,26 @@ export async function releaseLaneRootByChild(
   })
 }
 
+/** Reserve a root, retrying briefly while another operation releases it. */
+export async function reserveLaneRootWhenFree(
+  workspace: string,
+  request: { readonly root: string; readonly callId: string; readonly laneKey: string; readonly session: string },
+  options: { readonly store?: string } = {},
+): Promise<Awaited<ReturnType<typeof reserveLaneRoot>>> {
+  let last: Awaited<ReturnType<typeof reserveLaneRoot>> | undefined
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    last = await reserveLaneRoot(workspace, request, options)
+    if (last.ok) return last
+    if (attempt < 2) await new Promise((resolve) => setTimeout(resolve, 100))
+  }
+  return last as Awaited<ReturnType<typeof reserveLaneRoot>>
+}
+
+/** The repository-wide store root the lane reservations live under. */
+export async function laneRootStoreRoot(workspace: string): Promise<string> {
+  return storeRoot(workspace)
+}
+
 /** The verified root a child holds in the durable store, if any. */
 export async function laneRootOfChild(
   workspace: string,
