@@ -111,6 +111,7 @@ export declare class ReviewScheduler {
     /** The portable approvals each attempt wrote, kept for a late fence. */
     private readonly attemptApprovals;
     private readonly recordLocks;
+    private readonly approvalLocks;
     /**
      * Fence a run that settled without its review (completed-soft): a queued
      * attempt is cancelled before it starts, and a late verdict is discarded
@@ -118,6 +119,8 @@ export declare class ReviewScheduler {
      */
     fence(runId: string): void;
     private recordKey;
+    /** Serialize approval publication and rollback for one workspace. */
+    private withApprovalLock;
     private withRecordLock;
     /** Remove a PASS record/approval a fenced settlement must not leave behind. */
     private discardFencedRecord;

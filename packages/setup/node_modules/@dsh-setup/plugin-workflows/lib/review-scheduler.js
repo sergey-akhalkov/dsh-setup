@@ -94,6 +94,7 @@ export class ReviewScheduler {
     /** The portable approvals each attempt wrote, kept for a late fence. */
     attemptApprovals = new Map();
     recordLocks = new Map();
+    approvalLocks = new Map();
     /**
      * Fence a run that settled without its review (completed-soft): a queued
      * attempt is cancelled before it starts, and a late verdict is discarded
@@ -121,6 +122,26 @@ export class ReviewScheduler {
             ? `${entry.workspace}\u0000${definition}\u0000${entry.change}\u0000task\u0000${recordId ?? ''}`
             : `${entry.workspace}\u0000${definition}\u0000${entry.change}\u0000whole\u0000${phase}`;
     }
+    /** Serialize approval publication and rollback for one workspace. */
+    async withApprovalLock(key, action) {
+        const previous = this.approvalLocks.get(key) ?? Promise.resolve();
+        const wait = previous.catch(() => undefined);
+        let release;
+        const gate = new Promise((resolve) => {
+            release = resolve;
+        });
+        const tail = wait.then(() => gate);
+        this.approvalLocks.set(key, tail);
+        await wait;
+        try {
+            return await action();
+        }
+        finally {
+            release();
+            if (this.approvalLocks.get(key) === tail)
+                this.approvalLocks.delete(key);
+        }
+    }
     async withRecordLock(key, action) {
         const previous = this.recordLocks.get(key) ?? Promise.resolve();
         const next = previous.then(action, action).finally(() => {
@@ -133,7 +154,7 @@ export class ReviewScheduler {
     /** Remove a PASS record/approval a fenced settlement must not leave behind. */
     async discardFencedRecord(entry, approvalPaths = [], approvalTime, onlyApprovals = false, restores = []) {
         await this.withRecordLock(this.recordKey(entry), async () => {
-            await this.discardFencedRecordUnlocked(entry, approvalPaths, approvalTime, onlyApprovals, restores);
+            await this.withApprovalLock(entry.workspace, () => this.discardFencedRecordUnlocked(entry, approvalPaths, approvalTime, onlyApprovals, restores));
         });
         // A restoration is consumed once: a later cleanup must not recreate a
         // fenced run's approval from the same saved bytes.
@@ -952,7 +973,7 @@ export class ReviewScheduler {
         // Sample the publication clock after the awaited checks so the record and
         // the settlement callback share the time the verdict actually landed.
         const publishedAt = Date.now();
-        const result = await this.publish(entry, finalOutcome, publishedAt);
+        const result = await this.withApprovalLock(entry.workspace, () => this.publish(entry, finalOutcome, publishedAt));
         // A failed publication wrote no local record, or settled ERROR despite
         // writing an approval: roll back the approvals it wrote so a failed review
         // never satisfies the archive gate.
@@ -992,7 +1013,7 @@ export class ReviewScheduler {
     }
     /** Publish a terminal attempt whose child teardown is not yet confirmed. */
     async publishAndQuarantine(entry, outcome, now) {
-        const result = await this.publish(entry, outcome, now);
+        const result = await this.withApprovalLock(entry.workspace, () => this.publish(entry, outcome, now));
         this.quarantine(entry, result.discarded === true
             ? 'discarded'
             : result.record?.verdict === 'PASS'

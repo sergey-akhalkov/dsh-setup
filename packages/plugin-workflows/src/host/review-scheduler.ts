@@ -303,6 +303,7 @@ export class ReviewScheduler {
     }
   >()
   private readonly recordLocks = new Map<string, Promise<void>>()
+  private readonly approvalLocks = new Map<string, Promise<void>>()
 
   /**
    * Fence a run that settled without its review (completed-soft): a queued
@@ -336,6 +337,25 @@ export class ReviewScheduler {
       : `${entry.workspace}\u0000${definition}\u0000${entry.change}\u0000whole\u0000${phase}`
   }
 
+  /** Serialize approval publication and rollback for one workspace. */
+  private async withApprovalLock<T>(key: string, action: () => Promise<T>): Promise<T> {
+    const previous = this.approvalLocks.get(key) ?? Promise.resolve()
+    const wait = previous.catch(() => undefined)
+    let release!: () => void
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const tail = wait.then(() => gate)
+    this.approvalLocks.set(key, tail)
+    await wait
+    try {
+      return await action()
+    } finally {
+      release()
+      if (this.approvalLocks.get(key) === tail) this.approvalLocks.delete(key)
+    }
+  }
+
   private async withRecordLock(key: string, action: () => Promise<void>): Promise<void> {
     const previous = this.recordLocks.get(key) ?? Promise.resolve()
     const next = previous.then(action, action).finally(() => {
@@ -354,12 +374,14 @@ export class ReviewScheduler {
     restores: ReadonlyArray<{ readonly path: string; readonly content: string }> = [],
   ): Promise<void> {
     await this.withRecordLock(this.recordKey(entry), async () => {
-      await this.discardFencedRecordUnlocked(
-        entry,
-        approvalPaths,
-        approvalTime,
-        onlyApprovals,
-        restores,
+      await this.withApprovalLock(entry.workspace, () =>
+        this.discardFencedRecordUnlocked(
+          entry,
+          approvalPaths,
+          approvalTime,
+          onlyApprovals,
+          restores,
+        ),
       )
     })
     // A restoration is consumed once: a later cleanup must not recreate a
@@ -1241,7 +1263,9 @@ export class ReviewScheduler {
     // Sample the publication clock after the awaited checks so the record and
     // the settlement callback share the time the verdict actually landed.
     const publishedAt = Date.now()
-    const result = await this.publish(entry, finalOutcome, publishedAt)
+    const result = await this.withApprovalLock(entry.workspace, () =>
+      this.publish(entry, finalOutcome, publishedAt),
+    )
     // A failed publication wrote no local record, or settled ERROR despite
     // writing an approval: roll back the approvals it wrote so a failed review
     // never satisfies the archive gate.
@@ -1298,7 +1322,9 @@ export class ReviewScheduler {
     outcome: ReviewAttemptOutcome,
     now: number,
   ): Promise<void> {
-    const result = await this.publish(entry, outcome, now)
+    const result = await this.withApprovalLock(entry.workspace, () =>
+      this.publish(entry, outcome, now),
+    )
     this.quarantine(
       entry,
       result.discarded === true
