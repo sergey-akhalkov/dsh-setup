@@ -469,9 +469,9 @@ export class ReviewScheduler {
                 continue;
             if (typeof entry.path !== 'string' || entry.path === '')
                 continue;
-            // Only a portable approval is ever restored or removed, and only with the
-            // producing time; anything else in the registry is never a review's file.
-            if (!/^openspec\/changes\/[^/]+\/reviews\/[^/]+\.json$/u.test(entry.path))
+            // Only a canonical portable approval (change name plus the 16-hex task
+            // hash) is ever restored or removed; no backslash or other filename.
+            if (!/^openspec\/changes\/[A-Za-z0-9._-]+\/reviews\/[0-9a-f]{16}\.json$/u.test(entry.path))
                 continue;
             if (typeof entry.approvalTime !== 'string' || entry.approvalTime === '')
                 continue;
