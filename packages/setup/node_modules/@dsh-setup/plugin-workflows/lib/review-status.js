@@ -690,9 +690,10 @@ export async function settledFromRecords(workspace, definitions) {
     return entries
         .sort((left, right) => Date.parse(right.settledAt) - Date.parse(left.settledAt))
         .filter((entry) => {
-        if (seen.has(entry.runId))
+        const key = `${entry.runId}\u0000${entry.unit}`;
+        if (seen.has(key))
             return false;
-        seen.add(entry.runId);
+        seen.add(key);
         return true;
     })
         .slice(0, MAX_RETAINED_REVIEWS);

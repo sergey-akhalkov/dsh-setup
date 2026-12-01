@@ -14307,11 +14307,10 @@ window.__ModuleLoader__.load({
       const liveUnits = new Set(live.map(unitIdentity));
       const due = decodeDueReviews(body).filter((entry) => !liveUnits.has(unitIdentity(entry)));
       if (!isRecord(body) || !Array.isArray(body.settled)) return [...live, ...due];
-      const liveIds = new Set(live.map((entry) => entry.runId));
       const settled = [];
       for (const value2 of body.settled) {
         const entry = decodeSettledEntry(value2);
-        if (entry === void 0 || liveIds.has(entry.runId)) continue;
+        if (entry === void 0 || liveUnits.has(unitIdentity(entry))) continue;
         settled.push(entry);
       }
       return [...live, ...due, ...settled];

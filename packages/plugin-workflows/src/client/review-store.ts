@@ -319,11 +319,10 @@ export function decodeReviewFeed(body: unknown): ReviewEntry[] {
   const liveUnits = new Set(live.map(unitIdentity))
   const due = decodeDueReviews(body).filter((entry) => !liveUnits.has(unitIdentity(entry)))
   if (!isRecord(body) || !Array.isArray(body.settled)) return [...live, ...due]
-  const liveIds = new Set(live.map((entry) => entry.runId))
   const settled: SettledReviewEntry[] = []
   for (const value of body.settled) {
     const entry = decodeSettledEntry(value)
-    if (entry === undefined || liveIds.has(entry.runId)) continue
+    if (entry === undefined || liveUnits.has(unitIdentity(entry))) continue
     settled.push(entry)
   }
   return [...live, ...due, ...settled]

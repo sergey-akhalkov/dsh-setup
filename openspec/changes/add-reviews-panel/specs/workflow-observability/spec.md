@@ -131,9 +131,8 @@ settlement of each unit. A discarded or fenced run MUST NOT surface as PASS.
 The owner's dismissals SHALL be remembered in the browser, merged with the latest value, capped at
 200, and synced across controls; `Clear finished` SHALL hide every settled row; a per-row dismiss
 hides that review. Dismissals SHALL key a live row by run id, review unit, and status across attempts,
-and a settled row by run id, review unit, and verdict; a due
-row by its obligation identity. One settlement's memory and durable forms SHALL share a signature.
-One dismissal MUST NOT overwrite another tab's. New reviews appear first.
+and a settled row by run id, review unit, and verdict; a due row by its obligation identity. One
+dismissal MUST NOT overwrite another tab's. New reviews appear first.
 
 #### Scenario: A cleared row reappears only on a status change
 
