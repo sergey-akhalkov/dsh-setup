@@ -117,7 +117,9 @@ export function taskLanes(markdown) {
                 // The declaration starts the group, optionally after lane metadata
                 // ("lane 1,", "`mode: write`,", a resource token); backticked metadata
                 // before the keyword must not hide the list.
-                const clause = /^\(\s*(?:[^(),]+,\s*)?(?:owns|owned|owning)\b\s*:?\s*(?:files?:)?\s*`/iu.exec(text);
+                // Recognized lane metadata (numbered or backticked) may repeat before the
+                // keyword; arbitrary prose with a comma must not hide the declaration.
+                const clause = /^\(\s*(?:(?:lane\s+\d+|`[^`]+`)\s*,\s*)*(?:owns|owned|owning)\b\s*:?\s*(?:files?:)?\s*`/iu.exec(text);
                 if (clause === null || !outsideBackticks(text, clause.index))
                     continue;
                 const keyword = /(?:owns|owned|owning)\b/iu.exec(clause[0]);
@@ -136,7 +138,7 @@ export function taskLanes(markdown) {
                 // explicit boundary so the prose "locally owned X" is not a clause.
                 const barePatterns = [
                     /(^|[\s—–:;-])owns\b\s*:?\s*(?:files?:)?\s*`/giu,
-                    /(^|[—–:;])\s*(?:owned|owning)\b\s*:?\s*(?:files?:)?\s*`/giu,
+                    /(^|[—–:;]|\s-\s)\s*(?:owned|owning)\b\s*:?\s*(?:files?:)?\s*`/giu,
                 ];
                 const bare = barePatterns
                     .flatMap((pattern) => [...bareSource.matchAll(pattern)])
