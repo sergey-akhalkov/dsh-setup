@@ -551,7 +551,18 @@ function quotedArg(text) {
 function laneWorkerCall(change, lane, sharedResources, options) {
     const worktree = `wt-${change}-${lane.n}`;
     const branch = `lane-${change}-${lane.n}`;
-    const owned = lane.owned.length === 0 ? 'the heading' : lane.owned.join(', ');
+    // The steer is a payload boundary: a workspace-owned absolute path becomes
+    // relative, any other absolute path is redacted before it can be printed.
+    const ownedPath = (path) => {
+        if (!/^[A-Za-z]:[\\/]/u.test(path) && !path.startsWith('/'))
+            return path;
+        const rel = relative(options.leadRoot, path).replaceAll('\\', '/');
+        return rel === '' || rel.startsWith('..') ? '[path]' : rel;
+    };
+    const headingTitle = lane.title
+        .replace(/[A-Za-z]:[\\/][^\s'`)]+/gu, '[path]')
+        .replace(/(^|[\s`'"(])\/[^\s'`)]+/gu, '$1[path]');
+    const owned = lane.owned.length === 0 ? 'the heading' : lane.owned.map(ownedPath).join(', ');
     const sibling = `${options.leadRoot.replace(/[\\/]+$/u, '')}/../${worktree}`;
     const relativeCheckout = relative(options.sessionCwd, sibling).replaceAll('\\', '/');
     const leadRelative = relative(options.sessionCwd, options.leadRoot).replaceAll('\\', '/') || '.';
@@ -559,7 +570,7 @@ function laneWorkerCall(change, lane, sharedResources, options) {
     const isolation = lane.mode === 'write'
         ? `Work in your own sibling worktree at ${cwd} and branch ${branch}; never inside the lead tree. `
         : `You share the lead root; work only inside ${owned}. `;
-    const prompt = `Implement the unchecked tasks under the heading '${lane.title}' in openspec/changes/${change}/tasks.md. ` +
+    const prompt = `Implement the unchecked tasks under the heading '${headingTitle}' in openspec/changes/${change}/tasks.md. ` +
         `Read that change's proposal.md, design.md, and spec deltas first. ` +
         isolation +
         `Work only inside ${owned}. ` +
