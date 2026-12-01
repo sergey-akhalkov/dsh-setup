@@ -1957,6 +1957,19 @@ describe('review-round plan-gate regressions', () => {
     )
     const decision = await gate(root, { calls: [], codeChanged: false })
     expect(decision.decision).toBe('allow')
+    // An idle turn never resolves checkout paths: a rejecting resolver would
+    // otherwise abort the turn before the gate reports nothing.
+    let resolved = 0
+    const idle = await gate(root, {
+      calls: [],
+      codeChanged: false,
+      resolvePaths: async () => {
+        resolved += 1
+        throw new Error('checkout resolution must not run on an idle turn')
+      },
+    })
+    expect(idle.decision).toBe('allow')
+    expect(resolved).toBe(0)
   })
 
   it('selects the current lane from the latest tick, not plan order', async () => {
