@@ -52,4 +52,6 @@ Later task/spec rounds, filed for the fix pass:
   re-redacted so a network path cannot ride in through the list (3f40db5). The metadata prefix may
   repeat: only recognized chunks (one word, `lane N`, or a backticked token) separated by commas are
   consumed before the keyword, so combined `mode:`+`resource:` metadata keeps the list while
-  comma-bearing prose never hides the declaration (eb44e98).
+  comma-bearing prose never hides the declaration (eb44e98). The recognized prefixes include
+  `serial`, unquoted `mode:`/`resource:` tokens, and backticked forms, so a serial middle lane keeps
+  its owned file (64adfea, 1dbf56d, c49ee31).
