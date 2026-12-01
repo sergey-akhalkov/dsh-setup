@@ -185,6 +185,23 @@ describe('quiet review probe staged run', () => {
     expect(run.failures.join('\\\\n')).toContain('drain observation')
   })
 
+  it('requires boolean idle evidence', () => {
+    const base = {
+      rule: 'task-review',
+      parentCatalogLabels: ['delegation:task-review'],
+      parentServiceNotices: 1,
+      idleWake: true,
+      idleNotice: true,
+    }
+    expect(
+      deliveryFailures({ ...base, idleWake: 'false' as unknown as boolean }).join('\n'),
+    ).toContain('idle parent')
+    expect(deliveryFailures({ ...base, idleNotice: 0 as unknown as boolean }).join('\n')).toContain(
+      'forwarded settlement notice',
+    )
+    expect(deliveryFailures(base)).toEqual([])
+  })
+
   it('selects parent only on a drain wake', () => {
     expect(drainOutcome(false)).toBe('quiet')
     expect(drainOutcome(true)).toBe('parent')

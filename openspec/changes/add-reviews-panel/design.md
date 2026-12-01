@@ -105,5 +105,6 @@ a lost dismissal is P1.
 No config or record format changes. The old `header.reviews` copy keys are removed with the old
 seat; the new panel keys are additive. The pending `quiet-review-subagents` delta's `Live review
 header indicator` requirement is superseded by this change's `Review header item`; when this change
-is synced, that pending requirement should be dropped rather than carried into the main spec.
-Existing live clients ignore the unknown `settled` array.
+is synced, drop that pending requirement only because the replacement carries the same due-inclusive
+open count, settled fallback, and visible compact-width count. Existing live clients ignore the
+unknown `settled` array.

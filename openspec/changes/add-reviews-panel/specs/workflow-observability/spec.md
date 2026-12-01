@@ -4,11 +4,11 @@
 
 ### Requirement: Review header item
 
-The plugin SHALL render one session-header item showing `N reviews` (singular `1 review`) with the
-subagent and background-job geometry: a 28px trigger, 12px type, a 14px spinner only while a review
-starts or runs, the static glyph otherwise, and the same narrow collapse. It SHALL render nothing —
-no text, no space — when no visible review exists. `N` SHALL be the live and waiting count when any
-exists, otherwise the retained settled count. Click, Enter, and ArrowDown SHALL open the panel.
+The plugin SHALL render one header item showing `N reviews` (singular `1 review`) with the
+engine-counter geometry, a 14px spinner only while a review starts or runs, the static glyph
+otherwise, and the count visible at every width. It SHALL render nothing when no visible review
+exists. `N` SHALL be the open count (starting, running, waiting, due) when any exists, otherwise the
+retained settled count. Its accessible name and tooltip SHALL carry the count and states.
 
 #### Scenario: Reviews render as the engine counters do
 
@@ -17,12 +17,17 @@ exists, otherwise the retained settled count. Click, Enter, and ArrowDown SHALL 
 
 #### Scenario: Finished reviews keep the seat
 
-- **WHEN** no review is live or waiting and one retained settled review is visible
-- **THEN** the header shows `1 review` without a spinner
+- **WHEN** no review is open (starting, running, waiting, or due) and one retained settled review is visible
+- **THEN** the header shows `1 review` without a spinner, and the accessible name names the settled count
+
+#### Scenario: Due work keeps its count at compact width
+
+- **WHEN** two due units and one retained settled review are visible in a 450px header
+- **THEN** the header shows `2 reviews` with the static glyph and a visible count, and the accessible name names the due and settled counts
 
 #### Scenario: No visible review hides the seat
 
-- **WHEN** the session has no starting, live, or waiting review and no retained settled row
+- **WHEN** the session has no starting, running, waiting, or due review and no retained settled row
 - **THEN** the header renders no review item and occupies no space
 
 ### Requirement: Review panel placement

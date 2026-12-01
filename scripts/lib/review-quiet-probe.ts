@@ -92,10 +92,10 @@ export function deliveryFailures(facts: {
       `parent delivery received ${String(facts.parentServiceNotices)} service notice(s); expected exactly one`,
     )
   }
-  if (!facts.idleWake) {
+  if (facts.idleWake !== true) {
     failures.push('the forwarded notice did not start a turn on an ordinary idle parent')
   }
-  if (!facts.idleNotice) {
+  if (facts.idleNotice !== true) {
     failures.push('the idle parent turn started without the forwarded settlement notice')
   }
   return failures
