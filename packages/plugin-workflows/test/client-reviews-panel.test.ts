@@ -134,12 +134,15 @@ interface Runtime {
   commit(render: () => unknown): unknown
   flush(render: () => unknown): unknown
   dispatch(type: string, event: Record<string, unknown>): void
+  /** One entry per createPortal call: the container the panel was portaled into. */
+  readonly portals: unknown[]
 }
 
 function createRuntime(document: FakeDocument): Runtime {
   const states: Array<[unknown, (next: unknown) => void]> = []
   const refs: Array<{ current: unknown }> = []
   const effects: Array<{ deps?: readonly unknown[]; cleanup?: () => void }> = []
+  const portals: unknown[] = []
   let effectCalls: Array<{ slot: number; callback: () => unknown; deps?: readonly unknown[] }> = []
   let index = 0
 
@@ -254,13 +257,21 @@ function createRuntime(document: FakeDocument): Runtime {
       props: { name: 'close', ...props },
     }),
     useDismissOnOutsidePointer: (
-      _root: unknown,
+      root: unknown,
       open: boolean,
       setOpen: (next: boolean) => void,
+      portal?: { current: { contains?: (value: unknown) => boolean } | null } | undefined,
     ): void => {
       React.useEffect(() => {
         if (!open) return undefined
-        const handler: Listener = () => setOpen(false)
+        const handler: Listener = (event) => {
+          const target = event.target
+          const rootNode = (root as { current?: { contains?: (value: unknown) => boolean } })
+            .current
+          const insideRoot = rootNode?.contains?.(target) === true
+          const insidePortal = portal?.current?.contains?.(target) === true
+          if (!insideRoot && !insidePortal) setOpen(false)
+        }
         document.addEventListener('pointerdown', handler)
         return () => document.removeEventListener('pointerdown', handler)
       }, [open])
@@ -300,7 +311,13 @@ function createRuntime(document: FakeDocument): Runtime {
       (id: string) => {
         if (id === 'react/jsx-runtime') return { jsx, jsxs: jsx, Fragment }
         if (id === 'react') return React
-        if (id === 'react-dom') return { createPortal: (node: unknown) => node }
+        if (id === 'react-dom')
+          return {
+            createPortal: (node: unknown, container: unknown) => {
+              portals.push(container)
+              return node
+            },
+          }
         if (id === '@deepseek-ai/dsh-client-ui-primitives') return primitives
         return {}
       },
@@ -310,6 +327,7 @@ function createRuntime(document: FakeDocument): Runtime {
 
   return {
     load,
+    portals,
     commit(render) {
       index = 0
       effectCalls = []
@@ -463,6 +481,15 @@ describe('review panel interaction', () => {
     expect(style?.left).toBeGreaterThanOrEqual(0)
     expect(style?.left).toBeLessThan(1200)
     expect(document.activeElement?.className).toMatch(/dsh-wf-reviews-(row|menu)/u)
+
+    // The clipped header cannot contain the panel: it is portaled to the body.
+    expect(runtime.portals.at(-1)).toBe(document.body)
+    const menuNode = elements(tree).find((element) => element.type === 'menusurface')?.props
+      .__menu as { contains?: (value: unknown) => boolean } | undefined
+    // A pointer inside the portaled panel is inside, so it stays open.
+    runtime.dispatch('pointerdown', { target: menuNode })
+    tree = runtime.flush(render)
+    expect(hasPanel(tree)).toBe(true)
 
     // Escape from anywhere closes it.
     runtime.dispatch('keydown', {

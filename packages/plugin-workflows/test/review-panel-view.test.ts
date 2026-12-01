@@ -31,6 +31,7 @@ const COPY: Record<string, string> = {
   'panel.review': 'review',
   'panel.reviews': 'reviews',
   'panel.status.running': 'running',
+  'panel.status.starting': 'starting',
   'panel.status.waiting': 'waiting',
   'panel.status.settled': 'finished',
   'panel.status.due': 'due, not started',
@@ -242,6 +243,21 @@ describe('review panel due units', () => {
     expect(mixed.label).toContain('2 due, not started')
     expect(mixed.label).toContain('1 finished')
     expect(orderReviews([due(), live()]).map((entry) => entry.state)).toEqual(['live', 'due'])
+  })
+
+  it('separates starting from running in the label and spins for either', () => {
+    const startingOnly = reviewTriggerView([live({ state: 'starting' })], new Set(), t)
+    expect(startingOnly.spinner).toBe(true)
+    expect(startingOnly.running).toBe(0)
+    expect(startingOnly.label).toContain('1 starting')
+    const mixed = reviewTriggerView(
+      [live({ state: 'starting' }), live({ runId: 'run-live-2' })],
+      new Set(),
+      t,
+    )
+    expect(mixed.spinner).toBe(true)
+    expect(mixed.label).toContain('1 starting')
+    expect(mixed.label).toContain('1 running')
   })
 
   it('keeps a due row dismissal bound to its obligation identity', () => {

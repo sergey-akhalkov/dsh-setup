@@ -27,14 +27,15 @@ exists, otherwise the retained settled count. Click, Enter, and ArrowDown SHALL 
 
 ### Requirement: Review panel placement
 
-Clicking the header item SHALL toggle a fixed-position popover placed from the trigger's measured
-rectangle on open, resize, and scroll. Placement SHALL use explicit clamped top, left, width, and
-max-height values and MUST NOT rely on CSS `anchor()` or `position-anchor`.
+Clicking the header item SHALL toggle a fixed-position popover rendered through a document-body portal
+and placed from the trigger's measured rectangle on open, resize, and scroll. Placement SHALL use
+explicit clamped top, left, width, and max-height values and MUST NOT rely on CSS `anchor()` or
+`position-anchor`.
 
 #### Scenario: The panel is placed without CSS anchors
 
 - **WHEN** the item opens at any header width
-- **THEN** the panel receives explicit clamped top, left, width, and max-height values measured from the trigger, updated on resize and scroll, and stays inside the viewport
+- **THEN** the panel is a child of the document body and receives explicit clamped top, left, width, and max-height values measured from the trigger, updated on resize and scroll, staying inside the viewport
 
 ### Requirement: Review panel rows
 

@@ -266,6 +266,7 @@ export const EN: Record<string, string> = {
   'mark.waitingTooltip': 'Waiting for the live review run',
   'panel.review': 'review',
   'panel.reviews': 'reviews',
+  'panel.status.starting': 'starting',
   'panel.status.running': 'running',
   'panel.status.waiting': 'waiting',
   'panel.status.settled': 'finished',

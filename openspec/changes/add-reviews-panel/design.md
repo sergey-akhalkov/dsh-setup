@@ -7,10 +7,9 @@ The review seat lives in `conversation.session.header.actions` beside the engine
 `JobListAction` are the house pattern: a `Button`/trigger with `min-height: 28px`, `font-size: 12px`,
 `line-height: 18px`, a 14px activity slot (the `StateDot` ongoing spinner while work runs, a static
 glyph otherwise), a compact 28px square under a 460px container query, and a
-`MenuSurface` with explicit viewport coordinates measured from the trigger (the engine's copy uses
-CSS anchors and a portal; the host header did not open that way, and the workflows client package has
-no `react-dom` dependency, so this panel is an inline fixed-position surface placed by
-`getBoundingClientRect` on open, resize, and scroll). The review seat currently uses its own 12px dot
+`MenuSurface` portaled to `document.body` with explicit viewport coordinates measured from the trigger
+(the host header clips and masks its content, so the panel must leave that subtree; `react-dom` is a
+browser-module-table external and is never bundled). The review seat currently uses its own 12px dot
 and `Reviews · N` text with no button. The host's live review read is
 `GET /api/workflows/reviews/live`, one shared poll for every mounted surface, and the scheduler
 already owns review liveness and settlement.
@@ -91,10 +90,9 @@ a lost dismissal is P1.
 
 ## Risks and rollback
 
-- The fixed-position panel is measured from the trigger, not portaled. If an ancestor creates a
-  fixed containing block (`transform`, `filter`, `contain`, `will-change`), the panel can be clipped;
-  the measured placement keeps normal headers usable, and the approved path is a primitive portal or
-  a real `react-dom` dependency if the host ever needs one.
+- The fixed-position panel is portaled to the document body and measured from the trigger. The
+  header's clipping and masking sit on the inline subtree, so the portal is what keeps the panel
+  usable; focus, Escape, and outside-pointer dismissal use the panel ref and the trigger ref.
 - The durable scan reads the 1,000 most recently modified of up to 10,000 scanned record files, depth
   6, and caches for five seconds. A workspace above the scanned bound reports the newest of what it
   scanned, not a complete archive; the store's one-file-per-unit shape also limits a restart to the

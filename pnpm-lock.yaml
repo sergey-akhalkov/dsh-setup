@@ -424,6 +424,9 @@ importers:
       '@deepseek-ai/dsh-working-directory':
         specifier: 0.2.2-rc.2
         version: 0.2.2-rc.2(55820de1a201fffa8f4bf12359771ba7)
+      '@types/react-dom':
+        specifier: ^19.0.0
+        version: 19.3.0(@types/react@19.3.0)
       '@xyflow/react':
         specifier: 12.12.1
         version: 12.12.1(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)

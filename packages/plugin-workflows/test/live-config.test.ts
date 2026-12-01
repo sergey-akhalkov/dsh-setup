@@ -111,6 +111,21 @@ describe('volatile review budget', () => {
     expect(omitted.reviewQueue.maxAttempts.get()).toBe(resolveReviewQueue({}).maxAttempts)
     expect(omitted.timeouts.review.get()).toBe(resolveReviewTimeoutSource({})())
   })
+
+  it('accepts only the two review display modes', () => {
+    const validate = (
+      value: unknown,
+    ): { issues?: readonly unknown[]; value?: { reviewDisplay?: unknown } } =>
+      Config['~standard'].validate(value) as {
+        issues?: readonly unknown[]
+        value?: { reviewDisplay?: unknown }
+      }
+    expect(validate({ reviewDisplay: 'quiet' }).issues).toBeUndefined()
+    expect(validate({ reviewDisplay: 'parent' }).issues).toBeUndefined()
+    expect(validate({}).value?.reviewDisplay).toBe('parent')
+    expect(validate({ reviewDisplay: 'loud' }).issues).toBeDefined()
+    expect(() => Config({ reviewDisplay: 'loud' } as never)).toThrow(/reviewDisplay/u)
+  })
 })
 
 describe('standalone projection', () => {

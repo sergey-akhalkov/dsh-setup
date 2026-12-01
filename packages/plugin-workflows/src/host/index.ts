@@ -1714,6 +1714,7 @@ const configSchema: ReturnType<typeof z.object> = z.object({
   verify: z.any(),
   reviewers: z.any(),
   reviewAutostart: z.boolean().default(true),
+  reviewDisplay: z.union([z.const('quiet'), z.const('parent')]).default('parent'),
   reviewQueue: z.object({
     enabled: z.boolean().default(DEFAULT_REVIEW_QUEUE.enabled),
     concurrency: z.any(),

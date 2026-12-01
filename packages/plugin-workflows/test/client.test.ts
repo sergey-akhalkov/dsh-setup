@@ -588,10 +588,14 @@ describe('Workflows Client half', () => {
     expect(source).toContain('useReviewFeed')
     expect(source).not.toContain('createLiveReviewStore')
     expect(source).not.toContain('fetch(')
-    // The client package has no react-dom dependency; the popover is an inline
-    // fixed-position MenuSurface anchored to the trigger.
-    expect(source).not.toContain("from 'react-dom'")
-    expect(source).not.toContain('createPortal')
+    // The clipped header cannot contain the panel: react-dom is a baseline host
+    // external, and the popover is portaled to document.body at measured coordinates.
+    expect(source).toContain("from 'react-dom'")
+    expect(source).toContain('createPortal(')
+    expect(source).toContain('document.body')
+    // The count stays visible at the compact header breakpoint.
+    expect(source).not.toContain('.dsh-wf-reviews-count { display: none; }')
+    expect(source).toContain('width: auto;')
     // The trigger copies the subagent/background-job control geometry.
     expect(source).toContain('min-height: 28px')
     expect(source).toContain('font-size: 12px')

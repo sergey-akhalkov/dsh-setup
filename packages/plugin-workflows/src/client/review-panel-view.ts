@@ -19,6 +19,7 @@ export interface ReviewTriggerView {
   readonly spinner: boolean
   /** The seat's count: live and waiting when any exist, else retained settlements. */
   readonly count: number
+  readonly starting: number
   readonly running: number
   readonly waiting: number
   /** The visible retained settlements; they keep the seat until dismissed. */
@@ -102,9 +103,8 @@ export function reviewTriggerView(
   const live = visible.filter((entry) => entry.state !== 'settled')
   const waiting = live.filter((entry) => entry.state === 'waiting').length
   // A due unit is open work but not running: it must not spin the seat.
-  const running = live.filter(
-    (entry) => entry.state === 'starting' || entry.state === 'live',
-  ).length
+  const starting = live.filter((entry) => entry.state === 'starting').length
+  const running = live.filter((entry) => entry.state === 'live').length
   const due = live.filter((entry) => entry.state === 'due').length
   const retained = visible.length - live.length
   // Live work is what the seat counts while it exists; retained settlements
@@ -115,13 +115,15 @@ export function reviewTriggerView(
     text,
     label: [
       text,
+      ...(starting > 0 ? [`${String(starting)} ${t('panel.status.starting')}`] : []),
       ...(running > 0 ? [`${String(running)} ${t('panel.status.running')}`] : []),
       ...(waiting > 0 ? [`${String(waiting)} ${t('panel.status.waiting')}`] : []),
       ...(due > 0 ? [`${String(due)} ${t('panel.status.due')}`] : []),
       ...(retained > 0 ? [`${String(retained)} ${t('panel.status.settled')}`] : []),
     ].join('; '),
-    spinner: running > 0,
+    spinner: starting + running > 0,
     count,
+    starting,
     running,
     waiting,
     retained,

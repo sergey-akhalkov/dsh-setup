@@ -246,7 +246,13 @@ describe('automatic push', () => {
     const root = tempDir()
     const { bare } = seedBare(root)
     const dir = join(root, 'repo')
-    await bootstrapRepository({ dir, remote: bare })
+    // The clone checkout and the later rebase must agree on line endings: the
+    // push runs with no autocrlf, so a clone made under the machine's global
+    // autocrlf would look dirty and git would refuse to rebase.
+    const emptyGlobal = join(root, 'empty-gitconfig')
+    writeFileSync(emptyGlobal, '')
+    const isolatedEnv = { GIT_CONFIG_GLOBAL: emptyGlobal, GIT_CONFIG_NOSYSTEM: '1' }
+    await bootstrapRepository({ dir, remote: bare, env: isolatedEnv })
 
     // Another writer advances the remote first.
     const other = join(root, 'other')
@@ -259,13 +265,11 @@ describe('automatic push', () => {
     writeSnapshotFile(dir, 'content')
     expect((await commitSnapshot(dir, { message: 'local export' })).committed).toBe(true)
     // A runner without a Git user must still rebase with the exporter's fixed identity.
-    const emptyGlobal = join(root, 'empty-gitconfig')
-    writeFileSync(emptyGlobal, '')
     const result = await pushSnapshot(dir, {
       timeoutMs: 20_000,
-      env: { GIT_CONFIG_GLOBAL: emptyGlobal, GIT_CONFIG_NOSYSTEM: '1' },
+      env: isolatedEnv,
     })
-    expect(result.pushed).toBe(true)
+    expect(result.pushed, result.reason ?? "no reason").toBe(true)
     // Linear history above the other writer's commit: nothing was overwritten.
     expect(gitTry(bare, ['merge-base', '--is-ancestor', remoteHead, 'HEAD'])).not.toBeUndefined()
     expect(git(bare, ['show', 'HEAD:other.txt']).trim()).toBe('other')
