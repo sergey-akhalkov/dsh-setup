@@ -583,10 +583,13 @@ async function laneWorkerCall(change, lane, sharedResources, options) {
     // The steer is a payload boundary: a workspace-owned absolute path becomes
     // relative, any other absolute path is redacted before it can be printed.
     const ownedPath = (path) => {
-        if (!/^[A-Za-z]:[\\/]/u.test(path) && !path.startsWith('/') && !path.startsWith('\\\\')) {
+        const absolute = /^[A-Za-z]:[\\/]|^[/\\]/u.test(path);
+        // A relative scope that climbs out (`../demo/src/a.ts`) resolves against the
+        // lead root, so the worker reads it inside its own checkout.
+        if (!absolute && !path.includes('..'))
             return path;
-        }
-        const rel = relative(options.leadRoot, path).replaceAll('\\', '/');
+        const full = absolute ? path : resolve(options.leadRoot, path);
+        const rel = relative(options.leadRoot, full).replaceAll('\\', '/');
         // `path.relative` returns an absolute path across Windows drives.
         return rel === '' || rel.startsWith('..') || /^[A-Za-z]:[\\/]|^\//u.test(rel) ? '[path]' : rel;
     };
