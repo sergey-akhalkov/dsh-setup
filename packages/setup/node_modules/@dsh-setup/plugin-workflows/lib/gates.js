@@ -791,6 +791,11 @@ export function laneScopeContains(outer, inner) {
     const other = scopeSegments(inner).map(fold);
     if (one.length === 0 || other.length === 0)
         return true;
+    // A glob above the workspace root covers an unknown tree; refuse rather than
+    // dispatch two writers that may share a file.
+    const parentGlob = (segments) => segments[0] === '..' && segments.includes('**');
+    if (parentGlob(one) || parentGlob(other))
+        return true;
     const shared = Math.min(one.length, other.length);
     for (let index = 0; index < shared; index += 1) {
         if (one[index] === '**' || other[index] === '**')
