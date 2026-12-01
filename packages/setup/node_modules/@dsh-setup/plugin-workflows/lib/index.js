@@ -3794,9 +3794,12 @@ export function apply(ctx, config = {}) {
                     pendingLaneResumes.delete(handle);
                     void releaseLaneRoot(workspace, callId, sessionId, resumed.store).catch(() => undefined);
                 }
+                // A child that already started keeps its root until its scoped exit;
+                // only a launch that never bound a child releases here.
+                const started = [...laneRootChildren].some(([, reserved]) => reserved.callId === callId && reserved.session === sessionId);
                 // Only a call the lane module knows can hold a reservation; an
                 // unrelated failed tool call must not touch the lane store.
-                if (affected) {
+                if (affected && !started) {
                     void releaseLaneRoot(workspace, callId, sessionId, failedPending?.store).catch(() => undefined);
                 }
             }

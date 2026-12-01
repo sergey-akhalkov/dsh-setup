@@ -6724,7 +6724,11 @@ function installLaneRootGuard(ctx, stateFor) {
                     continue;
                 state.laneAssignments.delete(key);
             }
-            void releaseLaneRoot(workspaceFor(ctx, exec.agent), callId, String(exec.agent.session.id), pending?.store).catch(() => undefined);
+            // A child that already started keeps its root until its scoped exit.
+            const started = [...state.laneRootChildren].some(([, reserved]) => reserved.callId === callId && reserved.session === String(exec.agent?.session.id));
+            if (!started) {
+                void releaseLaneRoot(workspaceFor(ctx, exec.agent), callId, String(exec.agent.session.id), pending?.store).catch(() => undefined);
+            }
             for (const [handle, resumed] of [...state.pendingLaneResumes]) {
                 if (resumed.callId !== callId)
                     continue;
