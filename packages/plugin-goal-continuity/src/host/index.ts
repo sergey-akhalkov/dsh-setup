@@ -6718,7 +6718,7 @@ const REMOVED_CHECKPOINT_FIELDS: Readonly<Record<string, string>> = Object.freez
   parallel:
     'send a lane plan in work_checkpoint.lanes (id, owner, scope, state, blockedBy) instead.',
   serialReason:
-    'send a lane plan in work_checkpoint.lanes; a shared scope or a single owner is the serial form.',
+    'send a lane plan in work_checkpoint.lanes; a shared named resource serializes runnable peers, and overlapping writes need a merge or blockedBy ordering.',
   remaining:
     'send the lane plan in work_checkpoint.lanes; the remaining work is derived from lanes not done.',
   speedup: 'state the improvement in work_checkpoint.next instead.',
