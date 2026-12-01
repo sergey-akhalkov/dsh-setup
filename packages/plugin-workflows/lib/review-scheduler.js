@@ -356,6 +356,7 @@ export class ReviewScheduler {
                 }
                 this.previews.delete(entry.run.id);
                 this.digests.delete(entry.run.id);
+                this.lastSettled.delete(entry.run.id);
                 if (!this.disposed) {
                     this.host.onSettled?.({
                         workspace: entry.workspace,
@@ -897,9 +898,11 @@ export class ReviewScheduler {
         // the settlement callback share the time the verdict actually landed.
         const publishedAt = Date.now();
         const result = await this.publish(entry, finalOutcome, publishedAt);
-        // A failed publication wrote no local record: roll back the approvals it
-        // did write so a failed review never satisfies the archive gate.
-        if (result.recordPath === undefined && (result.approvalPaths?.length ?? 0) > 0) {
+        // A failed publication wrote no local record, or settled ERROR despite
+        // writing an approval: roll back the approvals it wrote so a failed review
+        // never satisfies the archive gate.
+        const failedPublication = result.recordPath === undefined || result.record?.verdict === 'ERROR';
+        if (failedPublication && (result.approvalPaths?.length ?? 0) > 0) {
             await this.discardFencedRecord(entry, result.approvalPaths, result.approvalTime);
         }
         // The fence can land while the record is being verified/written; remove

@@ -147,11 +147,14 @@ export function ReviewsControl(props: {
     const roomAbove = above - margin
     const menuHeight = Math.min(480, viewportHeight - margin * 2)
     const preferBelow = roomBelow >= Math.min(240, roomAbove) || roomAbove < 160
-    // A preferred side with no room opens a zero-height panel on a short
-    // viewport: take the side that has room, then clamp inside the viewport.
-    const placeBelow = preferBelow
-      ? roomBelow > 0 || roomAbove <= 0
-      : roomBelow > 0 && roomAbove <= 0
+    // A preferred side with no room opens a zero-height (or 2px) panel on a
+    // short viewport: take the side that actually fits, or the roomier one.
+    const placeBelow =
+      roomBelow >= 160
+        ? preferBelow || roomAbove < 160
+        : roomAbove >= 160
+          ? false
+          : roomBelow >= roomAbove
     const maxHeight = Math.max(0, Math.min(menuHeight, placeBelow ? roomBelow : roomAbove))
     const top = Math.max(
       margin,

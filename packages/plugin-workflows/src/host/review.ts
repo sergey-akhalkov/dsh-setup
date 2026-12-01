@@ -2959,11 +2959,9 @@ export async function publishReviewOutcome(
       )
     }
     for (const taskId of approved as string[]) {
-      // An already valid approval for a covered task stays byte-identical.
-      if (
-        published.section !== undefined &&
-        (await approvalSatisfies(input.context.workspace, published, taskId))
-      ) {
+      // An already valid approval for a covered task stays byte-identical: an
+      // individual task's evidence must survive a same-digest retry too.
+      if (await approvalSatisfies(input.context.workspace, published, taskId)) {
         continue
       }
       const approval = await writePortable(input.context.workspace, { ...published, taskId })
