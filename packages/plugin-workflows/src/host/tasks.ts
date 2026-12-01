@@ -169,7 +169,7 @@ function unquotedLaneMeta(title: string): {
     .map((entry) => /^mode:\s*(read|write)$/iu.exec(entry.trim())?.[1])
     .find((mode) => mode !== undefined)
   const outside =
-    /(^|\s-\s)mode:\s*(read|write)(?=[\s,;)]|$)/iu.exec(plain.replace(/\([^()]*\)/gu, ' '))?.[2] ??
+    /(^|\s-\s)mode:\s*(read|write)(?=\s*(?:[),;]|$))/iu.exec(plain.replace(/\([^()]*\)/gu, ' '))?.[2] ??
     // A trailing declaration after a backticked token is metadata, not prose.
     /`[^`]*`\s*[,;]\s*mode:\s*(read|write)(?=[\s,;)]|$)/iu.exec(stripQuoted(title))?.[1]
   const mode = grouped ?? outside
