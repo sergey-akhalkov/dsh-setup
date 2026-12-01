@@ -23,3 +23,8 @@
   approval existed; the created approval then survives as archive evidence. Needs the writer to report
   the committed-but-unclean path with its timestamp.
 - **Two-session Stop regression.** No test yet proves that session A cannot fence session B's live run in one workspace; the ownership check runs in cancelReviewFor but a removal would pass the suite.
+- **Stop versus a settling run.** A run that settles while Stop awaits durable history is still suppressed from both feed sources; the fence must report acceptance and gate the suppression on it.
+- **ArrowDown on a hover-open panel.** ArrowDown requests an already-open state, so the focus effect never reruns; focus the first visible control directly.
+- **Deferred removal digest.** A held record removal verifies the run id but not the digest of a successor record.
+- **Collapsed-row verdict text.** A collapsed row exposes only an aria-hidden dot; PASS, FINDINGS, and ERROR read the same.
+- **Individual dismissal at the cap.** Settled-signature priority can starve a newly clicked row; reserve its slot.
