@@ -974,6 +974,43 @@ describe('the owned lane-assignment gate', () => {
     expect(gated.lanes?.map((lane) => lane.n)).toEqual([1, 2])
   })
 
+  it('never serializes a lane from a longer resource name', async () => {
+    const root = await workspace(
+      `# Tasks
+
+## 1. Engine (owns \`src/**\`, \`resource:ci\`)
+
+- [ ] 1.1 Engine task
+
+## 2. Docs (owns \`docs/**\`, \`resource:ci\`)
+
+- [ ] 2.1 Doc task
+`,
+    )
+    const runGit = fakeGit(() => IMPLEMENTATION_STATUS, root)
+    await writeProgressNote(
+      root,
+      {
+        change: 'change-a',
+        task: '1.1 Engine task',
+        status: 'in-progress',
+        reason: 'serial on resource:ci-linux',
+      },
+      { runGit, session: 'session-1' },
+    )
+    const noted = await evaluateOwnedLaneGate({
+      workspace: root,
+      change: 'change-a',
+      calls: implementation,
+      turn: 1,
+      codeChanged: true,
+      session: 'session-1',
+      runGit,
+    })
+    // The note names ci-linux; neither heading declared it, so both stay gated.
+    expect(noted.lanes?.map((lane) => lane.n)).toEqual([1, 2])
+  })
+
   it('revalidates a middle-lane serial note against its current peers', async () => {
     const root = await workspace(
       `# Tasks

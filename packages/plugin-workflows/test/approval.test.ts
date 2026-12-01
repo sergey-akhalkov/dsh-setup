@@ -190,6 +190,11 @@ describe('task lanes', () => {
     expect(parseTaskLanes('# Tasks\n')).toEqual([])
   })
 
+  it('owns an extensionless root file a heading names explicitly', () => {
+    const lanes = parseTaskLanes('# Tasks\n\n## 1. Version (owns `VERSION`)\n\n- [ ] 1.1 Bump it\n')
+    expect(lanes[0]?.owns).toEqual(['VERSION'])
+  })
+
   it('looks a task id up across lanes, including the untitled prefix', () => {
     const lanes = parseTaskLanes(markdown)
     expect(laneOfTask(lanes, taskIdOf('Second'))?.title).toBe(

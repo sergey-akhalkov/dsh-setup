@@ -166,7 +166,7 @@ export function taskLanes(markdown: string): TaskLaneView[] {
       const resources: string[] = []
       let mode: TaskLaneMode = 'write'
       for (const match of title.matchAll(/`([^`]+)`/gu)) {
-        const token = headingToken(match[1] ?? '')
+        const token = headingToken(match[1] ?? '', true)
         if (token.path !== undefined) owned.push(token.path)
         else if (token.resource !== undefined) resources.push(token.resource)
         else if (token.mode !== undefined) mode = token.mode

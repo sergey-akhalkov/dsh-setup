@@ -103,7 +103,7 @@ export function taskLanes(markdown) {
             const resources = [];
             let mode = 'write';
             for (const match of title.matchAll(/`([^`]+)`/gu)) {
-                const token = headingToken(match[1] ?? '');
+                const token = headingToken(match[1] ?? '', true);
                 if (token.path !== undefined)
                     owned.push(token.path);
                 else if (token.resource !== undefined)
