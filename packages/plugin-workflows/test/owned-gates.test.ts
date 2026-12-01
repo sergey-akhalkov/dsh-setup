@@ -2463,6 +2463,9 @@ describe('review-round remaining plan regressions', () => {
     const decision = await assess(root)
     expect(decision.steer).toContain('git -C ../wt-change-a-1 rev-parse --show-toplevel')
     expect(decision.steer).toContain('rev-parse --abbrev-ref HEAD')
-    expect(decision.steer).toContain('|| git worktree add ../wt-change-a-1 lane-change-a-1')
+    // The re-add fallback is gone: a stale checkout must fail loudly instead of
+    // dispatching a replacement into its occupied path.
+    expect(decision.steer).toContain('merge-base --is-ancestor')
+    expect(decision.steer).not.toContain('|| git worktree add')
   })
 })

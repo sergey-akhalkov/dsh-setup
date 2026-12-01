@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { readdir, readFile, realpath, stat, unlink } from 'node:fs/promises'
+import { readdir, readFile, realpath, unlink } from 'node:fs/promises'
 import { isAbsolute, join, relative, resolve } from 'node:path'
 import { CHANGE_NAME } from './command-parse.js'
 import type { Definition } from './definitions.js'
@@ -703,36 +703,16 @@ function quotedArg(text: string): string {
  * the previous tasks.md. Undefined when there is no sibling or its history is
  * unreadable; the printed add line covers both.
  */
-async function staleCheckoutSuffix(
+async function checkpointSuffix(
   leadRoot: string,
-  sibling: string,
-  branch: string,
   runGit: GitRunner,
 ): Promise<string | undefined> {
   try {
-    await stat(sibling)
+    const head = (await runGit(['rev-parse', 'HEAD'], leadRoot)).toString('utf8').trim()
+    return head === '' ? undefined : head.slice(0, 8)
   } catch {
     return undefined
   }
-  let head: string
-  try {
-    head = (await runGit(['rev-parse', 'HEAD'], leadRoot)).toString('utf8').trim()
-  } catch {
-    return undefined
-  }
-  if (head === '') return undefined
-  try {
-    const checkedOut = (await runGit(['rev-parse', '--abbrev-ref', 'HEAD'], sibling))
-      .toString('utf8')
-      .trim()
-    if (checkedOut === branch) {
-      await runGit(['merge-base', '--is-ancestor', head, 'HEAD'], sibling)
-      return undefined
-    }
-  } catch {
-    return undefined
-  }
-  return head.slice(0, 8)
 }
 
 /** A steer never prints an absolute machine path: it becomes `[path]`. */
@@ -757,18 +737,15 @@ async function laneWorkerCall(
   sharedResources: readonly string[],
   options: { readonly leadRoot: string; readonly sessionCwd: string; readonly runGit: GitRunner },
 ): Promise<{ checkout?: string; call: string; note?: string }> {
-  const baseWorktree = `wt-${change}-${lane.n}`
-  const baseBranch = `lane-${change}-${lane.n}`
   const leadParent = options.leadRoot.replace(/[\\/]+$/u, '')
-  const baseSibling = `${leadParent}/../${baseWorktree}`
-  // A sibling that predates the session HEAD gets a commit-keyed replacement,
-  // so a retry never reads the previous tasks.md.
-  const stale =
-    lane.mode === 'write'
-      ? await staleCheckoutSuffix(options.leadRoot, baseSibling, baseBranch, options.runGit)
-      : undefined
-  const worktree = stale === undefined ? baseWorktree : `${baseWorktree}-${stale}`
-  const branch = stale === undefined ? baseBranch : `${baseBranch}-${stale}`
+  // The printed sequence commits before the checkout exists, so the suffix is the
+  // HEAD that commit extends: the add starts from the post-commit HEAD, and no
+  // earlier sibling or branch is ever reused.
+  const fresh =
+    lane.mode === 'write' ? await checkpointSuffix(options.leadRoot, options.runGit) : undefined
+  const suffix = fresh === undefined ? '' : `-${fresh}`
+  const worktree = `wt-${change}-${lane.n}${suffix}`
+  const branch = `lane-${change}-${lane.n}${suffix}`
   // The steer is a payload boundary: a workspace-owned absolute path becomes
   // relative, any other absolute path is redacted before it can be printed.
   const ownedPath = (path: string): string => {
@@ -802,9 +779,10 @@ async function laneWorkerCall(
   return {
     ...(lane.mode === 'write'
       ? {
-          // A retry reuses the registered checkout only while it still contains
-          // the session's checkpoint; a stale branch tip must not be reused.
-          checkout: `git worktree add ${relativeCheckout} -b ${branch} || (git -C ${relativeCheckout} rev-parse --show-toplevel && test "$(git -C ${relativeCheckout} rev-parse --abbrev-ref HEAD)" = "${branch}" && git -C ${relativeCheckout} merge-base --is-ancestor "$(git -C ${leadRelative} rev-parse HEAD)" HEAD) || git worktree add ${relativeCheckout} ${branch}`,
+          // The add follows the printed commit, so only a checkout made from the
+          // post-commit HEAD carries tasks.md; an occupied path is reused only when
+          // it proves that ancestry, never re-added on an older branch.
+          checkout: `git worktree add ${relativeCheckout} -b ${branch} || (git -C ${relativeCheckout} rev-parse --show-toplevel && test "$(git -C ${relativeCheckout} rev-parse --abbrev-ref HEAD)" = "${branch}" && git -C ${relativeCheckout} merge-base --is-ancestor "$(git -C ${leadRelative} rev-parse HEAD)" HEAD)`,
         }
       : {}),
     call: `subagent(description: "${quotedArg(`${planLaneTag(change, lane)}. Take lane ${String(lane.n)}.`.slice(0, 160))}", cwd: "${cwd}", prompt: "${quotedArg(prompt)}")`,
