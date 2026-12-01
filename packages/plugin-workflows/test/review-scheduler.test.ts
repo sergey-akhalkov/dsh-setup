@@ -267,6 +267,88 @@ describe('review scheduler', () => {
     scheduler.dispose()
   })
 
+  it('settles a PASS as discarded when fenced during the final queue write', async () => {
+    const { root, digest } = await reviewWorkspace()
+    const def = definition()
+    const statuses: ReviewSettlementStatus[] = []
+    let releaseRunner: (() => void) | undefined
+    const runnerGate = new Promise<void>((resolve) => {
+      releaseRunner = resolve
+    })
+    let releasePersist: (() => void) | undefined
+    const persistGate = new Promise<void>((resolve) => {
+      releasePersist = resolve
+    })
+    let persistEntered: (() => void) | undefined
+    const entered = new Promise<void>((resolve) => {
+      persistEntered = resolve
+    })
+    let pause = false
+    let runnerReturned = false
+    const scheduler = new ReviewScheduler(
+      {
+        enabled: true,
+        concurrency: 1,
+        maxQueued: 2,
+        maxAttempts: 1,
+        baseDelayMs: 0,
+        maxDelayMs: 0,
+        waitTimeoutMs: 10_000,
+      },
+      {
+        persistRun: async (_workspace, run) => run,
+        discardSnapshot: async () => undefined,
+        // The terminal queue write awaits this hook after the PASS is published.
+        persistReviewAttempts: async () => {
+          if (!pause || !runnerReturned) return
+          pause = false
+          persistEntered?.()
+          await persistGate
+        },
+        onSettled: (status) => statuses.push(status),
+      },
+    )
+    const runner: SubagentRunner = {
+      run: async () => {
+        pause = true
+        releaseRunner?.()
+        await runnerGate
+        runnerReturned = true
+        return { childId: 'child-1', completed: true, text: fencedPASS(digest) }
+      },
+    }
+    const run = runFor(def)
+    const request = {
+      run,
+      definition: def,
+      step: def.steps[0] as Definition['steps'][number],
+      reviewer: reviewers(),
+      runner,
+      context: { workspace: root, values: { name: 'auth' } },
+      change: 'auth',
+      prepared: { specDigest: digest },
+      timeoutMs: 5_000,
+      session: 'session-1',
+      renderPrompt: () => 'THE FULL PROMPT',
+    }
+    await scheduler.enqueue({
+      workspace: root,
+      run,
+      request,
+      rule: 'spec-review',
+      change: 'auth',
+      digest,
+    })
+    await entered
+    scheduler.fence(run.id)
+    releasePersist?.()
+    await waitFor(async () => statuses.length === 1, 5_000)
+    expect(statuses[0]).toMatchObject({ state: 'discarded', attempt: 1 })
+    expect(statuses[0]).not.toHaveProperty('verdict')
+    expect(statuses[0]).not.toHaveProperty('recordPath')
+    scheduler.dispose()
+  })
+
   it('dedupes a live identity while distinct identities start immediately', async () => {
     const { root, digest } = await reviewWorkspace()
     const def = definition()
