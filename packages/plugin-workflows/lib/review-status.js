@@ -591,29 +591,45 @@ export function createSettledReviewCache(options) {
  */
 export async function settledFromRecords(workspace, definitions) {
     const files = await recordFiles(join(workspace, '.dsh', 'workflows', 'records'));
-    // The record's `time` is the attempt start, but the panel's order is the run
-    // start. Recover it from the durable run metadata; the settlement time stays
-    // the fallback and the retained-tail selector.
-    const starts = new Map();
-    const runStartedAt = async (runId) => {
-        if (starts.has(runId))
-            return starts.get(runId);
-        let value;
+    const runs = new Map();
+    const loadRun = async (runId) => {
+        if (runs.has(runId))
+            return runs.get(runId);
+        let meta;
         try {
             const read = await readWorkspaceFile(workspace, `.dsh/workflows/runs/${runId}.json`, MAX_REVIEW_RECORD_BYTES);
             if (read !== undefined) {
                 const parsed = JSON.parse(read.text);
-                const createdAt = isRecord(parsed) ? parsed.createdAt : undefined;
-                if (typeof createdAt === 'number' && Number.isFinite(createdAt)) {
-                    value = new Date(createdAt).toISOString();
+                const createdAt = isRecord(parsed) &&
+                    typeof parsed.createdAt === 'number' &&
+                    Number.isFinite(parsed.createdAt)
+                    ? new Date(parsed.createdAt).toISOString()
+                    : undefined;
+                let latestStepAt;
+                const steps = isRecord(parsed) && Array.isArray(parsed.steps) ? parsed.steps : [];
+                for (const step of steps) {
+                    if (!isRecord(step))
+                        continue;
+                    const at = nonEmpty(step.at);
+                    if (at !== undefined &&
+                        /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/u.test(at) &&
+                        (latestStepAt === undefined || at > latestStepAt)) {
+                        latestStepAt = at;
+                    }
+                }
+                if (createdAt !== undefined || latestStepAt !== undefined) {
+                    meta = {
+                        ...(createdAt === undefined ? {} : { createdAt }),
+                        ...(latestStepAt === undefined ? {} : { latestStepAt }),
+                    };
                 }
             }
         }
         catch {
-            // A missing or refused run file keeps the settlement-time fallback.
+            // A missing or refused run file keeps the record's own timestamp.
         }
-        starts.set(runId, value);
-        return value;
+        runs.set(runId, meta);
+        return meta;
     };
     const entries = [];
     for (const file of files) {
@@ -656,13 +672,21 @@ export async function settledFromRecords(workspace, definitions) {
             const taskId = taskText !== undefined && /^[0-9a-f]{16}$/u.test(taskText) ? taskText : undefined;
             const section = nonEmpty(raw.section);
             const phase = nonEmpty(raw.phase);
+            if (raw.runId !== undefined && typeof raw.runId !== 'string')
+                continue;
             const suppliedRunId = nonEmpty(raw.runId);
-            // A supplied identity with whitespace or a path shape is malformed; the
-            // synthetic fallback applies only when the record omits it entirely.
+            // A supplied identity with whitespace, punctuation, or a path shape is
+            // malformed; the synthetic fallback applies only when it is omitted.
             if (suppliedRunId !== undefined &&
-                (/\s/u.test(suppliedRunId) || !validReviewIdentity(suppliedRunId))) {
+                (/\s/u.test(suppliedRunId) ||
+                    !/^[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*$/u.test(suppliedRunId) ||
+                    !validReviewIdentity(suppliedRunId))) {
                 continue;
             }
+            const meta = suppliedRunId === undefined ? undefined : await loadRun(suppliedRunId);
+            // A record published before `settledAt` existed ranks by the run's latest
+            // step event; the attempt start remains the last fallback.
+            const settledAtFinal = nonEmpty(raw.settledAt) ?? meta?.latestStepAt ?? settledAt;
             const runId = suppliedRunId ?? `record:${key}:${change}:${phase ?? ''}:${taskId ?? section ?? ''}`;
             if (!validReviewIdentity(runId))
                 continue;
@@ -722,13 +746,11 @@ export async function settledFromRecords(workspace, definitions) {
                 title: definition?.name ?? key,
                 state: 'settled',
                 attempt,
-                since: suppliedRunId !== undefined && /^run-[a-z0-9]+-[0-9a-f]{8}$/u.test(suppliedRunId)
-                    ? ((await runStartedAt(suppliedRunId)) ?? settledAt)
-                    : settledAt,
+                since: meta?.createdAt ?? settledAtFinal,
                 verdict,
                 findings: findings.length,
                 classes: concentratedFindingClasses(findings).classes,
-                settledAt,
+                settledAt: settledAtFinal,
             });
         }
         catch { }
