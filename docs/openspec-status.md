@@ -193,6 +193,29 @@ existing `Review state on a change row` and `Visual hierarchy and theme conforma
 still hold, so no spec delta was needed.
 
 
+## Archive queue (ROI order)
+
+The unarchived changes, cheapest first by remaining open tasks. Each needs its own adoption receipt
+(`/workflows adopt <change>`) and the current reviews; a batch of verified changes releases once.
+
+| Change                          | Open | Next step                                       |
+| ------------------------------- | ---- | ----------------------------------------------- |
+| add-reviews-panel               | 1    | final task/spec reviews, then adopt and archive |
+| enforce-lane-parallelism        | 0    | adopt and archive (valid, two task approvals)   |
+| add-autonomy-loop               | 1    | full gate in a quiet window, then adopt         |
+| add-recommended-autonomy        | 2    | gate, confirm autonomy archived, then adopt     |
+| add-worktree-cleanup            | 2    | gate, then adopt                                |
+| add-setup-settings-page         | 2    | gate, then adopt                                |
+| add-dependencies-dashboard      | 3    | gate, then adopt                                |
+| fix-review-autostart            | 3    | gate, then adopt                                |
+| resume-review-run-after-restart | 8    | implement the remaining tasks                   |
+| add-telegram-assistant-stream   | 10   | implement the remaining tasks                   |
+| add-telegram-bridge             | 11   | implement the remaining tasks                   |
+| fix-decision-acknowledgment     | 6    | implement from the proposal                     |
+| add-session-notifications       | 9    | implement from the proposal                     |
+| add-telegram-owner-and-instance | 27   | implement from the proposal                     |
+| rebrand-to-dsh-studio           | 40   | implement from the proposal                     |
+
 ## Archive index
 
 Every directory under `openspec/changes/archive/`, with its recorded task count at the time this page
