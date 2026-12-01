@@ -605,6 +605,13 @@ export class ReviewScheduler {
       // completed-soft state to suppress the row.
       const saved = pending.producingRunId ?? savedRunId(pending.content)
       if (saved !== undefined && this.fencedRuns.has(saved)) {
+        // The failed attempt's approval must not survive its fenced predecessor.
+        if ((await unlink(target).catch(() => false)) === false) {
+          if ((await readFile(target, 'utf8').catch(() => undefined)) !== undefined) {
+            this.schedulePendingRestore(key)
+            return
+          }
+        }
         this.forgetPendingRestore(pending)
         await this.dropStagedRestore(pending)
         return
