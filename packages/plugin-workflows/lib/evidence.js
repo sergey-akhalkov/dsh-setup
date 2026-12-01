@@ -6,7 +6,7 @@ import { parseDocument } from 'yaml';
 import { CHANGE_NAME } from './command-parse.js';
 import { globMatches } from './evaluate.js';
 import { isInside } from './fs-change.js';
-import { readPortableApproval, reviewerBinding, taskReviewCoverage } from './parity.js';
+import { bindingAcceptsProvider, readPortableApproval, reviewerBinding, taskReviewCoverage, } from './parity.js';
 import { checkpointRecordError, localRecordError, portableRecordError } from './projection.js';
 import { containsHarnessState, reviewInputTree, scopedReviewTree } from './review-snapshot.js';
 import { reviewOwnedPaths } from './tasks.js';
@@ -644,8 +644,8 @@ async function recordCheck(evidence, context, item) {
             return mismatch(`${binding.invalid}; fix openspec/review-approval.json`, path.text, item);
         }
         const target = (record.target ?? {});
-        if (binding?.provider !== undefined && target.provider !== binding.provider) {
-            return mismatch(`the record target provider "${String(target.provider)}" is not the bound "${binding.provider}"`, path.text, item);
+        if (binding?.providers !== undefined && !bindingAcceptsProvider(binding, target.provider)) {
+            return mismatch(`the record target provider "${String(target.provider)}" is not one of the bound ${binding.providers.join(', ')}`, path.text, item);
         }
         if (binding?.model !== undefined && target.model !== binding.model) {
             return mismatch(`the record target model "${String(target.model)}" is not the bound "${binding.model}"`, path.text, item);
@@ -674,9 +674,9 @@ async function recordCheck(evidence, context, item) {
                 approval.change === approvalChange &&
                 approval.taskId === taskId &&
                 approval.verdict === 'PASS' &&
-                (binding?.provider === undefined || approvalTarget.provider === binding.provider) &&
+                bindingAcceptsProvider(binding, approvalTarget.provider) &&
                 (binding?.model === undefined || approvalTarget.model === binding.model) &&
-                (binding?.provider === undefined || recordTarget.provider === binding.provider) &&
+                bindingAcceptsProvider(binding, recordTarget.provider) &&
                 (binding?.model === undefined || recordTarget.model === binding.model));
         };
         if (covered.length === 0 || !covered.every(matchesApproval)) {

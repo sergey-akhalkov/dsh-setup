@@ -121,6 +121,7 @@ import {
 } from './lane-roots.js'
 import { type NoteInput, type WrittenNote, writeProgressNote } from './notes.js'
 import {
+  bindingAcceptsProvider,
   type CheckpointObservation,
   checkpointGateIssue,
   parityLoadIssues,
@@ -10770,7 +10771,7 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
       return false
     }
     const target = record.target ?? {}
-    if (binding?.provider !== undefined && target.provider !== binding.provider) return false
+    if (!bindingAcceptsProvider(binding, target.provider)) return false
     if (binding?.model !== undefined && target.model !== binding.model) return false
     return true
   }

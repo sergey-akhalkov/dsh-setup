@@ -17,7 +17,12 @@ import type {
 import { globMatches } from './evaluate.js'
 import { isInside } from './fs-change.js'
 import type { GitRunner } from './git.js'
-import { readPortableApproval, reviewerBinding, taskReviewCoverage } from './parity.js'
+import {
+  bindingAcceptsProvider,
+  readPortableApproval,
+  reviewerBinding,
+  taskReviewCoverage,
+} from './parity.js'
 import { checkpointRecordError, localRecordError, portableRecordError } from './projection.js'
 import { containsHarnessState, reviewInputTree, scopedReviewTree } from './review-snapshot.js'
 import type { RunEvidence } from './runs.js'
@@ -845,9 +850,9 @@ async function recordCheck(
       return mismatch(`${binding.invalid}; fix openspec/review-approval.json`, path.text, item)
     }
     const target = (record.target ?? {}) as { provider?: unknown; model?: unknown }
-    if (binding?.provider !== undefined && target.provider !== binding.provider) {
+    if (binding?.providers !== undefined && !bindingAcceptsProvider(binding, target.provider)) {
       return mismatch(
-        `the record target provider "${String(target.provider)}" is not the bound "${binding.provider}"`,
+        `the record target provider "${String(target.provider)}" is not one of the bound ${binding.providers.join(', ')}`,
         path.text,
         item,
       )
@@ -887,9 +892,9 @@ async function recordCheck(
         approval.change === approvalChange &&
         approval.taskId === taskId &&
         approval.verdict === 'PASS' &&
-        (binding?.provider === undefined || approvalTarget.provider === binding.provider) &&
+        bindingAcceptsProvider(binding, approvalTarget.provider) &&
         (binding?.model === undefined || approvalTarget.model === binding.model) &&
-        (binding?.provider === undefined || recordTarget.provider === binding.provider) &&
+        bindingAcceptsProvider(binding, recordTarget.provider) &&
         (binding?.model === undefined || recordTarget.model === binding.model)
       )
     }

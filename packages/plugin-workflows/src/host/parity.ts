@@ -684,13 +684,22 @@ export function readPortableApproval(
 
 /** The marker's reviewer binding, its archive-gate settings, or its error. */
 export interface ReviewApprovalBinding {
-  readonly provider?: string
+  /** Every provider whose task-review verdicts this marker accepts. */
+  readonly providers?: readonly string[]
   readonly model?: string
   readonly invalid?: string
   /** Whether the marker turns portable task approvals on for its archive gate. */
   readonly archiveGate?: boolean
   /** The task-scoped review rule the marker binds. */
   readonly taskRule?: string
+}
+
+/** Whether the marker accepts a provider; an unset marker accepts every one. */
+export function bindingAcceptsProvider(
+  binding: ReviewApprovalBinding | undefined,
+  provider: unknown,
+): boolean {
+  return binding?.providers === undefined || binding.providers.includes(String(provider))
 }
 
 /** The marker-pinned reviewer and archive-gate settings, or an error when the marker is invalid. */
@@ -749,14 +758,24 @@ export function reviewerBinding(workspace: string): ReviewApprovalBinding | unde
       }
     }
   }
-  const provider = raw.reviewerProvider
-  const model = raw.reviewerModel
+  const rawProviders = raw.reviewerProvider
+  const providerList =
+    rawProviders === undefined
+      ? []
+      : typeof rawProviders === 'string'
+        ? [rawProviders]
+        : Array.isArray(rawProviders)
+          ? rawProviders.filter((entry): entry is string => typeof entry === 'string')
+          : []
   if (
-    provider !== undefined &&
-    (typeof provider !== 'string' || provider.trim() === '' || hasMachinePath(provider))
+    rawProviders !== undefined &&
+    (providerList.length === 0 ||
+      (Array.isArray(rawProviders) && providerList.length !== rawProviders.length) ||
+      providerList.some((entry) => entry.trim() === '' || hasMachinePath(entry)))
   ) {
-    return { invalid: 'reviewerProvider must be a clean provider name' }
+    return { invalid: 'reviewerProvider must be a clean provider name or a list of them' }
   }
+  const model = raw.reviewerModel
   if (
     model !== undefined &&
     (typeof model !== 'string' || model.trim() === '' || hasMachinePath(model))
@@ -764,7 +783,7 @@ export function reviewerBinding(workspace: string): ReviewApprovalBinding | unde
     return { invalid: 'reviewerModel must be a clean model name' }
   }
   return {
-    ...(provider === undefined ? {} : { provider }),
+    ...(providerList.length === 0 ? {} : { providers: providerList }),
     ...(model === undefined ? {} : { model }),
     archiveGate: raw.archiveGate as boolean,
     ...(raw.taskRule === undefined ? {} : { taskRule: raw.taskRule as string }),
@@ -935,7 +954,7 @@ export function portableTaskReview(
     if (record.taskId !== task.id) mismatch.push(`task id "${String(record.taskId)}"`)
     if (record.verdict !== 'PASS') mismatch.push(`verdict ${String(record.verdict)}`)
     const target = record.target ?? {}
-    if (reviewer?.provider !== undefined && target.provider !== reviewer.provider) {
+    if (!bindingAcceptsProvider(reviewer, target.provider)) {
       mismatch.push(`target provider "${String(target.provider)}"`)
     }
     if (reviewer?.model !== undefined && target.model !== reviewer.model) {

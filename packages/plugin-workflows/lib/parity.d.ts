@@ -111,7 +111,8 @@ interface PortableApproval {
 export declare function readPortableApproval(workspace: string, change: string, taskId: string): PortableApproval | undefined;
 /** The marker's reviewer binding, its archive-gate settings, or its error. */
 export interface ReviewApprovalBinding {
-    readonly provider?: string;
+    /** Every provider whose task-review verdicts this marker accepts. */
+    readonly providers?: readonly string[];
     readonly model?: string;
     readonly invalid?: string;
     /** Whether the marker turns portable task approvals on for its archive gate. */
@@ -119,6 +120,8 @@ export interface ReviewApprovalBinding {
     /** The task-scoped review rule the marker binds. */
     readonly taskRule?: string;
 }
+/** Whether the marker accepts a provider; an unset marker accepts every one. */
+export declare function bindingAcceptsProvider(binding: ReviewApprovalBinding | undefined, provider: unknown): boolean;
 /** The marker-pinned reviewer and archive-gate settings, or an error when the marker is invalid. */
 export declare function reviewerBinding(workspace: string): ReviewApprovalBinding | undefined;
 /** One review unit: a level-2 section covering every checked task in it, or a single task. */

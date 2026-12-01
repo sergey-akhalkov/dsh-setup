@@ -27,7 +27,7 @@ import { readInvolvement, readInvolvementResult, writeInvolvement } from './invo
 import { Journal, MAX_RECORD_BYTES, toolResultText, workflowsDirectory, } from './journal.js';
 import { LaneRootStoreError, laneRootOfChild, laneRootStoreRoot, linkedWorktreeRoot, markLaneRootLive, releaseLaneRoot, releaseLaneRootByChild, reserveLaneRoot, reserveLaneRootWhenFree, } from './lane-roots.js';
 import { writeProgressNote } from './notes.js';
-import { checkpointGateIssue, parityLoadIssues, portableTaskReview, readParityReport, readPortableApproval, resolveVerifySettings, retiredGateIssue, reviewerBinding, shippedParityReportPath, taskReviewCompletion, withVerifySettings, } from './parity.js';
+import { bindingAcceptsProvider, checkpointGateIssue, parityLoadIssues, portableTaskReview, readParityReport, readPortableApproval, resolveVerifySettings, retiredGateIssue, reviewerBinding, shippedParityReportPath, taskReviewCompletion, withVerifySettings, } from './parity.js';
 import { registerActiveRunsContext } from './prompt.js';
 import { issueCompletionReceipt, listReceipts } from './receipts.js';
 import { definitionsRegistry } from './registry.js';
@@ -8989,7 +8989,7 @@ export function apply(ctx, config = {}) {
             return false;
         }
         const target = record.target ?? {};
-        if (binding?.provider !== undefined && target.provider !== binding.provider)
+        if (!bindingAcceptsProvider(binding, target.provider))
             return false;
         if (binding?.model !== undefined && target.model !== binding.model)
             return false;

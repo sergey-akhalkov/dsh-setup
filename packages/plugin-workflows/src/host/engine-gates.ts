@@ -20,6 +20,7 @@ import {
   serialDecisionPath,
 } from './notes.js'
 import {
+  bindingAcceptsProvider,
   type ReviewUnit,
   type ReviewUnitRun,
   type ReviewUnitSettlement,
@@ -273,7 +274,7 @@ async function taskReviewRecord(
       failureClass?: string
       target: { provider: string; model?: string }
     }
-    if (binding?.provider !== undefined && record.target.provider !== binding.provider) continue
+    if (!bindingAcceptsProvider(binding, record.target.provider)) continue
     if (binding?.model !== undefined && record.target.model !== binding.model) continue
     matches.push({
       time: record.time,

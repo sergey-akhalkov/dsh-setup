@@ -361,7 +361,12 @@ describe('owned task-review decisions', () => {
 
 describe('owned checkpoint decisions', () => {
   it('covers a live lane by the fingerprint saved before its scope was redacted', () => {
-    const live = { id: 'a', owner: 'lane-a', scope: ['/workspace/src/a.ts'], mode: 'write' as const }
+    const live = {
+      id: 'a',
+      owner: 'lane-a',
+      scope: ['/workspace/src/a.ts'],
+      mode: 'write' as const,
+    }
     const issue = checkpointCloseIssue({
       record: {
         checkpoint: 'checkpoint-1-aaaaaaaa',
@@ -2320,6 +2325,18 @@ describe('owned task-review definition', () => {
         })
       ).ok,
     ).toBe(true)
+    // A list marker accepts any listed provider, the configured fallback included.
+    await writeFile(
+      marker,
+      JSON.stringify({
+        version: 1,
+        archiveGate: true,
+        taskRule: 'task-review',
+        reviewerProvider: ['spawn', 'codex-subagent'],
+      }),
+      'utf8',
+    )
+    expect(taskReviewCoverage(workspace, 'auth').ok).toBe(true)
     await writeFile(
       marker,
       JSON.stringify({
@@ -2369,6 +2386,18 @@ describe('owned task-review definition', () => {
         archiveGate: true,
         taskRule: 'task-review',
         reviewerModel: '/tmp/reviewer',
+      },
+      {
+        version: 1,
+        archiveGate: true,
+        taskRule: 'task-review',
+        reviewerProvider: [],
+      },
+      {
+        version: 1,
+        archiveGate: true,
+        taskRule: 'task-review',
+        reviewerProvider: ['spawn', 42],
       },
     ]) {
       await writeFile(marker, JSON.stringify(malformed), 'utf8')

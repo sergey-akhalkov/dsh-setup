@@ -7,7 +7,7 @@ import { isInside } from './fs-change.js';
 import { evaluateLaneParity, evaluateProgressParity } from './gates.js';
 import { defaultGit, worktreeDigest } from './git.js';
 import { notePathFor, readProgressNote, readSerialDecisions, serialDecisionPath, } from './notes.js';
-import { reviewerBinding, taskReviewCoverage, } from './parity.js';
+import { bindingAcceptsProvider, reviewerBinding, taskReviewCoverage, } from './parity.js';
 import { concentratedClassText } from './review.js';
 import { checkedTaskIds, heldSerialTail, numberedTasks, sectionSelectable, sectionSelector, taskLanes, taskSections, unfinishedPreambleTasks, } from './tasks.js';
 import { normalizedWorkspacePath } from './write-attribution.js';
@@ -175,7 +175,7 @@ async function taskReviewRecord(workspace, change, taskId, verdicts) {
         if (!recordApprovesTask(value, change, rule, ['PASS', 'FINDINGS', 'ERROR']))
             continue;
         const record = value;
-        if (binding?.provider !== undefined && record.target.provider !== binding.provider)
+        if (!bindingAcceptsProvider(binding, record.target.provider))
             continue;
         if (binding?.model !== undefined && record.target.model !== binding.model)
             continue;

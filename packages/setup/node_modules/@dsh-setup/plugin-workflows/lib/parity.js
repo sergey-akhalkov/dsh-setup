@@ -514,6 +514,10 @@ export function readPortableApproval(workspace, change, taskId) {
         return undefined;
     }
 }
+/** Whether the marker accepts a provider; an unset marker accepts every one. */
+export function bindingAcceptsProvider(binding, provider) {
+    return binding?.providers === undefined || binding.providers.includes(String(provider));
+}
 /** The marker-pinned reviewer and archive-gate settings, or an error when the marker is invalid. */
 export function reviewerBinding(workspace) {
     let raw;
@@ -569,18 +573,27 @@ export function reviewerBinding(workspace) {
             }
         }
     }
-    const provider = raw.reviewerProvider;
-    const model = raw.reviewerModel;
-    if (provider !== undefined &&
-        (typeof provider !== 'string' || provider.trim() === '' || hasMachinePath(provider))) {
-        return { invalid: 'reviewerProvider must be a clean provider name' };
+    const rawProviders = raw.reviewerProvider;
+    const providerList = rawProviders === undefined
+        ? []
+        : typeof rawProviders === 'string'
+            ? [rawProviders]
+            : Array.isArray(rawProviders)
+                ? rawProviders.filter((entry) => typeof entry === 'string')
+                : [];
+    if (rawProviders !== undefined &&
+        (providerList.length === 0 ||
+            (Array.isArray(rawProviders) && providerList.length !== rawProviders.length) ||
+            providerList.some((entry) => entry.trim() === '' || hasMachinePath(entry)))) {
+        return { invalid: 'reviewerProvider must be a clean provider name or a list of them' };
     }
+    const model = raw.reviewerModel;
     if (model !== undefined &&
         (typeof model !== 'string' || model.trim() === '' || hasMachinePath(model))) {
         return { invalid: 'reviewerModel must be a clean model name' };
     }
     return {
-        ...(provider === undefined ? {} : { provider }),
+        ...(providerList.length === 0 ? {} : { providers: providerList }),
         ...(model === undefined ? {} : { model }),
         archiveGate: raw.archiveGate,
         ...(raw.taskRule === undefined ? {} : { taskRule: raw.taskRule }),
@@ -679,7 +692,7 @@ export function portableTaskReview(workspace, change, task, rule, reviewer) {
         if (record.verdict !== 'PASS')
             mismatch.push(`verdict ${String(record.verdict)}`);
         const target = record.target ?? {};
-        if (reviewer?.provider !== undefined && target.provider !== reviewer.provider) {
+        if (!bindingAcceptsProvider(reviewer, target.provider)) {
             mismatch.push(`target provider "${String(target.provider)}"`);
         }
         if (reviewer?.model !== undefined && target.model !== reviewer.model) {
