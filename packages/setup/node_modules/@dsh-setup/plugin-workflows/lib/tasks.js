@@ -117,7 +117,7 @@ export function taskLanes(markdown) {
                 // The declaration starts the group, optionally after lane metadata
                 // ("lane 1,", "`mode: write`,", a resource token); backticked metadata
                 // before the keyword must not hide the list.
-                const clause = /^\(\s*(?:[^()`]*,\s*)?(?:owns|owned|owning)\b\s*:?\s*(?:files?:)?\s*`/iu.exec(text);
+                const clause = /^\(\s*(?:[^(),]+,\s*)?(?:owns|owned|owning)\b\s*:?\s*(?:files?:)?\s*`/iu.exec(text);
                 if (clause === null || !outsideBackticks(text, clause.index))
                     continue;
                 const keyword = /(?:owns|owned|owning)\b/iu.exec(clause[0]);
@@ -132,18 +132,21 @@ export function taskLanes(markdown) {
                 // "(formerly owned by X)" must not shadow "— owns `A`, `B`". Every match
                 // is examined, so a quoted `owns` field never hides the real clause.
                 const bareSource = title.replace(/\([^()]*\)/gu, (group) => ' '.repeat(group.length));
-                // A bare declaration needs an explicit boundary (start, dash, colon,
-                // semicolon): "locally owned `Packet`" in prose is not a clause.
-                const barePattern = /(?:^|[—–:;])\s*(?:owns|owned|owning)\b\s*:?\s*(?:files?:)?\s*`/giu;
-                for (const bare of bareSource.matchAll(barePattern)) {
-                    const at = bare.index ?? -1;
-                    if (at < 0 || !outsideBackticks(bareSource, at))
-                        continue;
-                    ownsAt = at;
-                    ownsEnd = title.indexOf(')', at);
+                // A bare `owns` may follow whitespace or a dash; "owned"/"owning" need an
+                // explicit boundary so the prose "locally owned X" is not a clause.
+                const barePatterns = [
+                    /(^|[\s—–:;-])owns\b\s*:?\s*(?:files?:)?\s*`/giu,
+                    /(^|[—–:;])\s*(?:owned|owning)\b\s*:?\s*(?:files?:)?\s*`/giu,
+                ];
+                const bare = barePatterns
+                    .flatMap((pattern) => [...bareSource.matchAll(pattern)])
+                    .filter((match) => outsideBackticks(bareSource, match.index ?? -1))
+                    .sort((left, right) => (left.index ?? 0) - (right.index ?? 0))[0];
+                if (bare !== undefined && bare.index !== undefined) {
+                    ownsAt = bare.index;
+                    ownsEnd = title.indexOf(')', ownsAt);
                     if (ownsEnd < 0)
                         ownsEnd = title.length;
-                    break;
                 }
             }
             for (const match of title.matchAll(/`([^`]+)`/gu)) {

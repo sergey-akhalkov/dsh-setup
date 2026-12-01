@@ -591,7 +591,7 @@ async function laneWorkerCall(change, lane, sharedResources, options) {
         return rel === '' || rel.startsWith('..') || /^[A-Za-z]:[\\/]|^\//u.test(rel) ? '[path]' : rel;
     };
     const headingTitle = redactLanePaths(lane.title);
-    const owned = lane.owned.length === 0 ? 'the heading' : lane.owned.map(ownedPath).join(', ');
+    const owned = lane.owned.length === 0 ? 'the heading' : redactLanePaths(lane.owned.map(ownedPath).join(', '));
     const sibling = `${leadParent}/../${worktree}`;
     const relativeCheckout = relative(options.sessionCwd, sibling).replaceAll('\\', '/');
     const leadRelative = relative(options.sessionCwd, options.leadRoot).replaceAll('\\', '/') || '.';
