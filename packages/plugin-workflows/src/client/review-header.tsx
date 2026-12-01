@@ -537,7 +537,23 @@ export function ReviewsControl(props: {
                                   aria-controls={detailId}
                                   onClick={() => {
                                     hoverOpenedRef.current = false
-                                    setExpandedKey(expanded ? undefined : key)
+                                    const next = expanded ? undefined : key
+                                    setExpandedKey(next)
+                                    // Move focus into the opened detail so the row
+                                    // keeps no focus ring while it is expanded.
+                                    if (next !== undefined) {
+                                      queueMicrotask(() => {
+                                        const menu = menuRef.current
+                                        if (menu === null) return
+                                        for (const detail of menu.querySelectorAll<HTMLElement>(
+                                          '.dsh-wf-reviews-detail',
+                                        )) {
+                                          if (detail.hasAttribute('hidden')) continue
+                                          detail.focus()
+                                          return
+                                        }
+                                      })
+                                    }
                                   }}
                                 >
                                   {statusDot(entry)}
@@ -595,6 +611,7 @@ export function ReviewsControl(props: {
                                 className="dsh-wf-reviews-detail"
                                 aria-label={row.title}
                                 hidden={!expanded}
+                                tabIndex={-1}
                               >
                                 {row.summary === undefined ? null : (
                                   <p className="dsh-wf-reviews-summary">{row.summary}</p>

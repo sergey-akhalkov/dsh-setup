@@ -14911,7 +14911,21 @@ window.__ModuleLoader__.load({
                                 "aria-controls": detailId,
                                 onClick: () => {
                                   hoverOpenedRef.current = false;
-                                  setExpandedKey(expanded ? void 0 : key);
+                                  const next = expanded ? void 0 : key;
+                                  setExpandedKey(next);
+                                  if (next !== void 0) {
+                                    queueMicrotask(() => {
+                                      const menu = menuRef.current;
+                                      if (menu === null) return;
+                                      for (const detail of menu.querySelectorAll(
+                                        ".dsh-wf-reviews-detail"
+                                      )) {
+                                        if (detail.hasAttribute("hidden")) continue;
+                                        detail.focus();
+                                        return;
+                                      }
+                                    });
+                                  }
                                 },
                                 children: [
                                   statusDot(entry),
@@ -14971,6 +14985,7 @@ window.__ModuleLoader__.load({
                               className: "dsh-wf-reviews-detail",
                               "aria-label": row.title,
                               hidden: !expanded,
+                              tabIndex: -1,
                               children: [
                                 row.summary === void 0 ? null : /* @__PURE__ */ (0, import_jsx_runtime13.jsx)("p", { className: "dsh-wf-reviews-summary", children: row.summary }),
                                 row.classes === void 0 ? null : /* @__PURE__ */ (0, import_jsx_runtime13.jsx)("p", { className: "dsh-wf-reviews-classes", children: row.classes }),
