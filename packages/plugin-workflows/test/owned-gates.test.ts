@@ -1814,6 +1814,22 @@ describe('review-round plan-gate regressions', () => {
       ...extra,
     })
 
+  it('redacts every absolute path in the rendered worker call', async () => {
+    const decision = await gate(
+      await workspace(
+        `# Tasks
+
+## 1. Inspect (owns \`src/build.ts\`)
+
+- [ ] 1.1 Inspect task
+`,
+      ),
+    )
+    const steer = decision.steer ?? ''
+    // The steer is a payload boundary: no absolute path may survive it.
+    expect(steer).not.toMatch(/[A-Za-z]:[\\/]/u)
+  })
+
   it('refuses an overlapping pair in either heading order', async () => {
     for (const plan of [
       `# Tasks
