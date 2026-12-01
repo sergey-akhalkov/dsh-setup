@@ -127,6 +127,6 @@ is synced, drop that pending requirement only because the replacement carries th
 open count, settled fallback, and visible compact-width count. Existing live clients ignore the
 unknown `settled` array.
 
-## Deferred — durable rollback hardening
+## Deferred — rollback recovery across a plugin reload
 
-The review panel change owns the approval rollback for a failed publication (created approvals removed, replaced approvals restored, terminal ERROR preserved, a fenced producer's evidence suppressed). Two deeper hardening items are deferred to a follow-up change because they need a host-local producer registry that survives a plugin reload: (1) restoring a replaced approval only while its producer remains valid, with the previous producer's identity carried in host-local rollback metadata; (2) retaining an unresolved restore or removal across a plugin reload and retrying it with capped backoff. Until then the scheduler retries a locked rollback while the plugin process lives and leaves the staged `.orig` copy on disk for recovery after a reload.
+This change owns the in-process approval rollback: a failed publication removes the approvals it created, restores a replaced approval only while its producer remains valid (the previous producer is tracked in host-local rollback metadata during the process), keeps the terminal ERROR, and retries a locked rollback with capped backoff until it succeeds or a successor owns the path. Deferred to a follow-up change: carrying an unresolved rollback and its staged `.orig` copy across a plugin reload, because that needs a persisted registry; until then a reload leaves the staged copy on disk for recovery and the in-process retries stop.
