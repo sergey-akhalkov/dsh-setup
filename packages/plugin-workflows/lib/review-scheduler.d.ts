@@ -108,6 +108,8 @@ export declare class ReviewScheduler {
     private readonly liveByRun;
     /** Runs fenced by a completed-soft settlement; their late verdict is discarded. */
     private readonly fenced;
+    /** The portable approvals each attempt wrote, kept for a late fence. */
+    private readonly attemptApprovals;
     private readonly recordLocks;
     /**
      * Fence a run that settled without its review (completed-soft): a queued

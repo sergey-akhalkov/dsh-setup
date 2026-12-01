@@ -293,6 +293,8 @@ export class ReviewScheduler {
   private readonly liveByRun = new Map<string, WorkflowRun>()
   /** Runs fenced by a completed-soft settlement; their late verdict is discarded. */
   private readonly fenced = new Set<string>()
+  /** The portable approvals each attempt wrote, kept for a late fence. */
+  private readonly attemptApprovals = new Map<string, readonly string[]>()
   private readonly recordLocks = new Map<string, Promise<void>>()
 
   /**
@@ -305,7 +307,7 @@ export class ReviewScheduler {
     this.fenced.add(runId)
     const entry = this.admitted.get(runId)
     if (entry === undefined) return
-    void this.discardFencedRecord(entry, [])
+    void this.discardFencedRecord(entry, this.attemptApprovals.get(runId) ?? [])
     if (entry.started) return
     void this.queue.cancel(entry.file.id).catch(() => undefined)
   }
@@ -548,6 +550,12 @@ export class ReviewScheduler {
         // authoritative: never deliver the verdict it removed.
         const fenced = this.fenced.has(entry.run.id)
         this.fenced.delete(entry.run.id)
+        if (fenced) {
+          // A fence that lands during the final queue write never reached the
+          // publish cleanup: remove only the approvals this attempt wrote.
+          void this.discardFencedRecord(entry, this.attemptApprovals.get(entry.run.id) ?? [])
+        }
+        this.attemptApprovals.delete(entry.run.id)
         const settled = fenced ? undefined : this.lastSettled.get(entry.run.id)
         // A quarantined run keeps its slot, key, live dedupe entry, and
         // snapshot until teardown confirms; the quarantine callback releases
@@ -1231,6 +1239,9 @@ export class ReviewScheduler {
           ? 'completed'
           : 'failed'
     this.rememberSettled(entry, state, result, new Date(now).toISOString())
+    if (result.approvalPaths !== undefined) {
+      this.attemptApprovals.set(entry.run.id, result.approvalPaths)
+    }
     return result
   }
 
