@@ -281,7 +281,7 @@ export const EN: Record<string, string> = {
   'panel.copy': 'Copy',
   'panel.copied': 'Copied',
   'panel.dismiss': 'Dismiss review',
-  'panel.clear': 'Clear finished',
+  'panel.clear': 'Clear',
   'panel.stop': 'Stop review',
   'panel.group.live': 'Live',
   'panel.group.due': 'Due',
