@@ -210,7 +210,7 @@ describe('always-on contract budget', () => {
       /\s+/g,
       ' ',
     )
-    expect(claims).toContain('The workflow owns the review close')
+    expect(claims).toContain('the workflow owns the review close')
     expect(claims).toContain('records remain')
   })
 
@@ -251,7 +251,7 @@ describe('always-on contract budget', () => {
     expect(delegation).toContain('lanes, owners, and scopes')
     expect(delegation).toContain('before the first edit')
     expect(delegation).toContain('in the written plan')
-    expect(delegation).toContain('updates that plan at each checkpoint')
+    expect(delegation).toContain('updates the plan at each checkpoint')
     expect(delegation).toContain('one tagged worker per other independent lane')
     expect(delegation).toContain('verify in a fresh context')
   })

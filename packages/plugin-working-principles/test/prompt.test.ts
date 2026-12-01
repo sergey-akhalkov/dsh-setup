@@ -125,7 +125,7 @@ describe('effective defaultOnPending in the working contract', () => {
     expect(normalized).toContain('Stopped, done, one-line, and single-turn requests adopt nothing')
     expect(normalized).toContain('if only one operational option is viable, state it and take it')
     expect(normalized).toContain('records lanes, owners, and scopes in the written plan')
-    expect(normalized).toContain('updates that plan at each checkpoint')
+    expect(normalized).toContain('updates the plan at each checkpoint')
     expect(normalized).toContain('lifecycle behavior, or acceptance scenario')
     expect(normalized).toContain('tests needed for the agreed result')
     expect(normalized).toContain('Do not edit in plan mode')
@@ -158,8 +158,7 @@ describe('effective defaultOnPending in the working contract', () => {
     // direct observing that handle, not reporting failure or relaunching the check.
     expect(assembled).toContain('while a timed-out handle runs')
     expect(assembled).toContain('observe it and never relaunch')
-    expect(assembled).toContain(
-      'its background result leaves the gate unmet until a foreground retry',
-    )
+    expect(assembled).toContain('one foreground retry with enough timeout')
+    expect(assembled).toContain('report the unmet gate')
   })
 })

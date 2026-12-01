@@ -207,9 +207,11 @@ automatically; never hand-write or edit `lib/client.js`. Entry candidates in ord
 `src/client/index.tsx`, `index.ts`, `index.jsx`, `index.js`.
 
 Definition of done for a plugin change: `pnpm build` leaves `git diff` clean after committing,
-`pnpm gen:check` passes, `pnpm typecheck`, `pnpm lint`, `pnpm test`, and `pnpm validate:repo` pass,
-new behavior is covered by a test, `locale/en.json` describes the plugin for the market card, and the
-root `README.md` plugin row reflects the plugin's current name, role, and behavior.
+`pnpm gen:check` passes, the scoped checks pass (`pnpm exec biome check` on the touched files and
+`pnpm exec vitest run packages/plugin-<name>/test`), and `pnpm validate:repo` passes. A shared-code
+handoff or the release runs the full `pnpm check`; a configured foreground command outranks either
+cadence. Also: new behavior is covered by a test, `locale/en.json` describes the plugin for the market
+card, and the root `README.md` plugin row reflects the plugin's current name, role, and behavior.
 
 ## Plugin development loop (link a workspace package)
 
