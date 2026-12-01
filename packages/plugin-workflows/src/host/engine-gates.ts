@@ -696,6 +696,13 @@ function quotedArg(text: string): string {
   return text.replace(/"/gu, "'")
 }
 
+/** A steer never prints an absolute machine path: it becomes `[path]`. */
+function redactLanePaths(text: string): string {
+  return text
+    .replace(/[A-Za-z]:[\\/][^\s'`)]+/gu, '[path]')
+    .replace(/(^|[\s`'"(])\/[^\s'`)]+/gu, '$1[path]')
+}
+
 /**
  * One ready-to-paste worker call for a lane. It carries exactly one plan tag in
  * its description, a `cwd` that exists once the printed checkout ran, a sibling
@@ -717,11 +724,12 @@ function laneWorkerCall(
   const ownedPath = (path: string): string => {
     if (!/^[A-Za-z]:[\\/]/u.test(path) && !path.startsWith('/')) return path
     const rel = relative(options.leadRoot, path).replaceAll('\\', '/')
-    return rel === '' || rel.startsWith('..') ? '[path]' : rel
+    // `path.relative` returns an absolute path across Windows drives.
+    return rel === '' || rel.startsWith('..') || /^[A-Za-z]:[\\/]|^\//u.test(rel)
+      ? '[path]'
+      : rel
   }
-  const headingTitle = lane.title
-    .replace(/[A-Za-z]:[\\/][^\s'`)]+/gu, '[path]')
-    .replace(/(^|[\s`'"(])\/[^\s'`)]+/gu, '$1[path]')
+  const headingTitle = redactLanePaths(lane.title)
   const owned = lane.owned.length === 0 ? 'the heading' : lane.owned.map(ownedPath).join(', ')
   const sibling = `${options.leadRoot.replace(/[\\/]+$/u, '')}/../${worktree}`
   const relativeCheckout = relative(options.sessionCwd, sibling).replaceAll('\\', '/')
@@ -1088,7 +1096,9 @@ function laneAssignmentSteer(
   if (overlap !== undefined) {
     const left = overlap.left.owned.join(', ')
     const right = overlap.right.owned.join(', ')
-    return `rule "lane-assignment": the headings "${overlap.left.title}" and "${overlap.right.title}" overlap in change "${change}" (${left} vs ${right}); overlapping writes are not parallel work. Merge them into one heading (a shared resource: does not resolve overlapping writes) before dispatching a worker.`
+    return redactLanePaths(
+      `rule "lane-assignment": the headings "${overlap.left.title}" and "${overlap.right.title}" overlap in change "${change}" (${left} vs ${right}); overlapping writes are not parallel work. Merge them into one heading (a shared resource: does not resolve overlapping writes) before dispatching a worker.`,
+    )
   }
   const lines = [
     `rule "lane-assignment": lane assignment is missing in change "${change}": ${String(decision.lanes?.length ?? 0)} unassigned non-serial lane(s) with owned paths and unchecked tasks; this turn ticked a task or changed implementation files, and no live tagged worker covers them.`,
