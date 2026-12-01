@@ -772,8 +772,13 @@ function scopeSegments(path) {
         .filter((part) => part !== '' && part !== '.');
     const normalized = [];
     for (const part of parts) {
-        if (part === '..')
-            normalized.pop();
+        // A parent segment keeps its identity: `../tools/a.ts` is not `tools/a.ts`.
+        if (part === '..') {
+            if (normalized.length > 0 && normalized[normalized.length - 1] !== '..')
+                normalized.pop();
+            else
+                normalized.push('..');
+        }
         else
             normalized.push(part);
     }
