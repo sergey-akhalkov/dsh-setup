@@ -949,6 +949,11 @@ export class ReviewScheduler {
             await unlink(temporary).catch(() => undefined)
           })
       }
+      if (!restored.has(restore.path)) {
+        // A readable but write-locked destination must not drop the prior bytes:
+        // keep the staged copy and retry the restore under the approval lock.
+        this.holdPendingRestore(entry.workspace, restore, approvalTime)
+      }
     }
     for (const relative of approvalPaths) {
       // A replaced approval is never deleted: its restore may still succeed or
