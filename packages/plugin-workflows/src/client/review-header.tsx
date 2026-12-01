@@ -848,9 +848,7 @@ const PANEL_CSS = `
 }
  .dsh-wf-reviews-dot[data-status='running'],
 .dsh-wf-reviews-dot[data-status='starting'] {
-  background: transparent;
-  box-shadow: inset 0 0 0 1.5px currentColor;
-  color: var(--dsw-alias-label-tertiary);
+  color: var(--dsw-alias-state-business-primary);
 }
 .dsh-wf-reviews-dot[data-status='waiting'] {
   background: transparent;

@@ -45,9 +45,7 @@ pnpm validate:repo
 pnpm dogfood                 # Windows: verify install.ps1 against a copy of the live desktop profile
 ```
 
-An intermediate commit and a plugin-only handoff run the narrow checks; one full `pnpm check` is the
-shared-code and release gate. A configured foreground command outranks. A later change needs a fresh gate; a
-verdict-only round runs nothing. `.github/workflows/validate.yml` runs on a push to `main`, a PR, or
+An intermediate commit and a plugin-only handoff run the narrow checks; one full `pnpm check` is the release gate. A configured foreground command outranks. `.github/workflows/validate.yml` runs on a push to `main`, a PR, or
 dispatch; a lane branch without a PR runs no CI, so its local checks are authoritative.
 **Never build while a live review runs**: the dev host reloads the rebuilt plugin, interrupts its
 runs (`host process ended`), and drops the review gate. Batch fixes, build once, then review, and
@@ -129,8 +127,7 @@ edit. Detail: [docs/contributing.md](docs/contributing.md#change-dsh-support).
 
 ## 8. Release
 
-**A push to `main` is not a release request: release only when the owner asks; local checks
-passing is enough.** Batch releases: verify all changes first, then one release at end, never per change. One version; the tag must be exactly `v<version>`:
+**A push to `main` is not a release request: release only when the owner asks.** Batch releases: verify all changes first, then one release at end, never per change. One version; the tag must be exactly `v<version>`:
 `pnpm release:prepare --version X.Y.Z`, `pnpm build`, `pnpm validate`, `git diff --exit-code`,
 `pnpm gen:check`, commit the bump, tag, push.
 Detail: [docs/releasing.md](docs/releasing.md).
@@ -207,6 +204,7 @@ local reproduction: [docs/contributing.md](docs/contributing.md#ci-gate-what-blo
   Use `pnpm dogfood`; the owner installs from an external PowerShell with the app closed.
 - **Develop in the Web dev host** (`pnpm dev`): plugin edits apply live and the dev profile mirrors the
   Desktop one, so verify there; never restart or reload that host from a session.
+- **UI follows the house palette**: copy the nearest shipped control's tokens, sizes, and fonts; invent none.
 - **Do not combine** the setup bundle with an individual plugin bundle for the same plugin.
 - On Windows the DSH CLI is usually a `.cmd` shim; `DSH_CLI` is a command line, and child stdin is not
   interactive.
