@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { readFile, unlink } from 'node:fs/promises'
+import { readFile, unlink, writeFile } from 'node:fs/promises'
 import { reviewStoreOf } from './definitions.js'
 import { reviewDigest } from './evidence.js'
 import {
@@ -296,7 +296,11 @@ export class ReviewScheduler {
   /** The portable approvals each attempt wrote, kept for a late fence. */
   private readonly attemptApprovals = new Map<
     string,
-    { readonly paths: readonly string[]; readonly time?: string }
+    {
+      readonly paths: readonly string[]
+      readonly time?: string
+      readonly restores?: ReadonlyArray<{ readonly path: string; readonly content: string }>
+    }
   >()
   private readonly recordLocks = new Map<string, Promise<void>>()
 
@@ -311,7 +315,13 @@ export class ReviewScheduler {
     const entry = this.admitted.get(runId)
     if (entry === undefined) return
     const written = this.attemptApprovals.get(runId)
-    void this.discardFencedRecord(entry, written?.paths ?? [], written?.time)
+    void this.discardFencedRecord(
+      entry,
+      written?.paths ?? [],
+      written?.time,
+      false,
+      written?.restores ?? [],
+    )
     if (entry.started) return
     void this.queue.cancel(entry.file.id).catch(() => undefined)
   }
@@ -341,9 +351,16 @@ export class ReviewScheduler {
     approvalPaths: readonly string[] = [],
     approvalTime?: string,
     onlyApprovals = false,
+    restores: ReadonlyArray<{ readonly path: string; readonly content: string }> = [],
   ): Promise<void> {
     await this.withRecordLock(this.recordKey(entry), async () => {
-      await this.discardFencedRecordUnlocked(entry, approvalPaths, approvalTime, onlyApprovals)
+      await this.discardFencedRecordUnlocked(
+        entry,
+        approvalPaths,
+        approvalTime,
+        onlyApprovals,
+        restores,
+      )
     })
   }
 
@@ -352,6 +369,7 @@ export class ReviewScheduler {
     approvalPaths: readonly string[] = [],
     approvalTime?: string,
     onlyApprovals = false,
+    restores: ReadonlyArray<{ readonly path: string; readonly content: string }> = [],
   ): Promise<void> {
     // The publisher may write a store that differs from the workflow id: a
     // change-intake run publishes into the spec-review store.
@@ -410,7 +428,22 @@ export class ReviewScheduler {
     if (!onlyApprovals) {
       await removeIfOwned(`.dsh/workflows/records/${store}/${entry.change}/${suffix}`, true)
     }
-    for (const relative of approvalPaths) await removeIfOwned(relative, false, approvalTime)
+    // A replaced approval is restored byte-for-byte; only the approvals this
+    // publication created are removed, so a failed section never loses prior
+    // evidence.
+    const restored = new Set(restores.map((restore) => restore.path))
+    for (const restore of restores) {
+      if (!approvalPaths.includes(restore.path)) continue
+      const target = await containedRecordTarget(entry.workspace, restore.path).catch(
+        () => undefined,
+      )
+      if (target === undefined) continue
+      await writeFile(target, restore.content, 'utf8').catch(() => undefined)
+    }
+    for (const relative of approvalPaths) {
+      if (restored.has(relative)) continue
+      await removeIfOwned(relative, false, approvalTime)
+    }
   }
 
   /** The live review of this workflow run, regardless of current input changes. */
@@ -572,7 +605,13 @@ export class ReviewScheduler {
           // A fence that lands during the final queue write never reached the
           // publish cleanup: remove only the approvals this attempt wrote.
           const written = this.attemptApprovals.get(entry.run.id)
-          void this.discardFencedRecord(entry, written?.paths ?? [], written?.time)
+          void this.discardFencedRecord(
+            entry,
+            written?.paths ?? [],
+            written?.time,
+            false,
+            written?.restores ?? [],
+          )
         }
         this.attemptApprovals.delete(entry.run.id)
         const settled = fenced ? undefined : this.lastSettled.get(entry.run.id)
@@ -1181,12 +1220,19 @@ export class ReviewScheduler {
         result.approvalPaths,
         result.approvalTime,
         result.record?.verdict === 'ERROR',
+        result.approvalRestores ?? [],
       )
     }
     // The fence can land while the record is being verified/written; remove
     // any surviving PASS for the settled run before reporting completion.
     if (this.fenced.has(entry.run.id)) {
-      await this.discardFencedRecord(entry, result.approvalPaths, result.approvalTime)
+      await this.discardFencedRecord(
+        entry,
+        result.approvalPaths,
+        result.approvalTime,
+        false,
+        result.approvalRestores ?? [],
+      )
       await this.queue.complete(entry, 'discarded')
       return
     }
@@ -1275,6 +1321,7 @@ export class ReviewScheduler {
       this.attemptApprovals.set(entry.run.id, {
         paths: result.approvalPaths,
         ...(result.approvalTime === undefined ? {} : { time: result.approvalTime }),
+        ...(result.approvalRestores === undefined ? {} : { restores: result.approvalRestores }),
       })
     }
     return result

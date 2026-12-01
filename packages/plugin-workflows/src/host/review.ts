@@ -1399,6 +1399,8 @@ export interface ReviewRunResult {
   readonly approvalPaths?: readonly string[]
   /** The publication time stamped into those approvals. */
   readonly approvalTime?: string
+  /** The approvals this publication replaced, with their original bytes. */
+  readonly approvalRestores?: ReadonlyArray<{ readonly path: string; readonly content: string }>
 }
 
 /**
@@ -2892,6 +2894,7 @@ export async function publishReviewOutcome(
   // The approvals this publication writes, so a later fence removes only them.
   let approvalPaths: string[] | undefined
   let approvalTime: string | undefined
+  let approvalRestores: Array<{ path: string; content: string }> | undefined
   if (input.cancelled?.() === true) {
     return {
       run: settleStep(input.run, input.step.id, 'failed', {
@@ -2953,6 +2956,7 @@ export async function publishReviewOutcome(
     const approved =
       published.section === undefined ? [published.taskId] : (published.taskIds ?? [])
     const writtenApprovals: string[] = []
+    const restores: Array<{ path: string; content: string }> = []
     if (approved.length === 0 || approved.some((taskId) => taskId === undefined)) {
       return await writeErrorRecord(
         input,
@@ -2975,6 +2979,12 @@ export async function publishReviewOutcome(
       ) {
         continue
       }
+      const relative = portableApprovalPath(published.change, taskId)
+      // Remember a replaced approval's bytes so a failed publication restores
+      // the previous evidence instead of deleting it.
+      const previous = await readFile(join(input.context.workspace, relative), 'utf8').catch(
+        () => undefined,
+      )
       const approval = await writePortable(input.context.workspace, { ...published, taskId })
       if (!approval.ok) {
         const failure = await writeErrorRecord(
@@ -2990,9 +3000,11 @@ export async function publishReviewOutcome(
           ...(writtenApprovals.length === 0
             ? {}
             : { approvalPaths: writtenApprovals, approvalTime: published.time }),
+          ...(restores.length === 0 ? {} : { approvalRestores: restores }),
         }
       }
-      writtenApprovals.push(portableApprovalPath(published.change, taskId))
+      writtenApprovals.push(relative)
+      if (previous !== undefined) restores.push({ path: relative, content: previous })
     }
     if (writtenApprovals.length > 0) {
       // The result names what this publication wrote: a later fence removes only
@@ -3000,6 +3012,7 @@ export async function publishReviewOutcome(
       approvalPaths = writtenApprovals
       approvalTime = published.time
     }
+    if (restores.length > 0) approvalRestores = restores
   }
   const writeLocal =
     input.writeLocal ??
@@ -3018,6 +3031,7 @@ export async function publishReviewOutcome(
       ...(approvalPaths === undefined
         ? {}
         : { approvalPaths, ...(approvalTime === undefined ? {} : { approvalTime }) }),
+      ...(approvalRestores === undefined ? {} : { approvalRestores }),
     }
   }
   const settled = await settleFromRecord(input, published, local.path, now)
@@ -3032,6 +3046,7 @@ export async function publishReviewOutcome(
       : { record: settled.settled.record, recordPath: settled.settled.recordPath }),
     ...(approvalPaths === undefined ? {} : { approvalPaths }),
     ...(approvalTime === undefined ? {} : { approvalTime }),
+    ...(approvalRestores === undefined ? {} : { approvalRestores }),
   }
 }
 

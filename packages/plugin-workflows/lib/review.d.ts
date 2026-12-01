@@ -420,6 +420,11 @@ export interface ReviewRunResult {
     readonly approvalPaths?: readonly string[];
     /** The publication time stamped into those approvals. */
     readonly approvalTime?: string;
+    /** The approvals this publication replaced, with their original bytes. */
+    readonly approvalRestores?: ReadonlyArray<{
+        readonly path: string;
+        readonly content: string;
+    }>;
 }
 /**
  * The authoritative record fingerprint captured immediately before a review's
