@@ -142,6 +142,14 @@ describe('task ids', () => {
     )
     expect(trailingVerb[0]?.owned).toEqual(['BUILD_ID', 'src/build.ts'])
     // A compound adjective "client-owned" is prose, not a declaration.
+    const owned = taskLanes(
+      '# Tasks\n\n## 1. Version (owned files: `VERSION`)\n\n- [ ] 1.1 Bump\n',
+    )
+    expect(owned[0]?.owned).toEqual(['VERSION'])
+    const adjectival = taskLanes(
+      '# Tasks\n\n## 1. Encode (our own `Packet`) in `src/a.ts`\n\n- [ ] 1.1 A\n\n## 2. Decode (our own `Packet`) in `src/b.ts`\n\n- [ ] 2.1 B\n',
+    )
+    expect(adjectival.map((lane) => lane.owned)).toEqual([['src/a.ts'], ['src/b.ts']])
     const compound = taskLanes(
       '# Tasks\n\n## 1. Encode the client-owned `Packet` in `src/a.ts`\n\n- [ ] 1.1 A\n\n## 2. Decode the client-owned `Packet` in `src/b.ts`\n\n- [ ] 2.1 B\n',
     )

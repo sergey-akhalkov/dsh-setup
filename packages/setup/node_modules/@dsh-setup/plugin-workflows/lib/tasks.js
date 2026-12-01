@@ -113,14 +113,19 @@ export function taskLanes(markdown) {
             let ownsEnd = -1;
             for (const group of title.matchAll(/\([^()]*\)/gu)) {
                 const text = group[0];
-                const at = text.search(/\bowns?\b/iu);
+                const at = text.search(/\b(?:owns|owned|owning)\b/iu);
                 if (at < 0 || !outsideBackticks(text, at))
+                    continue;
+                // A declaration needs a backticked filename after the keyword; a
+                // parenthetical prose clause like (for our own releases) is not one.
+                if (!text.slice(at).includes('`'))
                     continue;
                 ownsAt = (group.index ?? 0) + at;
                 ownsEnd = (group.index ?? 0) + text.length - 1;
+                break;
             }
             if (ownsAt < 0) {
-                const bare = /\bowns\b(?=\s*`)/iu.exec(title);
+                const bare = /\b(?:owns|owned|owning)\b(?=\s*`)/iu.exec(title);
                 if (bare !== null && outsideBackticks(title, bare.index)) {
                     ownsAt = bare.index;
                     ownsEnd = title.indexOf(')', bare.index);
