@@ -441,11 +441,21 @@ export class ReviewScheduler {
     async loadPendingRestores(workspace) {
         if (this.disposed || this.loadedRestores.has(workspace))
             return;
-        this.loadedRestores.add(workspace);
         const target = await containedRecordTarget(workspace, PENDING_RESTORE_FILE).catch(() => undefined);
         if (target === undefined)
             return;
-        const raw = await readFile(target, 'utf8').catch(() => undefined);
+        let raw;
+        try {
+            raw = await readFile(target, 'utf8');
+        }
+        catch (error) {
+            // A transient read failure is not an absent registry: leave the workspace
+            // unloaded so the next enqueue retries the recovery.
+            if (error.code !== 'ENOENT')
+                return;
+            raw = undefined;
+        }
+        this.loadedRestores.add(workspace);
         if (raw === undefined)
             return;
         let parsed;
