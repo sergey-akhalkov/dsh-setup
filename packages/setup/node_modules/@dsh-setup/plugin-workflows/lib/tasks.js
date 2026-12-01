@@ -101,7 +101,13 @@ function unquotedLaneMeta(title) {
     const plain = title.replace(/`[^`]*`/gu, ' ');
     // A mode annotation sits at the heading start, after a dash, or anywhere in a
     // parenthesized metadata list (comma-separated).
-    const grouped = /\([^()]*(?<![A-Za-z0-9_-])mode:\s*(read|write)(?=[\s,;)]|$)[^()]*\)/iu.exec(plain)?.[1];
+    // A mode annotation is a whole metadata entry: inside parentheses the entry must
+    // be exactly `mode: read|write`, so prose ("reject mode: read for writes") and
+    // compound keys never count.
+    const grouped = [...plain.matchAll(/\(([^()]*)\)/gu)]
+        .flatMap((group) => (group[1] ?? '').split(','))
+        .map((entry) => /^mode:\s*(read|write)$/iu.exec(entry.trim())?.[1])
+        .find((mode) => mode !== undefined);
     const outside = /(^|\s-\s)mode:\s*(read|write)(?=[\s,;)]|$)/iu.exec(plain.replace(/\([^()]*\)/gu, ' '))?.[2];
     const mode = grouped ?? outside;
     const resources = [];
