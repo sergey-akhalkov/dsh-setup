@@ -13886,7 +13886,15 @@ window.__ModuleLoader__.load({
       }
     }
     function visibleReviews(entries, dismissed) {
-      return entries.filter((entry) => !dismissed.has(reviewSignature(entry)));
+      return entries.filter((entry) => {
+        if (dismissed.has(reviewSignature(entry))) return false;
+        if (entry.state !== "settled") return true;
+        const legacy = `${entry.runId ?? ""}|settled|${entry.verdict}`;
+        if (!dismissed.has(legacy)) return true;
+        return entries.filter(
+          (other) => other.state === "settled" && other.runId === entry.runId && other.verdict === entry.verdict
+        ).length !== 1;
+      });
     }
     function reviewTriggerView(entries, dismissed, t) {
       const visible = visibleReviews(entries, dismissed);

@@ -310,6 +310,15 @@ describe('review dismissal', () => {
     ).toEqual([])
   })
 
+  it('migrates an unambiguous legacy settled dismissal only', () => {
+    const single = settled({ runId: 'run-abc-01234567', unit: 'spec', verdict: 'PASS' })
+    expect(visibleReviews([single], new Set(['run-abc-01234567|settled|PASS']))).toEqual([])
+    const integration = settled({ runId: 'run-abc-01234567', unit: 'integration', verdict: 'PASS' })
+    expect(
+      visibleReviews([single, integration], new Set(['run-abc-01234567|settled|PASS'])),
+    ).toEqual([single, integration])
+  })
+
   it('keeps one settled signature across the in-memory and durable settlement', () => {
     const inMemory = settled({ settledAt: '2026-11-29T19:01:00.000Z' })
     const fromRecord = settled({ settledAt: '2026-11-29T20:30:00.000Z' })

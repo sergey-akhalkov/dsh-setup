@@ -90,9 +90,22 @@ export function visibleReviews(
   entries: readonly ReviewEntry[],
   dismissed: ReadonlySet<string>,
 ): ReviewEntry[] {
-  // Legacy unitless keys cannot identify one phase of a run, so they are not
-  // matched: an old dismissal must never hide a phase the owner never dismissed.
-  return entries.filter((entry) => !dismissed.has(reviewSignature(entry)))
+  return entries.filter((entry) => {
+    if (dismissed.has(reviewSignature(entry))) return false
+    if (entry.state !== 'settled') return true
+    // A legacy unitless settled key migrates only when this run has one
+    // settlement of that verdict; two phases of it are ambiguous and visible.
+    const legacy = `${entry.runId ?? ''}|settled|${entry.verdict}`
+    if (!dismissed.has(legacy)) return true
+    return (
+      entries.filter(
+        (other) =>
+          other.state === 'settled' &&
+          other.runId === entry.runId &&
+          other.verdict === entry.verdict,
+      ).length !== 1
+    )
+  })
 }
 
 /** The trigger's visible count and state summary. */
