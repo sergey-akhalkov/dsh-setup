@@ -1235,6 +1235,14 @@ export async function evaluateOwnedLaneGate(input: LaneGateInput): Promise<LaneG
     const lane = lanes.find((entry) => entry.title === assignment.laneKey)
     if (lane === undefined || lane.unchecked.length === 0) continue
     if (laneFingerprint(input.change, lane) !== assignment.fingerprint) continue
+    // A heading that moved in the plan has a new positional tag: its old
+    // worker must not satisfy the lane at the new position.
+    if (
+      assignment.planTag !== undefined &&
+      assignment.planTag !== `${input.change}#${String(lane.n)}`
+    ) {
+      continue
+    }
     assigned.add(lane.title)
   }
   const note = await readProgressNote(input.workspace, input.change)
