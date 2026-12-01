@@ -883,7 +883,9 @@ export function createSettledReviewCache(options: SettledReviewCacheOptions): Se
         if (oldest !== undefined) discarded.delete(oldest)
       }
       for (const [workspace, cached] of cache) {
-        const entries = cached.entries.filter((entry) => entry.runId !== runId)
+        const entries = cached.entries.filter(
+          (entry) => entry.runId !== runId || entry.verdict === 'ERROR',
+        )
         if (entries.length !== cached.entries.length)
           cache.set(workspace, { at: cached.at, entries })
       }

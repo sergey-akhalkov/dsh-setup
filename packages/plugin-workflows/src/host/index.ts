@@ -10252,9 +10252,10 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
               // fence itself, not only when the settlement callback arrives.
               durableReviews.discard(run.id)
               const retained = settledReviewsByWorkspace.get(workspace) ?? []
+              // A published terminal ERROR stays observable through the fence.
               settledReviewsByWorkspace.set(
                 workspace,
-                retained.filter((row) => row.runId !== run.id),
+                retained.filter((row) => row.runId !== run.id || row.verdict === 'ERROR'),
               )
             }
             await persistRun(
