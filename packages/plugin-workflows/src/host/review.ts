@@ -1400,7 +1400,12 @@ export interface ReviewRunResult {
   /** The publication time stamped into those approvals. */
   readonly approvalTime?: string
   /** The approvals this publication replaced, with their original bytes. */
-  readonly approvalRestores?: ReadonlyArray<{ readonly path: string; readonly content: string }>
+  readonly approvalRestores?: ReadonlyArray<{
+    readonly path: string
+    readonly content: string
+    /** Host-local producer of the saved bytes; never written to the portable file. */
+    readonly producingRunId?: string
+  }>
 }
 
 /**

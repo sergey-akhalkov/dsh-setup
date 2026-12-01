@@ -424,6 +424,8 @@ export interface ReviewRunResult {
     readonly approvalRestores?: ReadonlyArray<{
         readonly path: string;
         readonly content: string;
+        /** Host-local producer of the saved bytes; never written to the portable file. */
+        readonly producingRunId?: string;
     }>;
 }
 /**
