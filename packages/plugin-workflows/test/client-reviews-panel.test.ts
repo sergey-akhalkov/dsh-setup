@@ -672,7 +672,8 @@ describe('review panel interaction', () => {
     const control = module.ReviewsControl as (props: Record<string, unknown>) => unknown
     // Feed order contradicts both rules: the older live row leads, the newer
     // live row trails the finished row, and the finished row is the newest of
-    // all, so group rank, not timestamp order, must decide the panel.
+    // all, so group rank, not timestamp order, must decide the panel. Reverting
+    // the rank sort leaves a single timestamp-ordered list and fails here.
     const entries = [
       review({ runId: 'run-live-old', since: '2026-11-29T18:00:00.000Z', label: '1.1 Older live' }),
       due(),
