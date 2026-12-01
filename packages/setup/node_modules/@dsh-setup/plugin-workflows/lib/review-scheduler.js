@@ -265,8 +265,10 @@ export class ReviewScheduler {
                     // One retry: a transient EBUSY read must not strand the replacement.
                     await new Promise((resolve) => setTimeout(resolve, 20));
                     current = await readFile(target, 'utf8').catch(() => undefined);
-                    // Still unreadable: restore the staged prior bytes rather than leave
-                    // the failed review's PASS in place.
+                    // Still unreadable: the destination is not ours to overwrite. Leave it
+                    // untouched rather than risk a successor's approval.
+                    if (current === undefined)
+                        continue;
                 }
                 else {
                     current = undefined;
