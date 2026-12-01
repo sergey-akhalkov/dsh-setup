@@ -44,5 +44,7 @@ Later task/spec rounds, filed for the fix pass:
   integration test now executes the printed checkout and asserts the worker cwd (4c3ba4d).
 - Ownership clause detection: the clause must start its parenthetical group with the keyword, so a
   prose group like "(the old service formerly owned X)" never hides the declaration; a colon
-  (`owns:`), `files:`, comma-separated lane metadata, quoted keyword occurrences, and the
-  `owns/owned/owning` forms all resolve to the real list (ef99523, 39bc899, 3b409a4).
+  (`owns:`), `files:`, comma-separated lane metadata (including backticked `mode:`/`resource:` tokens),
+  quoted keyword occurrences, and the `owns/owned/owning` forms all resolve to the real list; a bare
+  declaration needs an explicit boundary (start, dash, colon, semicolon) and never matches prose like
+  "locally owned X" (ef99523, 39bc899, 3b409a4, b2a64e6).
