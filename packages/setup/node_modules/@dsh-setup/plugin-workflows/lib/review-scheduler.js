@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { readFile, unlink } from 'node:fs/promises';
+import { reviewStoreOf } from './definitions.js';
 import { reviewDigest } from './evidence.js';
 import { beginReviewAttempt, concentratedClassSuffix, concentratedClassText, concentratedFindingClasses, consumeReviewRequest, containedRecordTarget, preparedReviewDigest, publishReviewOutcome, readReviewRecordFingerprint, readSettledReviewRound, recordReviewFailure, reviewFreshRoundCommand, sectionReviewDigest, settleStoredReviewRound, } from './review.js';
 import { ReviewQueue, retryDelayMs, } from './review-queue.js';
@@ -133,7 +134,9 @@ export class ReviewScheduler {
         });
     }
     async discardFencedRecordUnlocked(entry) {
-        const definition = entry.request.definition.id;
+        // The publisher may write a store that differs from the workflow id: a
+        // change-intake run publishes into the spec-review store.
+        const store = reviewStoreOf(entry.request.definition, entry.request.step);
         const scope = entry.request.step.review?.scope ?? 'whole';
         const phase = entry.request.step.review?.phase;
         const section = entry.request.prepared.section;
@@ -151,9 +154,9 @@ export class ReviewScheduler {
                     : { artifactDigest: entry.request.prepared.artifactDigest }),
             })
             : sectionReviewDigest(section, entry.request.prepared.artifactDigest ?? entry.request.prepared.specDigest, entry.request.prepared.tree);
-        const removeIfOwned = async (relative) => {
+        const removeIfOwned = async (relative, requireRunId) => {
             // Never follow a linked ancestor outside the workspace, and never remove
-            // a record published by another digest.
+            // a record published by another digest or by another run.
             const target = await containedRecordTarget(entry.workspace, relative).catch(() => undefined);
             if (target === undefined)
                 return;
@@ -161,24 +164,30 @@ export class ReviewScheduler {
             if (raw === undefined)
                 return;
             let digest;
+            let runId;
             try {
-                digest = JSON.parse(raw).digest;
+                const parsed = JSON.parse(raw);
+                digest = typeof parsed.digest === 'string' ? parsed.digest : undefined;
+                runId = typeof parsed.runId === 'string' ? parsed.runId : undefined;
             }
             catch {
                 return;
             }
-            if (digest === expectedDigest)
-                await unlink(target).catch(() => undefined);
+            if (digest !== expectedDigest)
+                return;
+            if (requireRunId && runId !== entry.run.id)
+                return;
+            await unlink(target).catch(() => undefined);
         };
-        await removeIfOwned(`.dsh/workflows/records/${definition}/${entry.change}/${suffix}`);
+        await removeIfOwned(`.dsh/workflows/records/${store}/${entry.change}/${suffix}`, true);
         if (section !== undefined) {
             // A section PASS published one approval per covered checked task.
             for (const task of section.covered) {
-                await removeIfOwned(`openspec/changes/${entry.change}/reviews/${task.id}.json`);
+                await removeIfOwned(`openspec/changes/${entry.change}/reviews/${task.id}.json`, false);
             }
         }
         else if (taskId !== undefined) {
-            await removeIfOwned(`openspec/changes/${entry.change}/reviews/${taskId}.json`);
+            await removeIfOwned(`openspec/changes/${entry.change}/reviews/${taskId}.json`, false);
         }
     }
     /** The live review of this workflow run, regardless of current input changes. */
