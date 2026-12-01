@@ -14000,6 +14000,7 @@ window.__ModuleLoader__.load({
         if (signature === "") continue;
         const at = Number(store2.getItem(key));
         entries.push({
+          physical: key,
           signature: normalizeDismissedSignature(signature),
           at: Number.isFinite(at) ? at : 0
         });
@@ -14030,16 +14031,33 @@ window.__ModuleLoader__.load({
         const store2 = storage();
         if (store2 === void 0) return;
         const at = String(Date.now());
-        for (const signature of dismissed) {
-          const key = `${REVIEW_DISMISSED_STORAGE_PREFIX}${signature}`;
-          if (store2.getItem(key) === null) store2.setItem(key, at);
+        const groups = /* @__PURE__ */ new Map();
+        for (const entry of readEntries(store2)) {
+          const group = groups.get(entry.signature) ?? [];
+          group.push({ physical: entry.physical, at: entry.at });
+          groups.set(entry.signature, group);
         }
-        const entries = readEntries(store2).sort((left, right) => left.at - right.at);
-        const keep = new Set(entries.slice(-MAX_DISMISSED).map((entry) => entry.signature));
-        for (const entry of entries) {
-          if (!keep.has(entry.signature)) {
-            store2.removeItem(`${REVIEW_DISMISSED_STORAGE_PREFIX}${entry.signature}`);
+        for (const signature of dismissed) {
+          if (groups.has(signature)) continue;
+          const physical = `${REVIEW_DISMISSED_STORAGE_PREFIX}${signature}`;
+          store2.setItem(physical, at);
+          groups.set(signature, [{ physical, at: Date.now() }]);
+        }
+        const keep = new Set(
+          [...groups.entries()].sort((left, right) => {
+            const newest = (group) => Math.max(...group.map((entry) => entry.at));
+            return newest(right[1]) - newest(left[1]);
+          }).slice(0, MAX_DISMISSED).map(([signature]) => signature)
+        );
+        for (const [signature, group] of groups) {
+          if (!keep.has(signature)) {
+            for (const entry of group) store2.removeItem(entry.physical);
+            continue;
           }
+          const survivor = group[0];
+          if (survivor === void 0) continue;
+          store2.setItem(survivor.physical, String(survivor.at));
+          for (const entry of group.slice(1)) store2.removeItem(entry.physical);
         }
       } catch {
       }

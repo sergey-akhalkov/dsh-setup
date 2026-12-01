@@ -43,8 +43,12 @@ function storage(): StorageLike | undefined {
 
 function readEntries(
   store: StorageLike,
-): Array<{ readonly signature: string; readonly at: number }> {
-  const entries: Array<{ readonly signature: string; readonly at: number }> = []
+): Array<{ readonly physical: string; readonly signature: string; readonly at: number }> {
+  const entries: Array<{
+    readonly physical: string
+    readonly signature: string
+    readonly at: number
+  }> = []
   for (let index = 0; index < store.length; index += 1) {
     const key = store.key(index)
     if (key === null || !key.startsWith(REVIEW_DISMISSED_STORAGE_PREFIX)) continue
@@ -52,6 +56,7 @@ function readEntries(
     if (signature === '') continue
     const at = Number(store.getItem(key))
     entries.push({
+      physical: key,
       signature: normalizeDismissedSignature(signature),
       at: Number.isFinite(at) ? at : 0,
     })
@@ -93,16 +98,40 @@ function writeDismissed(dismissed: ReadonlySet<string>): void {
     const store = storage()
     if (store === undefined) return
     const at = String(Date.now())
-    for (const signature of dismissed) {
-      const key = `${REVIEW_DISMISSED_STORAGE_PREFIX}${signature}`
-      if (store.getItem(key) === null) store.setItem(key, at)
+    const groups = new Map<string, Array<{ physical: string; at: number }>>()
+    for (const entry of readEntries(store)) {
+      const group = groups.get(entry.signature) ?? []
+      group.push({ physical: entry.physical, at: entry.at })
+      groups.set(entry.signature, group)
     }
-    const entries = readEntries(store).sort((left, right) => left.at - right.at)
-    const keep = new Set(entries.slice(-MAX_DISMISSED).map((entry) => entry.signature))
-    for (const entry of entries) {
-      if (!keep.has(entry.signature)) {
-        store.removeItem(`${REVIEW_DISMISSED_STORAGE_PREFIX}${entry.signature}`)
+    for (const signature of dismissed) {
+      if (groups.has(signature)) continue
+      const physical = `${REVIEW_DISMISSED_STORAGE_PREFIX}${signature}`
+      store.setItem(physical, at)
+      groups.set(signature, [{ physical, at: Date.now() }])
+    }
+    // The cap counts distinct signatures: an upgraded legacy key is the one
+    // physical entry for its signature and is never written a second time.
+    const keep = new Set(
+      [...groups.entries()]
+        .sort((left, right) => {
+          const newest = (group: Array<{ at: number }>): number =>
+            Math.max(...group.map((entry) => entry.at))
+          return newest(right[1]) - newest(left[1])
+        })
+        .slice(0, MAX_DISMISSED)
+        .map(([signature]) => signature),
+    )
+    for (const [signature, group] of groups) {
+      if (!keep.has(signature)) {
+        for (const entry of group) store.removeItem(entry.physical)
+        continue
       }
+      // Preserve the original key and timestamp; drop only a redundant copy.
+      const survivor = group[0]
+      if (survivor === undefined) continue
+      store.setItem(survivor.physical, String(survivor.at))
+      for (const entry of group.slice(1)) store.removeItem(entry.physical)
     }
   } catch {
     // Dismissal memory is optional; the mounted controls still hide the rows.

@@ -1,7 +1,7 @@
 import { readdir, readFile, realpath, stat } from 'node:fs/promises'
 import { join, relative } from 'node:path'
 import { CHANGE_NAME } from './command-parse.js'
-import type { Definition, Step } from './definitions.js'
+import { DEFINITION_ID, type Definition, type Step } from './definitions.js'
 import { currentSpecDigest, MAX_REVIEW_RECORD_BYTES, readWorkspaceFile } from './evidence.js'
 import { isInside } from './fs-change.js'
 import {
@@ -878,22 +878,29 @@ export async function settledFromRecords(
       if (verdict !== 'PASS' && verdict !== 'FINDINGS' && verdict !== 'ERROR') continue
       const change = nonEmpty(raw.change)
       const settledAt = nonEmpty(raw.time)
+      // Only the producer's canonical ISO timestamp is an identity: Date.parse
+      // also accepts dates with arbitrary parenthesized text, which could carry
+      // a workspace path into the response.
       if (
         change === undefined ||
         !CHANGE_NAME.test(change) ||
         settledAt === undefined ||
+        !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/u.test(settledAt) ||
         !Number.isFinite(Date.parse(settledAt))
       ) {
         continue
       }
       const key = nonEmpty(raw.definition) ?? nonEmpty(raw.rule) ?? 'review'
-      if (!validReviewIdentity(key)) continue
+      if (!DEFINITION_ID.test(key)) continue
       const session = nonEmpty(raw.session) ?? ''
       if (session !== '' && !validReviewIdentity(session)) continue
       const scope = raw.scope === 'task' ? 'task' : 'whole'
       const taskText = nonEmpty(raw.taskId)
       // A task record's id is the producer's 16-hex hash; anything else is
       // unvalidated disk text that could carry a path into unitKey or the label.
+      if (scope === 'task' && taskText !== undefined && !/^[0-9a-f]{16}$/u.test(taskText)) {
+        continue
+      }
       const taskId =
         taskText !== undefined && /^[0-9a-f]{16}$/u.test(taskText) ? taskText : undefined
       const section = nonEmpty(raw.section)

@@ -1,6 +1,7 @@
 import { readdir, readFile, realpath, stat } from 'node:fs/promises';
 import { join, relative } from 'node:path';
 import { CHANGE_NAME } from './command-parse.js';
+import { DEFINITION_ID } from './definitions.js';
 import { currentSpecDigest, MAX_REVIEW_RECORD_BYTES, readWorkspaceFile } from './evidence.js';
 import { isInside } from './fs-change.js';
 import { checkedTaskLines, portableTaskReview, reviewerBinding, } from './parity.js';
@@ -591,14 +592,18 @@ export async function settledFromRecords(workspace, definitions) {
                 continue;
             const change = nonEmpty(raw.change);
             const settledAt = nonEmpty(raw.time);
+            // Only the producer's canonical ISO timestamp is an identity: Date.parse
+            // also accepts dates with arbitrary parenthesized text, which could carry
+            // a workspace path into the response.
             if (change === undefined ||
                 !CHANGE_NAME.test(change) ||
                 settledAt === undefined ||
+                !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/u.test(settledAt) ||
                 !Number.isFinite(Date.parse(settledAt))) {
                 continue;
             }
             const key = nonEmpty(raw.definition) ?? nonEmpty(raw.rule) ?? 'review';
-            if (!validReviewIdentity(key))
+            if (!DEFINITION_ID.test(key))
                 continue;
             const session = nonEmpty(raw.session) ?? '';
             if (session !== '' && !validReviewIdentity(session))
@@ -607,6 +612,9 @@ export async function settledFromRecords(workspace, definitions) {
             const taskText = nonEmpty(raw.taskId);
             // A task record's id is the producer's 16-hex hash; anything else is
             // unvalidated disk text that could carry a path into unitKey or the label.
+            if (scope === 'task' && taskText !== undefined && !/^[0-9a-f]{16}$/u.test(taskText)) {
+                continue;
+            }
             const taskId = taskText !== undefined && /^[0-9a-f]{16}$/u.test(taskText) ? taskText : undefined;
             const section = nonEmpty(raw.section);
             const phase = nonEmpty(raw.phase);

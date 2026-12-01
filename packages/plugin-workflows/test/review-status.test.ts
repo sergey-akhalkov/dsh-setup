@@ -839,6 +839,7 @@ describe('retained review selection and disk safety', () => {
       ['path-run', { runId: pathShaped }],
       ['path-session', { session: pathShaped }],
       ['path-definition', { definition: pathShaped }],
+      ['space-definition', { definition: 'task review' }],
     ] as const) {
       await writeJson(
         workspace,
@@ -887,10 +888,39 @@ describe('retained review selection and disk safety', () => {
         time: '2026-11-18T21:00:00.000Z',
       }),
     )
+    await writeJson(
+      workspace,
+      '.dsh/workflows/records/task-review/valid-task/tasks/good.json',
+      recordValue('b'.repeat(64), {
+        change: 'valid-task',
+        runId: 'run-valid-task',
+        session: 'session-1',
+        scope: 'task',
+        taskId: 'a'.repeat(16),
+        time: '2026-11-18T21:00:00.000Z',
+      }),
+    )
     const entries = await settledFromRecords(workspace, shipped)
-    expect(entries.map((entry) => entry.runId)).toEqual(['run-task'])
-    expect(entries[0]?.unitKey).toBeUndefined()
-    expect(entries[0]?.label).toBeUndefined()
+    expect(entries.map((entry) => entry.runId)).toEqual(['run-valid-task'])
+    expect(entries[0]?.unitKey).toBe(`task:${'a'.repeat(16)}`)
+    expect(JSON.stringify(entries)).not.toContain('secret')
+  })
+
+  it('skips a settlement timestamp the producer cannot write', async () => {
+    const workspace = await tempWorkspace()
+    const pathShaped = join(workspace, 'secret')
+    await writeJson(
+      workspace,
+      '.dsh/workflows/records/spec-review/date-path/spec.json',
+      recordValue('c'.repeat(64), {
+        change: 'date-path',
+        runId: 'run-date',
+        session: 'session-1',
+        time: `2026-11-18T21:00:00.000Z (${pathShaped})`,
+      }),
+    )
+    const entries = await settledFromRecords(workspace, shipped)
+    expect(entries).toEqual([])
     expect(JSON.stringify(entries)).not.toContain('secret')
   })
 

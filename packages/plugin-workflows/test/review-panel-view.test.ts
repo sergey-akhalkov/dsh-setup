@@ -430,4 +430,33 @@ describe('review dismissal sync', () => {
     }
     expect(new Set(readDismissed())).toEqual(new Set(['run-42|live', 'run-7|waiting']))
   })
+
+  it('counts a normalized legacy key once at the 200-entry cap', () => {
+    const values = new Map<string, string>()
+    for (let index = 0; index < 198; index += 1) {
+      values.set(
+        `${REVIEW_DISMISSED_STORAGE_PREFIX}run-${String(index)}|settled|PASS`,
+        String(index + 1),
+      )
+    }
+    values.set(`${REVIEW_DISMISSED_STORAGE_PREFIX}run-live|live|1`, '1000')
+    ROOT.window = {
+      localStorage: {
+        get length() {
+          return values.size
+        },
+        key: (index: number) => [...values.keys()][index] ?? null,
+        getItem: (key: string) => values.get(key) ?? null,
+        setItem: (key: string, value: string) => values.set(key, value),
+        removeItem: (key: string) => values.delete(key),
+        clear: () => values.clear(),
+      },
+    }
+    publishDismissed(new Set(['run-new|settled|FINDINGS']))
+    const read = readDismissed()
+    expect(read).toHaveLength(200)
+    expect(read).toContain('run-live|live')
+    // The oldest settled review is not evicted by a duplicate physical key.
+    expect(read).toContain('run-0|settled|PASS')
+  })
 })

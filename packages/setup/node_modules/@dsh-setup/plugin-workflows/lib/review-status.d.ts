@@ -1,4 +1,4 @@
-import type { Definition } from './definitions.js';
+import { type Definition } from './definitions.js';
 import type { WorkflowRun } from './runs.js';
 import type { ReviewLiveness } from './tools.js';
 /**
