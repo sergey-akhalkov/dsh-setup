@@ -44,7 +44,8 @@ finished work, and there is no way to inspect what a running reviewer was asked.
   and one malformed record never hides the valid history. The route stays the trust boundary and
   still exposes no workspace path, full prompt, findings text, or diff.
 - No review start, scheduling, record, verdict, gate, or archive behavior changes. The panel is
-  read-only and reuses the existing shared poll.
+  read-only apart from Stop, the one action that fences a live run owned by the requesting session,
+  and it reuses the existing shared poll.
 
 ## Capabilities
 

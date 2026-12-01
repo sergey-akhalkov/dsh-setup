@@ -100,7 +100,7 @@ export interface WorkflowApiServices {
   /** The live/waiting reviews and the settled tail of one workspace. */
   readonly reviewFeedFor?: (workspace: string, sessions?: readonly string[]) => Promise<ReviewFeed>
   /** Stop one admitted live review run of the workspace; false when it is not live. */
-  readonly cancelReviewFor?: (workspace: string, runId: string) => Promise<boolean>
+  readonly cancelReviewFor?: (workspace: string, session: string, runId: string) => Promise<boolean>
 }
 
 function json(status: number, body: unknown, headers: Record<string, string> = {}): Response {
@@ -604,7 +604,8 @@ export function createWorkflowRoutes(services: WorkflowApiServices): FetchRoute[
         }
         const resolved = resolveSession(services, request)
         if ('response' in resolved) return resolved.response
-        const stopped = (await services.cancelReviewFor?.(resolved.workspace, runId)) ?? false
+        const stopped =
+        (await services.cancelReviewFor?.(resolved.workspace, resolved.session, runId)) ?? false
         return json(200, { stopped })
       },
       ['POST'],

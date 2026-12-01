@@ -503,7 +503,7 @@ export function createWorkflowRoutes(services) {
             const resolved = resolveSession(services, request);
             if ('response' in resolved)
                 return resolved.response;
-            const stopped = (await services.cancelReviewFor?.(resolved.workspace, runId)) ?? false;
+            const stopped = (await services.cancelReviewFor?.(resolved.workspace, resolved.session, runId)) ?? false;
             return json(200, { stopped });
         }, ['POST']),
         route(LIVE_REVIEWS_ROUTE, async (request) => {

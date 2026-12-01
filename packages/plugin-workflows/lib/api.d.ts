@@ -83,7 +83,7 @@ export interface WorkflowApiServices {
     /** The live/waiting reviews and the settled tail of one workspace. */
     readonly reviewFeedFor?: (workspace: string, sessions?: readonly string[]) => Promise<ReviewFeed>;
     /** Stop one admitted live review run of the workspace; false when it is not live. */
-    readonly cancelReviewFor?: (workspace: string, runId: string) => Promise<boolean>;
+    readonly cancelReviewFor?: (workspace: string, session: string, runId: string) => Promise<boolean>;
 }
 /** Build the read-only routes. */
 export declare function createWorkflowRoutes(services: WorkflowApiServices): FetchRoute[];

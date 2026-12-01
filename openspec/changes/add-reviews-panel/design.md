@@ -93,9 +93,10 @@ pure-view pattern.
 ## Risk posture
 
 This is a local, single-user desktop/web status control in a developer tool. There is no
-multi-tenant boundary, no credential handling, and no destructive operation: the panel starts
-nothing, writes no review state, and its only persistence is a bounded dismissal list in the
-browser's local storage for this origin. Data loss is limited to the dismissal list; review history is
+multi-tenant boundary and no credential handling. The panel starts nothing and writes no review
+state except Stop: that action fences one live run, and only when the resolved session owns it in
+the resolved workspace; it never starts, schedules, or archives a review. Its only persistence is a
+bounded dismissal list in the browser's local storage for this origin. Data loss is limited to the dismissal list; review history is
 re-read from durable records. The host's failed-publication rollback touches only the approvals
 that attempt wrote: created approvals are removed, replaced approvals are restored byte-for-byte
 under the record lock and only while the file still belongs to that attempt, so a failed or fenced
