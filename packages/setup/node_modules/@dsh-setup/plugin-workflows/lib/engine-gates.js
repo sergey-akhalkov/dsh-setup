@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { readdir, readFile, realpath, unlink } from 'node:fs/promises';
+import { readdir, readFile, realpath, stat, unlink } from 'node:fs/promises';
 import { isAbsolute, join, relative, resolve } from 'node:path';
 import { CHANGE_NAME } from './command-parse.js';
 import { lastCodeWriteAt, MAX_REVIEW_RECORD_BYTES, readWorkspaceFile, } from './evidence.js';
@@ -540,6 +540,43 @@ export function writeRootIssue(workspace, root) {
 function quotedArg(text) {
     return text.replace(/"/gu, "'");
 }
+/**
+ * The short HEAD of the session checkout when the lane's sibling predates it: a
+ * worker that exited before the lead committed a new checkpoint leaves a branch
+ * tip without that commit, so retrying its checkout would hand the replacement
+ * the previous tasks.md. Undefined when there is no sibling or its history is
+ * unreadable; the printed add line covers both.
+ */
+async function staleCheckoutSuffix(leadRoot, sibling, branch, runGit) {
+    try {
+        await stat(sibling);
+    }
+    catch {
+        return undefined;
+    }
+    let head;
+    try {
+        head = (await runGit(['rev-parse', 'HEAD'], leadRoot)).toString('utf8').trim();
+    }
+    catch {
+        return undefined;
+    }
+    if (head === '')
+        return undefined;
+    try {
+        const checkedOut = (await runGit(['rev-parse', '--abbrev-ref', 'HEAD'], sibling))
+            .toString('utf8')
+            .trim();
+        if (checkedOut === branch) {
+            await runGit(['merge-base', '--is-ancestor', head, 'HEAD'], sibling);
+            return undefined;
+        }
+    }
+    catch {
+        return undefined;
+    }
+    return head.slice(0, 8);
+}
 /** A steer never prints an absolute machine path: it becomes `[path]`. */
 function redactLanePaths(text) {
     return text
@@ -554,9 +591,18 @@ function redactLanePaths(text) {
  * directory, so a session nested under the repository still names a checkout
  * outside the lead tree.
  */
-function laneWorkerCall(change, lane, sharedResources, options) {
-    const worktree = `wt-${change}-${lane.n}`;
-    const branch = `lane-${change}-${lane.n}`;
+async function laneWorkerCall(change, lane, sharedResources, options) {
+    const baseWorktree = `wt-${change}-${lane.n}`;
+    const baseBranch = `lane-${change}-${lane.n}`;
+    const leadParent = options.leadRoot.replace(/[\\/]+$/u, '');
+    const baseSibling = `${leadParent}/../${baseWorktree}`;
+    // A sibling that predates the session HEAD gets a commit-keyed replacement,
+    // so a retry never reads the previous tasks.md.
+    const stale = lane.mode === 'write'
+        ? await staleCheckoutSuffix(options.leadRoot, baseSibling, baseBranch, options.runGit)
+        : undefined;
+    const worktree = stale === undefined ? baseWorktree : `${baseWorktree}-${stale}`;
+    const branch = stale === undefined ? baseBranch : `${baseBranch}-${stale}`;
     // The steer is a payload boundary: a workspace-owned absolute path becomes
     // relative, any other absolute path is redacted before it can be printed.
     const ownedPath = (path) => {
@@ -568,7 +614,7 @@ function laneWorkerCall(change, lane, sharedResources, options) {
     };
     const headingTitle = redactLanePaths(lane.title);
     const owned = lane.owned.length === 0 ? 'the heading' : lane.owned.map(ownedPath).join(', ');
-    const sibling = `${options.leadRoot.replace(/[\\/]+$/u, '')}/../${worktree}`;
+    const sibling = `${leadParent}/../${worktree}`;
     const relativeCheckout = relative(options.sessionCwd, sibling).replaceAll('\\', '/');
     const leadRelative = relative(options.sessionCwd, options.leadRoot).replaceAll('\\', '/') || '.';
     const cwd = lane.mode === 'write' ? relativeCheckout : leadRelative;
@@ -583,9 +629,9 @@ function laneWorkerCall(change, lane, sharedResources, options) {
     return {
         ...(lane.mode === 'write'
             ? {
-                // A retry after an unfinished worker reuses the registered checkout
-                // instead of trying to add the same path or branch again.
-                checkout: `git worktree add ${relativeCheckout} -b ${branch} || (git -C ${relativeCheckout} rev-parse --show-toplevel && test "$(git -C ${relativeCheckout} rev-parse --abbrev-ref HEAD)" = "${branch}") || git worktree add ${relativeCheckout} ${branch}`,
+                // A retry reuses the registered checkout only while it still contains
+                // the session's checkpoint; a stale branch tip must not be reused.
+                checkout: `git worktree add ${relativeCheckout} -b ${branch} || (git -C ${relativeCheckout} rev-parse --show-toplevel && test "$(git -C ${relativeCheckout} rev-parse --abbrev-ref HEAD)" = "${branch}" && git -C ${relativeCheckout} merge-base --is-ancestor "$(git -C ${leadRelative} rev-parse HEAD)" HEAD) || git worktree add ${relativeCheckout} ${branch}`,
             }
             : {}),
         call: `subagent(description: "${quotedArg(`${planLaneTag(change, lane)}. Take lane ${String(lane.n)}.`.slice(0, 160))}", cwd: "${cwd}", prompt: "${quotedArg(prompt)}")`,
@@ -836,7 +882,7 @@ export async function lanePlanEvidence(workspace, change, session, turn, note, c
     return { current: [...current], blocked: [...blocked], serial: [...serial] };
 }
 /** The lane-assignment steer body: one commit, the checkouts, then the calls. */
-function laneAssignmentSteer(change, decision, headings, tasks, options) {
+async function laneAssignmentSteer(change, decision, headings, tasks, options) {
     const overlap = decision.overlap;
     if (overlap !== undefined) {
         const left = overlap.left.owned.join(', ');
@@ -863,7 +909,7 @@ function laneAssignmentSteer(change, decision, headings, tasks, options) {
                 peer.resources.includes(`resource:${resource}`) &&
                 !blocked.has(peer.title) &&
                 peer.title !== options.heldTail));
-        const rendered = laneWorkerCall(change, lane, shared, options);
+        const rendered = await laneWorkerCall(change, lane, shared, options);
         if (rendered.checkout !== undefined)
             lines.push(`  ${rendered.checkout}`);
         lines.push(`  ${rendered.call}`);
@@ -946,11 +992,12 @@ export async function evaluateOwnedLaneGate(input) {
     return {
         decision: 'refuse',
         reason: decision.reason,
-        steer: laneAssignmentSteer(input.change, decision, lanes, tasks, {
+        steer: await laneAssignmentSteer(input.change, decision, lanes, tasks, {
             blocked: evidence.blocked,
             heldTail: heldSerialTail(lanes)?.title,
             leadRoot: resolved.leadRoot,
             sessionCwd: resolved.sessionCwd,
+            runGit: input.runGit ?? defaultGit,
         }),
         ...(decision.lanes === undefined ? {} : { lanes: decision.lanes }),
     };
