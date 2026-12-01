@@ -1,7 +1,7 @@
 import { execFileSync } from 'node:child_process'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import type { SubagentRuntime } from '@deepseek-ai/dsh-subagent'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { validateDefinition } from '../src/host/definitions.ts'
@@ -313,7 +313,7 @@ describe('quiet review delivery through the workflows entry point', () => {
   it('delivers each local start as parent and the external start as caller in one session', async () => {
     process.env.DSH_WORKFLOWS_HOST_KEY = KEY
     // A readable stale installation never rescues the proven host's identity.
-    process.env.DSH_INSTALL_DIR = await manifest('0.2.3')
+    process.env.DSH_INSTALL_DIR = dirname(await manifest('0.2.3'))
     const workspace = await reviewWorkspace()
     const external = reviewDefinition('quiet-spec', 'codex')
     const local = reviewDefinition('local-spec', 'local')
@@ -370,7 +370,7 @@ describe('quiet review delivery through the workflows entry point', () => {
     process.env.DSH_WORKFLOWS_HOST_KEY = KEY
     // A readable environment that points at the probed version is still not the
     // host identity: the unproven profile anchor keeps parent delivery.
-    process.env.DSH_INSTALL_DIR = await manifest('0.2.2-rc.5')
+    process.env.DSH_INSTALL_DIR = dirname(await manifest('0.2.2-rc.5'))
     const workspace = await reviewWorkspace()
     const definition = reviewDefinition('quiet-spec', 'codex')
     const unregister = definitionsRegistry.register({

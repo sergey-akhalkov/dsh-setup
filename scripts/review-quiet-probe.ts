@@ -10,7 +10,8 @@
  *
  * The probe checks the delivery facts the shipped `REVIEW_DELIVERY_PROBE`
  * records, then prints one JSON outcome:
- *   { version, callerCatalogRows, parentCatalogRows, idleWake, drainWake, outcome }
+ *   { version, callerCatalogRows, callerServiceNotices, parentCatalogRows,
+ *     parentServiceNotices, idleWake, drainWake, outcome, failures }
  *
  * The real run requires `$DSH_PROBE_HOST` to point at a module exporting
  * `createHost({ repoRoot, pluginDir })`. The host must provide a real Cordis
@@ -18,14 +19,21 @@
  *
  *   {
  *     version: string,                       // adjacent @deepseek-ai/dsh manifest version
- *     catalogRows(): number,                 // 'subagent/catalog' events emitted so far
+ *     catalog(): readonly string[],          // subagent catalog labels currently present
+ *     notices(): number,                     // service-authored settlement notices so far
  *     start(delivery): Promise<{ childId, stopReason }>,  // one external activation
  *     forwardToIdleParent(): Promise<boolean>,            // true when a turn starts
  *     drainDuringPending(): Promise<boolean>,             // true when a turn starts
  *   }
  *
- * A drain wake is the unsafe case: record `drainSafe: false` (parent delivery).
- * A clean drain lets the owner record a new version with `drainSafe: true`.
+ * The caller start must add no catalog row and no service notice; the parent
+ * start must add exactly one `delegation:<rule>` row and one service notice; and
+ * the forwarded notice must start a turn on an ordinary idle parent. Any failed
+ * control reports no outcome and exits non-zero, because the delivery mechanism
+ * must change (task 1.4). Only after the controls pass does the drain result
+ * select the mode: a drain wake is the unsafe case (`drainSafe: false`, parent
+ * delivery); a clean drain lets the owner record a new version with
+ * `drainSafe: true`.
  *
  * In this repository environment the probe cannot run: the agent-loop testkit is
  * not a dependency, the installed @deepseek-ai/dsh-subagent devDependency is
@@ -40,10 +48,12 @@ import { createRequire } from 'node:module'
 import { join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { REVIEW_DELIVERY_PROBE } from '../packages/plugin-workflows/src/host/review-notice.ts'
+import { judgeProbeFacts } from './lib/review-quiet-probe.ts'
 
 interface ProbeHost {
   readonly version: string
-  catalogRows(): number
+  catalog(): readonly string[]
+  notices(): number
   start(delivery: 'caller' | 'parent'): Promise<{ childId: string; stopReason: string }>
   forwardToIdleParent(): Promise<boolean>
   drainDuringPending(): Promise<boolean>
@@ -58,11 +68,14 @@ interface ProbeReport {
   readonly recorded: { readonly version: string; readonly drainSafe: boolean } | undefined
   readonly ran: boolean
   readonly version?: string
-  readonly callerCatalogRows?: number
-  readonly parentCatalogRows?: number
+  readonly callerCatalogRows?: readonly string[]
+  readonly callerServiceNotices?: number
+  readonly parentCatalogRows?: readonly string[]
+  readonly parentServiceNotices?: number
   readonly idleWake?: boolean
   readonly drainWake?: boolean
   readonly outcome?: 'quiet' | 'parent'
+  readonly failures?: readonly string[]
   readonly installedSubagentVersion?: string
   readonly testkit?: string
   readonly missing: readonly string[]
@@ -103,6 +116,18 @@ function emit(report: ProbeReport, recordPath: string | undefined): void {
   const text = `${JSON.stringify(report, null, 2)}\n`
   if (recordPath !== undefined) writeFileSync(recordPath, text, 'utf8')
   process.stdout.write(text)
+}
+
+/** The labels the second catalog read added, in order. */
+function addedLabels(before: readonly string[], after: readonly string[]): string[] {
+  const remaining = [...before]
+  const added: string[] = []
+  for (const label of after) {
+    const index = remaining.indexOf(label)
+    if (index === -1) added.push(label)
+    else remaining.splice(index, 1)
+  }
+  return added
 }
 
 async function main(): Promise<number> {
@@ -147,32 +172,48 @@ async function main(): Promise<number> {
 
   const hostModule = (await import(pathToFileURL(hostModulePath).href)) as ProbeHostModule
   const host = await hostModule.createHost({ repoRoot, pluginDir })
-  const callerBefore = host.catalogRows()
+  const catalogBefore = host.catalog()
+  const noticesBefore = host.notices()
   const caller = await host.start('caller')
-  const callerCatalogRows = host.catalogRows() - callerBefore
-  const parentBefore = host.catalogRows()
+  const callerCatalogLabels = addedLabels(catalogBefore, host.catalog())
+  const callerServiceNotices = host.notices() - noticesBefore
+  const parentCatalogBefore = host.catalog()
+  const parentNoticesBefore = host.notices()
   const parent = await host.start('parent')
-  const parentCatalogRows = host.catalogRows() - parentBefore
+  const parentCatalogLabels = addedLabels(parentCatalogBefore, host.catalog())
+  const parentServiceNotices = host.notices() - parentNoticesBefore
   const idleWake = await host.forwardToIdleParent()
   const drainWake = await host.drainDuringPending()
+  const facts = {
+    callerCatalogLabels,
+    callerServiceNotices,
+    parentCatalogLabels,
+    parentServiceNotices,
+    idleWake,
+    drainWake,
+  }
+  const decision = judgeProbeFacts(facts)
   emit(
     {
       ...base,
       ran: true,
       version: host.version,
-      callerCatalogRows,
-      parentCatalogRows,
+      callerCatalogRows: callerCatalogLabels,
+      callerServiceNotices,
+      parentCatalogRows: parentCatalogLabels,
+      parentServiceNotices,
       idleWake,
       drainWake,
-      // A drain wake is the unsafe case, regardless of the catalog facts.
-      outcome: drainWake ? 'parent' : 'quiet',
+      ...(decision.ok ? { outcome: decision.outcome } : { failures: decision.failures }),
       testkit,
       missing: [],
-      note: `caller activation ${caller.childId} (${caller.stopReason}); parent activation ${parent.childId} (${parent.stopReason}); a drain wake selects parent delivery.`,
+      note: decision.ok
+        ? `caller activation ${caller.childId} (${caller.stopReason}); parent activation ${parent.childId} (${parent.stopReason}); ${decision.outcome === 'quiet' ? 'the probe passed and quiet may be recorded' : 'a drain wake selects parent delivery'}.`
+        : `the delivery controls failed; no outcome is recorded and the delivery mechanism must change (task 1.4): ${decision.failures.join('; ')}.`,
     },
     recordPath,
   )
-  return 0
+  return decision.ok ? 0 : 1
 }
 
 process.exitCode = await main()

@@ -116,6 +116,7 @@ export function reviewTriggerView(
       text,
       ...(running > 0 ? [`${String(running)} ${t('panel.status.running')}`] : []),
       ...(waiting > 0 ? [`${String(waiting)} ${t('panel.status.waiting')}`] : []),
+      ...(retained > 0 ? [`${String(retained)} ${t('panel.status.settled')}`] : []),
     ].join('; '),
     spinner: running > 0,
     count,

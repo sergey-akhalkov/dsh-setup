@@ -4,7 +4,7 @@
 
 ### Requirement: Cataloged external review runs
 
-A review activation on an external provider SHALL use caller delivery, so the subagent service reserves no child name and creates no external child entry for it; rows recorded before the change MUST stay. The child MUST accept no follow-up input, and the delegating Session MUST receive the settlement notice with the review answer through the engine's forwarded notice. Under the `reviewDisplay: 'parent'` switch the activation SHALL keep parent delivery and its catalog entry.
+A review activation on an external provider in quiet display SHALL use caller delivery, so the subagent service reserves no child name and creates no external child entry for it; rows recorded before the change MUST stay. The child MUST accept no follow-up input, and the delegating Session MUST receive the settlement notice with the review answer through the engine's forwarded notice. Under the `reviewDisplay: 'parent'` switch the activation SHALL keep parent delivery and its catalog entry.
 
 #### Scenario: External review entry
 
@@ -114,8 +114,13 @@ The owner default SHALL become `quiet` only when the host version equals the pro
 
 #### Scenario: Probed version with a passing probe enables quiet
 
-- **WHEN** the profile context reports the probed version and the probe passed
-- **THEN** the effective mode may be quiet and the activation uses caller delivery
+- **WHEN** the profile context reports the probed version, the probe passed, and the request does not select parent display
+- **THEN** the effective mode is quiet and the activation uses caller delivery
+
+#### Scenario: Explicit parent stays parent on a proven host
+
+- **WHEN** a profile patch sets `reviewDisplay: 'parent'` on the probed version with a passing probe
+- **THEN** the activation uses parent delivery, the service sends the notice, and one `delegation:<rule>` catalog row appears
 
 #### Scenario: Matching version with a failed probe stays parent
 

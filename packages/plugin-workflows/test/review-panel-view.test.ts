@@ -32,6 +32,7 @@ const COPY: Record<string, string> = {
   'panel.reviews': 'reviews',
   'panel.status.running': 'running',
   'panel.status.waiting': 'waiting',
+  'panel.status.settled': 'finished',
   'panel.status.due': 'due, not started',
   'panel.finding': 'finding',
   'panel.findings': 'findings',

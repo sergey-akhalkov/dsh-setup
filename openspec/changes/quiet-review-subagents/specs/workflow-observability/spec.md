@@ -8,8 +8,8 @@ The plugin SHALL contribute one session-header review indicator: the review pane
 
 #### Scenario: Live review shows the indicator
 
-- **WHEN** the session has at least one review that is starting, live, or waiting
-- **THEN** the header shows `N reviews` with the ongoing spinner and `N` the number of those reviews, and the accessible name names the states and the count
+- **WHEN** the session has at least one review that is starting or running
+- **THEN** the header shows `N reviews` with the ongoing spinner, `N` the number of starting, running, and waiting reviews, and the accessible name names the states and the count
 
 #### Scenario: Waiting-only reviews keep the static glyph
 

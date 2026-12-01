@@ -1,6 +1,6 @@
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { SubagentRuntime } from '@deepseek-ai/dsh-subagent'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -337,8 +337,8 @@ describe('review display gate', () => {
   it('reads the host identity from the install anchor and ignores the shell environment', async () => {
     const hosted = { installAnchor: await manifest('0.2.2-rc.5') }
     const other = { installAnchor: await manifest('0.2.3') }
-    const passingEnv = await manifest('0.2.2-rc.5')
-    const otherEnv = await manifest('0.2.3')
+    const passingEnv = dirname(await manifest('0.2.2-rc.5'))
+    const otherEnv = dirname(await manifest('0.2.3'))
     expect(hostDshVersion(hosted)).toBe('0.2.2-rc.5')
     const previous = process.env.DSH_INSTALL_DIR
     try {

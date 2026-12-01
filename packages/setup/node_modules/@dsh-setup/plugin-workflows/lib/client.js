@@ -11734,6 +11734,7 @@ window.__ModuleLoader__.load({
       "panel.reviews": "reviews",
       "panel.status.running": "running",
       "panel.status.waiting": "waiting",
+      "panel.status.settled": "finished",
       "panel.status.due": "due, not started",
       "panel.finding": "finding",
       "panel.findings": "findings",
@@ -13900,7 +13901,8 @@ window.__ModuleLoader__.load({
         label: [
           text3,
           ...running > 0 ? [`${String(running)} ${t("panel.status.running")}`] : [],
-          ...waiting > 0 ? [`${String(waiting)} ${t("panel.status.waiting")}`] : []
+          ...waiting > 0 ? [`${String(waiting)} ${t("panel.status.waiting")}`] : [],
+          ...retained > 0 ? [`${String(retained)} ${t("panel.status.settled")}`] : []
         ].join("; "),
         spinner: running > 0,
         count,
