@@ -80,8 +80,18 @@ export interface ReviewSettledEntry extends Omit<ReviewLiveEntry, 'state' | 'pro
     readonly findings: number;
     /** The bounded repeated finding classes, highest count first. */
     readonly classes: readonly ReviewFindingClassCount[];
+    /**
+     * Severity and title of earlier FINDINGS for the same change and unit, newest
+     * first, bounded. Never carries evidence text, a prompt, or a workspace path.
+     */
+    readonly history?: readonly ReviewHistoryFinding[];
     /** ISO timestamp of the settlement. */
     readonly settledAt: string;
+}
+/** One earlier finding kept for the panel's history list; no evidence text. */
+export interface ReviewHistoryFinding {
+    readonly severity: 'P0' | 'P1';
+    readonly title: string;
 }
 /**
  * One due review unit with no run: no run id and no verdict, so the panel can
