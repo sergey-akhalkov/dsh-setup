@@ -47,4 +47,6 @@ Later task/spec rounds, filed for the fix pass:
   (`owns:`), `files:`, comma-separated lane metadata (including backticked `mode:`/`resource:` tokens),
   quoted keyword occurrences, and the `owns/owned/owning` forms all resolve to the real list; a bare
   declaration needs an explicit boundary (start, dash, colon, semicolon) and never matches prose like
-  "locally owned X" (ef99523, 39bc899, 3b409a4, b2a64e6).
+  "locally owned X" (ef99523, 39bc899, 3b409a4, b2a64e6). A bare `owns` after a space or dash keeps
+  its list, backticked metadata before the keyword is allowed, and every rendered owned entry is
+  re-redacted so a network path cannot ride in through the list (3f40db5).
