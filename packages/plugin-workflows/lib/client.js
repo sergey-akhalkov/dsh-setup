@@ -13966,7 +13966,7 @@ window.__ModuleLoader__.load({
         status: waiting ? "waiting" : "running",
         statusLabel: waiting ? t("panel.status.waiting") : t("panel.status.running"),
         spinner: !waiting,
-        ...entry.prompt === void 0 ? {} : { prompt: entry.prompt }
+        ...entry.prompt === void 0 || waiting ? {} : { prompt: entry.prompt }
       };
     }
     function reviewFocusIndex(key, current, length) {

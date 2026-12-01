@@ -365,6 +365,9 @@ export class ReviewScheduler {
     }
     /** The queue's start hook: start the target and report once it is live. */
     async start(entry) {
+        // A retry replaces the preview; clearing it before the first await means a
+        // poll during preparation can never show the previous attempt's assignment.
+        this.previews.delete(entry.run.id);
         await this.reprepareIfChanged(entry);
         if (!this.queue.owns(entry.file.id))
             return;
@@ -409,9 +412,6 @@ export class ReviewScheduler {
             void attempt.result.catch(() => undefined);
             return;
         }
-        // A retry replaces the preview; a retry that never reaches rendering clears
-        // the previous attempt's preview instead of republishing it.
-        this.previews.delete(entry.run.id);
         this.digests.set(entry.run.id, entry.digest);
         if (attempt.promptPreview !== undefined) {
             this.previews.set(entry.run.id, attempt.promptPreview);

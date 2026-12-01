@@ -228,7 +228,7 @@ export function reviewRowView(entry: ReviewEntry, t: (key: string) => string): R
     status: waiting ? 'waiting' : 'running',
     statusLabel: waiting ? t('panel.status.waiting') : t('panel.status.running'),
     spinner: !waiting,
-    ...(entry.prompt === undefined ? {} : { prompt: entry.prompt }),
+    ...(entry.prompt === undefined || waiting ? {} : { prompt: entry.prompt }),
   }
 }
 
