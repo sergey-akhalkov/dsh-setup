@@ -453,7 +453,7 @@ When the checkpoint's lane plan computes parallel work and `enforceParallel` is 
 the turn may close only after one of these:
 
 - every runnable non-lead lane carries its own live worker start: the start's name or description
-  contains the lane tag (`<change>#<n>` for a plan-bound lane, `checkpoint-lane:
+  contains the lane tag (`lane-tag: <change>#<n>` for a plan-bound lane, `checkpoint-lane:
   <checkpointId>/<laneId>` for an ad-hoc lane), one assignment per lane (a cached `delegate` reuse
   does not count);
 - an amendment that replaces the checkpoint with a plan whose remaining work is serial.
@@ -468,8 +468,11 @@ overlap is compared by path component, case-insensitively and with `\` and `/` u
 `src2` are disjoint; dot segments resolve, so `src/./a.ts` and `src/a.ts` are the same path, and
 `../..` still contains `src`. A relative scope is resolved against the workspace first, so `src` and
 `/ws/src` are the same location. A `resource:` entry matches
-exactly, so two lanes sharing `resource:live-stand` are serial by construction. A shared scope or a
-single owner is the serial form; it is data, not a sentence.
+exactly, so two lanes sharing `resource:live-stand` are serial by construction; a path-valued or
+redacted resource value is not an identifier and never serializes. The plan is serial only when it
+has at most one lead lane, when its disjoint worker lanes share a named resource, or when overlapping
+writes are merged into one lane or ordered with `blockedBy`. Disjoint runnable worker lanes are
+parallel even with one owner each.
 
 A failed worker start, an untagged worker start, and a start that matches neither a lane tag nor the
 bottleneck's checkpoint id do not satisfy the gate. Each unsatisfied close steers with the checkpoint
