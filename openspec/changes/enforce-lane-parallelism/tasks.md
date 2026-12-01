@@ -39,3 +39,9 @@ Workflow follow-up (untracked):
 
 - Run the task-review and spec-review gates for every checked task before archiving.
 - Archive the change after the review requirements are satisfied.
+
+## Review rounds owed
+
+- [x] Declare the supported risk envelope in design.md so the third-round threshold applies.
+- [ ] Task-review PASS for sections 2, 3, 4, and 5 (the auditor found 14 checked tasks without a record).
+- [ ] Whole-spec spec-review PASS, then integration-review PASS, then the owner's adoption receipt before the change can be archived.
