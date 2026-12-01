@@ -172,6 +172,41 @@ describe('one lead lane', () => {
   })
 })
 
+describe('cold resume', () => {
+  it('denies a cold resume into a root another live writer holds', async () => {
+    let firstChild = ''
+    const harness = await create({
+      availableTools: ['subagent'],
+      resolveName: (name: string) => (name === 'worker-a' ? firstChild : undefined),
+    })
+    harness.turnStart()
+    await harness.checkpoint(
+      plan([lane('one', 'lane-one', ['src/a.ts']), lane('two', 'lane-two', ['src/b.ts'])]),
+    )
+    const id = String((await harness.readRecord()).checkpoint)
+    const first = await harness.workerStart('subagent', {
+      description: `checkpoint-lane: ${id}/one. Take lane one.`,
+      cwd: '../wt-shared',
+    })
+    expect((first.decision as { kind?: string }).kind).toBe('continue')
+    firstChild = first.child
+    harness.endWorker(first.child)
+    const second = await harness.workerStart('subagent', {
+      description: `checkpoint-lane: ${id}/two. Take lane two.`,
+      cwd: '../wt-shared',
+    })
+    expect((second.decision as { kind?: string }).kind).toBe('continue')
+    const denied = await harness.preExecute('send_message', {
+      agent: 'worker-a',
+      message: 'continue',
+    })
+    expect((denied as { kind?: string }).kind).toBe('deny')
+    expect((denied as { reason?: string }).reason).toContain(
+      'two writers would share one checkout',
+    )
+  })
+})
+
 describe('resource serial groups and path overlap', () => {
   it('treats two non-lead lanes on the same resource as a serial group', async () => {
     const harness = await create({ availableTools: ['subagent'] })
@@ -505,7 +540,7 @@ describe('lane mode and the worktree root', () => {
       description: `checkpoint-lane: ${id}/two. Take lane two.`,
       cwd: '../wt-shared',
     })
-    expect((second.decision as { kind?: string }).kind).toBe('continue')
+    expect(second.decision).toMatchObject({ kind: 'continue' })
 
     // A failed reservation releases too: reserve, then fail without a start.
     await harness.checkpoint(plan([lane('three', 'lane-three', ['src/c.ts'])]))
