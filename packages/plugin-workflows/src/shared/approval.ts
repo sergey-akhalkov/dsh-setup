@@ -168,7 +168,8 @@ export interface ReviewTarget {
 
 /** The optional reviewer identity a repository marker pins every portable PASS to. */
 export interface ReviewerBinding {
-  provider?: string
+  /** Every provider whose verdicts the marker accepts; absent accepts any one. */
+  providers?: readonly string[]
   model?: string
 }
 
@@ -259,6 +260,13 @@ export function sanitizeText(text: string, maximum = MAX_SANITIZE_CHARS): string
 
 function isCleanString(value: unknown): value is string {
   return isNonEmptyString(value) && !hasMachinePath(value)
+}
+
+/** A provider name or a list of them, normalized to a list; undefined when the shape is wrong. */
+function providerNames(value: unknown): string[] | undefined {
+  if (typeof value === 'string') return [value]
+  if (Array.isArray(value) && value.every((entry) => typeof entry === 'string')) return value
+  return undefined
 }
 
 export function isReviewFinding(value: unknown): value is ReviewFinding {
@@ -433,11 +441,11 @@ export async function computeApprovalCoverage(
       if (record.taskId !== task.id) mismatch.push(`task id "${record.taskId}"`)
       if (record.verdict !== 'PASS') mismatch.push(`verdict ${record.verdict}`)
       if (
-        input.reviewer?.provider !== undefined &&
-        record.target.provider !== input.reviewer.provider
+        input.reviewer?.providers !== undefined &&
+        !input.reviewer.providers.includes(record.target.provider)
       ) {
         mismatch.push(
-          `target provider "${record.target.provider}" (marker reviewer "${input.reviewer.provider}")`,
+          `target provider "${record.target.provider}" (marker reviewer "${input.reviewer.providers.join(', ')}")`,
         )
       }
       if (input.reviewer?.model !== undefined && record.target.model !== input.reviewer.model) {
@@ -490,8 +498,8 @@ export interface ReviewApprovalMarker {
   version: 1
   archiveGate: boolean
   taskRule: string
-  /** Pinned reviewer provider; when absent any record target counts. */
-  reviewerProvider?: string
+  /** Pinned reviewer providers; a single name is accepted as a one-entry list. */
+  reviewerProvider?: string | readonly string[]
   /** Pinned reviewer model; only checked when declared. */
   reviewerModel?: string
   cutoff?: string
@@ -514,9 +522,15 @@ export function reviewerBindingOf(
 ): ReviewerBinding | undefined {
   if (marker === undefined) return undefined
   const { reviewerProvider, reviewerModel } = marker
-  if (reviewerProvider === undefined && reviewerModel === undefined) return undefined
+  const providers =
+    reviewerProvider === undefined
+      ? undefined
+      : typeof reviewerProvider === 'string'
+        ? [reviewerProvider]
+        : [...reviewerProvider]
+  if (providers === undefined && reviewerModel === undefined) return undefined
   return {
-    ...(reviewerProvider === undefined ? {} : { provider: reviewerProvider }),
+    ...(providers === undefined ? {} : { providers }),
     ...(reviewerModel === undefined ? {} : { model: reviewerModel }),
   }
 }
@@ -527,7 +541,7 @@ export function reviewerMatches(
   binding: ReviewerBinding | undefined,
 ): boolean {
   if (binding === undefined) return true
-  if (binding.provider !== undefined && target.provider !== binding.provider) return false
+  if (binding.providers !== undefined && !binding.providers.includes(target.provider)) return false
   if (binding.model !== undefined && target.model !== binding.model) return false
   return true
 }
@@ -551,8 +565,14 @@ export function parseReviewApprovalMarker(value: unknown): {
   ) {
     return { error: 'marker taskRule must be a kebab-case rule id' }
   }
-  if (value.reviewerProvider !== undefined && !isCleanString(value.reviewerProvider)) {
-    return { error: 'marker reviewerProvider must be a provider name' }
+  const reviewerProvider = providerNames(value.reviewerProvider)
+  if (
+    value.reviewerProvider !== undefined &&
+    (reviewerProvider === undefined ||
+      reviewerProvider.length === 0 ||
+      !reviewerProvider.every(isCleanString))
+  ) {
+    return { error: 'marker reviewerProvider must be a provider name or a list of them' }
   }
   if (value.reviewerModel !== undefined && !isCleanString(value.reviewerModel)) {
     return { error: 'marker reviewerModel must be a model name' }
@@ -580,7 +600,7 @@ export function parseReviewApprovalMarker(value: unknown): {
       version: 1,
       archiveGate: value.archiveGate,
       taskRule: typeof value.taskRule === 'string' ? value.taskRule : 'task-review',
-      ...(value.reviewerProvider === undefined ? {} : { reviewerProvider: value.reviewerProvider }),
+      ...(reviewerProvider === undefined ? {} : { reviewerProvider }),
       ...(value.reviewerModel === undefined ? {} : { reviewerModel: value.reviewerModel }),
       ...(value.cutoff === undefined ? {} : { cutoff: value.cutoff }),
       ...(value.grandfathered === undefined ? {} : { grandfathered }),

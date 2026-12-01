@@ -138,17 +138,22 @@ contributor documentation MUST point at the audit before an archive.
 
 ### Requirement: Reviewer identity binding
 
-When `openspec/review-approval.json` declares `reviewerProvider`, every portable task-review PASS MUST name a matching `target.provider`; a declared `reviewerModel` MUST also match. The live archive gate, live task gate, the `workflows` status evidence, and `pnpm reviews:check` SHALL apply the same binding. An absent declaration preserves provider-agnostic behavior; a mismatch is unapproved.
+When `openspec/review-approval.json` declares `reviewerProvider` as a provider name or a list of them, every portable task-review PASS MUST name one of the accepted `target.provider` values; a declared `reviewerModel` MUST also match. The live archive gate, live task gate, the `workflows` status evidence, and `pnpm reviews:check` SHALL apply the same binding. An absent declaration preserves provider-agnostic behavior; a mismatch is unapproved.
 
 #### Scenario: Matching provider
 
-- **WHEN** the marker declares `reviewerProvider` and a portable PASS names that provider
+- **WHEN** the marker declares `reviewerProvider` and a portable PASS names one of its providers
+- **THEN** the record counts as approved
+
+#### Scenario: Listed fallback provider
+
+- **WHEN** the marker lists both the primary reviewer's provider and its configured fallback, and a portable PASS names the fallback
 - **THEN** the record counts as approved
 
 #### Scenario: Mismatched provider
 
-- **WHEN** the marker declares `reviewerProvider` and a portable PASS names another provider
-- **THEN** the record counts as unapproved and the detail names both providers
+- **WHEN** the marker declares `reviewerProvider` and a portable PASS names a provider outside it
+- **THEN** the record counts as unapproved and the detail names the record provider and the declared list
 
 #### Scenario: Model pin
 

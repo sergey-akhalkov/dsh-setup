@@ -96,7 +96,7 @@ A repository opts in with a tracked `openspec/review-approval.json`:
   "version": 1,
   "archiveGate": true,
   "taskRule": "task-review",
-  "reviewerProvider": "codex-subagent",
+  "reviewerProvider": ["codex-subagent", "spawn"],
   "reviewerModel": "<optional model pin>",
   "cutoff": "v0.12.0",
   "grandfathered": { "<change>": "<why it is reported, not enforced>" }
@@ -104,15 +104,16 @@ A repository opts in with a tracked `openspec/review-approval.json`:
 ```
 
 `taskRule` names the workflow review definition whose task-scoped PASS is the approval (default
-`task-review`); the audit's printed call names that definition. `reviewerProvider` and
-`reviewerModel` pin the reviewer identity: a record whose `target.provider` (and, when declared,
-`target.model`) differs is unapproved, and the detail names both values. Both fields are optional;
-omitting them keeps the provider-agnostic behavior for standalone and other repositories. `cutoff`
-names the tag before which archives are the historical baseline. `grandfathered` lists changes that
-are reported as an explicit exception. Without the marker, or with `"archiveGate": false`, nothing
-changes: the engine is global, and a workspace that did not opt in keeps its archive behavior. A
-malformed marker, an unreadable `tasks.md`/record, or a `taskRule` that is missing or not a kebab-case
-rule id refuses the archive with the cause (fail closed).
+`task-review`); the audit's printed call names that definition. `reviewerProvider` (one provider name
+or a list of them) and `reviewerModel` pin the reviewer identity: a record whose `target.provider`
+(and, when declared, `target.model`) differs is unapproved, and the detail names both values. A list
+accepts any provider in it, so a configured fallback reviewer's PASS still counts. Both fields are
+optional; omitting them keeps the provider-agnostic behavior for standalone and other repositories.
+`cutoff` names the tag before which archives are the historical baseline. `grandfathered` lists
+changes that are reported as an explicit exception. Without the marker, or with
+`"archiveGate": false`, nothing changes: the engine is global, and a workspace that did not opt in
+keeps its archive behavior. A malformed marker, an unreadable `tasks.md`/record, or a `taskRule` that
+is missing or not a kebab-case rule id refuses the archive with the cause (fail closed).
 
 The repository's own marker sets the `v0.12.0` cutoff and grandfathers the three v0.12.0 changes;
 [openspec-status.md](openspec-status.md) records the post-hoc integration review `PASS` and the

@@ -149,7 +149,7 @@ describe('reviews:check --change', () => {
       version: 1,
       archiveGate: true,
       taskRule: 'task-review',
-      reviewerProvider: 'codex-subagent',
+      reviewerProvider: ['codex-subagent', 'spawn'],
       cutoff: 'v0.12.0',
     })
     expect(Object.keys(marker.marker.grandfathered ?? {}).sort()).toEqual([

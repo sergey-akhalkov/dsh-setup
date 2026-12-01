@@ -346,7 +346,7 @@ describe('change-level coverage', () => {
         [taskIdOf('absent')]: { kind: 'record', record: recordFor('absent') },
       },
       false,
-      { provider: 'codex-subagent' },
+      { providers: ['codex-subagent'] },
     )
     expect(coverage.pass).toBe(3)
     expect(coverage.archiveReady).toBe(true)
@@ -361,7 +361,7 @@ describe('change-level coverage', () => {
         },
       },
       false,
-      { provider: 'codex-subagent' },
+      { providers: ['codex-subagent'] },
     )
     expect(coverage.pass).toBe(0)
     expect(coverage.error).toBe(1)
@@ -381,7 +381,7 @@ describe('change-level coverage', () => {
         },
       },
       false,
-      { provider: 'codex-subagent', model: 'model-b' },
+      { providers: ['codex-subagent'], model: 'model-b' },
     )
     expect(pinned.pass).toBe(0)
     expect(formatApprovalGapLines(pinned).join('\n')).toContain(
@@ -392,7 +392,7 @@ describe('change-level coverage', () => {
         [taskIdOf('approved')]: { kind: 'record', record: recordFor('approved') },
       },
       false,
-      { provider: 'codex-subagent', model: 'model-b' },
+      { providers: ['codex-subagent'], model: 'model-b' },
     )
     expect(missingModel.pass).toBe(0)
     expect(formatApprovalGapLines(missingModel).join('\n')).toContain(
@@ -425,7 +425,15 @@ describe('reviewer binding helpers', () => {
         taskRule: 'task-review',
         reviewerProvider: 'codex-subagent',
       }),
-    ).toEqual({ provider: 'codex-subagent' })
+    ).toEqual({ providers: ['codex-subagent'] })
+    expect(
+      reviewerBindingOf({
+        version: 1,
+        archiveGate: true,
+        taskRule: 'task-review',
+        reviewerProvider: ['codex-subagent', 'spawn'],
+      }),
+    ).toEqual({ providers: ['codex-subagent', 'spawn'] })
     expect(
       reviewerBindingOf({
         version: 1,
@@ -434,17 +442,18 @@ describe('reviewer binding helpers', () => {
         reviewerProvider: 'codex-subagent',
         reviewerModel: 'gpt-6',
       }),
-    ).toEqual({ provider: 'codex-subagent', model: 'gpt-6' })
+    ).toEqual({ providers: ['codex-subagent'], model: 'gpt-6' })
   })
 
   it('matches provider and an optional model, and accepts any target without a binding', () => {
     expect(reviewerMatches({ provider: 'a' }, undefined)).toBe(true)
-    expect(reviewerMatches({ provider: 'a' }, { provider: 'a' })).toBe(true)
-    expect(reviewerMatches({ provider: 'b' }, { provider: 'a' })).toBe(false)
-    expect(reviewerMatches({ provider: 'a', model: 'm1' }, { provider: 'a', model: 'm2' })).toBe(
+    expect(reviewerMatches({ provider: 'a' }, { providers: ['a'] })).toBe(true)
+    expect(reviewerMatches({ provider: 'b' }, { providers: ['a', 'b'] })).toBe(true)
+    expect(reviewerMatches({ provider: 'c' }, { providers: ['a', 'b'] })).toBe(false)
+    expect(reviewerMatches({ provider: 'a', model: 'm1' }, { providers: ['a'], model: 'm2' })).toBe(
       false,
     )
-    expect(reviewerMatches({ provider: 'a' }, { provider: 'a', model: 'm2' })).toBe(false)
+    expect(reviewerMatches({ provider: 'a' }, { providers: ['a'], model: 'm2' })).toBe(false)
   })
 })
 
@@ -477,9 +486,30 @@ describe('approval marker', () => {
     })
     expect(parsed.error).toBeUndefined()
     expect(parsed.marker).toMatchObject({
-      reviewerProvider: 'codex-subagent',
+      reviewerProvider: ['codex-subagent'],
       reviewerModel: 'gpt-6-astra',
     })
+  })
+
+  it('normalizes a provider list and rejects an empty or mixed one', () => {
+    const parsed = parseReviewApprovalMarker({
+      version: 1,
+      archiveGate: true,
+      taskRule: 'task-review',
+      reviewerProvider: ['codex-subagent', 'spawn'],
+    })
+    expect(parsed.error).toBeUndefined()
+    expect(parsed.marker?.reviewerProvider).toEqual(['codex-subagent', 'spawn'])
+    for (const reviewerProvider of [[], ['spawn', 7], ['spawn', '']]) {
+      expect(
+        parseReviewApprovalMarker({
+          version: 1,
+          archiveGate: true,
+          taskRule: 'task-review',
+          reviewerProvider,
+        }).error,
+      ).toBeDefined()
+    }
   })
 
   it('accepts archiveGate false and rejects malformed markers', () => {
