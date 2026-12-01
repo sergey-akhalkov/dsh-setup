@@ -40,7 +40,8 @@ Later task/spec rounds, filed for the fix pass:
   machine path (0ce7f30). Such a lane simply cannot be serialized through that entry.
 - Future-commit checkout: resolved in 1c53ab4 — the steer names the sibling and branch for the HEAD
   the printed checkpoint commit extends (`-<sha8>`) and creates them from the post-commit HEAD, so an
-  occupied path is reused only when it proves that ancestry; the stale-branch re-add is gone.
+  occupied path is reused only when it proves that ancestry; the stale-branch re-add is gone. The
+  integration test now executes the printed checkout and asserts the worker cwd (4c3ba4d).
 - Ownership clause detection: the clause must start its parenthetical group with the keyword, so a
   prose group like "(the old service formerly owned X)" never hides the declaration; a colon
   (`owns:`), `files:`, comma-separated lane metadata, quoted keyword occurrences, and the
