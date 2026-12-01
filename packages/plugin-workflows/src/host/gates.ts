@@ -1154,8 +1154,30 @@ export function laneScopeContains(outer: string, inner: string): boolean {
 }
 
 function laneOverlapsOne(left: LaneParityLane, right: LaneParityLane): boolean {
+  const absolutePath = (value: string): boolean => /^[A-Za-z]:[\\/]|^[/\\]/u.test(value)
+  const fold = (value: string): string => (process.platform === 'win32' ? value.toLowerCase() : value)
+  // One scope absolute and the other workspace-relative: compare the relative
+  // path against the absolute tail so a mixed pair is never dispatched as two
+  // writers on one tree.
+  const mixedOverlap = (one: string, other: string): boolean => {
+    if (absolutePath(one) === absolutePath(other)) return false
+    const relative = scopeSegments(absolutePath(one) ? other : one)
+    const absolute = scopeSegments(absolutePath(one) ? one : other)
+    if (absolute.length >= 2 && absolute.slice(2).every((segment) => segment === '**')) return true
+    if (relative.length === 0 || relative.length > absolute.length) return false
+    const tail = absolute.slice(absolute.length - relative.length)
+    return relative.every(
+      (segment, index) =>
+        segment === '**' || tail[index] === '**' || fold(segment) === fold(tail[index] ?? ''),
+    )
+  }
   return left.owned.some((one) =>
-    right.owned.some((other) => laneScopeContains(one, other) || laneScopeContains(other, one)),
+    right.owned.some(
+      (other) =>
+        laneScopeContains(one, other) ||
+        laneScopeContains(other, one) ||
+        mixedOverlap(one, other),
+    ),
   )
 }
 
