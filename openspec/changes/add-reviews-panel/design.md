@@ -94,7 +94,10 @@ This is a local, single-user desktop/web status control in a developer tool. The
 multi-tenant boundary, no credential handling, and no destructive operation: the panel starts
 nothing, writes no review state, and its only persistence is a bounded dismissal list in the
 browser's local storage for this origin. Data loss is limited to the dismissal list; review history is
-re-read from durable records. The sensitive-data risk is bounded to the running reviewer preview and
+re-read from durable records. The host's failed-publication rollback touches only the approvals
+that attempt wrote: created approvals are removed, replaced approvals are restored byte-for-byte
+under the record lock and only while the file still belongs to that attempt, so a failed or fenced
+review cannot erase another reviewer's archive evidence. The sensitive-data risk is bounded to the running reviewer preview and
 the definition title, both redacted and bounded by the workspace-aware sanitizer review records use.
 A failure in this chrome must not block the app: the panel renders from the existing poll, and an
 absent or malformed feed renders no seat. Inside that posture, a mistake that exposes a

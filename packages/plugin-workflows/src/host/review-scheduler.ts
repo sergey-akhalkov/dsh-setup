@@ -438,6 +438,18 @@ export class ReviewScheduler {
         () => undefined,
       )
       if (target === undefined) continue
+      // Never overwrite a successor's newer approval: only restore while the
+      // current file still belongs to the attempt being rolled back.
+      const current = await readFile(target, 'utf8').catch(() => undefined)
+      if (current === undefined) continue
+      let currentTime: string | undefined
+      try {
+        const parsed = JSON.parse(current) as { time?: unknown }
+        currentTime = typeof parsed.time === 'string' ? parsed.time : undefined
+      } catch {
+        continue
+      }
+      if (approvalTime !== undefined && currentTime !== approvalTime) continue
       await writeFile(target, restore.content, 'utf8').catch(() => undefined)
     }
     for (const relative of approvalPaths) {
