@@ -281,7 +281,8 @@ export class ReviewScheduler {
             }
             // A staged same-directory copy restores by rename: no write is needed on
             // a full device. Try this attempt's time-named copy, then the legacy name.
-            for (const staged of [`${restore.path}.${approvalTime ?? ''}.orig`, `${restore.path}.orig`]) {
+            const stamp = (approvalTime ?? '').replace(/[^0-9A-Za-z]/g, '');
+            for (const staged of [`${restore.path}.${stamp}.orig`, `${restore.path}.orig`]) {
                 try {
                     await rename(join(entry.workspace, staged), target);
                     restored.add(restore.path);
