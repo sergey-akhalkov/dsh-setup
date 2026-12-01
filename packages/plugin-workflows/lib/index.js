@@ -7392,7 +7392,7 @@ export function apply(ctx, config = {}) {
                 return await next();
             // A send_message to a settled tagged writer cold-resumes it in its old
             // checkout; deny it while another live worker owns that root.
-            if (exec.name === 'send_message' && retiredLaneRoots.size > 0 && isRecord(exec.arguments)) {
+            if (exec.name === 'send_message' && isRecord(exec.arguments)) {
                 const name = exec.arguments.agent;
                 let target;
                 const subagents = optionalService('subagents');

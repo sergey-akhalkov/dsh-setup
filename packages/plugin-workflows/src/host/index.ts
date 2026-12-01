@@ -8870,7 +8870,7 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
         if (agent === undefined) return await next()
         // A send_message to a settled tagged writer cold-resumes it in its old
         // checkout; deny it while another live worker owns that root.
-        if (exec.name === 'send_message' && retiredLaneRoots.size > 0 && isRecord(exec.arguments)) {
+        if (exec.name === 'send_message' && isRecord(exec.arguments)) {
           const name = exec.arguments.agent
           let target: string | undefined
           const subagents = optionalService<SubagentRuntime>('subagents')

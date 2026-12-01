@@ -1,56 +1,41 @@
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
-import { dirname, join } from 'node:path';
+import { createHash } from 'node:crypto';
+import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
 /**
- * The verified checkout root each settled worker held. It survives a plugin
- * reload, so a cold resume cannot reopen a root another live writer now holds.
+ * The verified checkout root each settled worker held. One file per child, so two
+ * simultaneous exits never overwrite each other, and the record survives a
+ * plugin reload.
  */
-const STORE = join('.dsh', 'workflows', 'retired-lane-roots.json');
-function storePath(workspace) {
-    return join(workspace, STORE);
-}
-async function readStore(workspace) {
-    try {
-        const parsed = JSON.parse(await readFile(storePath(workspace), 'utf8'));
-        if (typeof parsed !== 'object' || parsed === null)
-            return {};
-        const roots = {};
-        for (const [child, root] of Object.entries(parsed)) {
-            if (typeof root === 'string' && root !== '')
-                roots[child] = root;
-        }
-        return roots;
-    }
-    catch {
-        return {};
-    }
-}
-async function writeStore(workspace, roots) {
-    const path = storePath(workspace);
-    try {
-        await mkdir(dirname(path), { recursive: true });
-        await writeFile(path, `${JSON.stringify(roots, null, 2)}\n`, 'utf8');
-        return true;
-    }
-    catch {
-        return false;
-    }
+const DIR = join('.dsh', 'workflows', 'retired-lane-roots');
+function entryPath(workspace, child) {
+    const digest = createHash('sha256').update(child).digest('hex').slice(0, 32);
+    return join(workspace, DIR, `${digest}.json`);
 }
 /** The root a settled child held, from the durable store. */
-export function retiredRootOf(workspace, child) {
-    return readStore(workspace).then((roots) => roots[child]);
+export async function retiredRootOf(workspace, child) {
+    try {
+        const parsed = JSON.parse(await readFile(entryPath(workspace, child), 'utf8'));
+        if (typeof parsed !== 'object' || parsed === null)
+            return undefined;
+        const { root, child: stored } = parsed;
+        return stored === child && typeof root === 'string' && root !== '' ? root : undefined;
+    }
+    catch {
+        return undefined;
+    }
 }
 /** Record that a child settled in a checkout. */
 export async function rememberRetiredRoot(workspace, child, root) {
-    const roots = await readStore(workspace);
-    if (roots[child] === root)
-        return;
-    await writeStore(workspace, { ...roots, [child]: root });
+    try {
+        const path = entryPath(workspace, child);
+        await mkdir(join(workspace, DIR), { recursive: true });
+        await writeFile(path, `${JSON.stringify({ child, root })}\n`, 'utf8');
+    }
+    catch {
+        // A failed write only weakens the reload guard; the session keeps running.
+    }
 }
 /** A resumed child holds its root again: its settled entry is stale. */
 export async function forgetRetiredRoot(workspace, child) {
-    const roots = await readStore(workspace);
-    if (roots[child] === undefined)
-        return;
-    const { [child]: _removed, ...rest } = roots;
-    await writeStore(workspace, rest);
+    await rm(entryPath(workspace, child), { force: true }).catch(() => undefined);
 }

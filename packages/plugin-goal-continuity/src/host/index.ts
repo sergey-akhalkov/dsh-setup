@@ -8617,7 +8617,7 @@ function installLaneRootGuard(ctx: Context, stateFor: (agent: Agent) => AgentSta
       // checkout; deny it while another live worker owns that root.
       if (exec.name === 'send_message') {
         const state = stateFor(agent)
-        if (state.retiredLaneRoots.size > 0 && isRecord(exec.arguments)) {
+        if (isRecord(exec.arguments)) {
           const name = exec.arguments.agent
           let target: string | undefined
           const subagents = optionalService<SubagentRuntime>(ctx, 'subagents')
