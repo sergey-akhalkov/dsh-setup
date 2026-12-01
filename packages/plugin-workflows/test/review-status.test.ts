@@ -1053,6 +1053,44 @@ describe('retained review selection and disk safety', () => {
     expect(entries[1]?.findings).toBe(1)
   })
 
+  it('recovers a legacy intake settlement from the producing definition', async () => {
+    const workspace = await tempWorkspace()
+    const runId = 'run-intake-00000001'
+    await writeJson(workspace, `.dsh/workflows/runs/${runId}.json`, {
+      v: 1,
+      id: runId,
+      definition: { id: 'change-intake', name: 'Change intake' },
+      createdAt: Date.parse('2026-11-18T20:00:00.000Z'),
+      steps: [
+        { id: 'spec-review', state: 'completed', at: Date.parse('2026-11-18T23:00:00.000Z') },
+      ],
+    })
+    await writeJson(
+      workspace,
+      '.dsh/workflows/records/spec-review/intake-change/spec.json',
+      recordValue('a'.repeat(64), {
+        change: 'intake-change',
+        runId,
+        phase: 'spec',
+        session: 'session-1',
+        time: '2026-11-18T20:05:00.000Z',
+      }),
+    )
+    const intake = {
+      id: 'change-intake',
+      steps: [
+        {
+          id: 'spec-review',
+          title: 'Spec review',
+          executor: 'review',
+          review: { target: 'codex', instruction: 'review-spec', scope: 'whole', phase: 'spec' },
+        },
+      ],
+    } as unknown as Definition
+    const entries = await settledFromRecords(workspace, [...shipped, intake])
+    expect(entries[0]?.settledAt).toBe('2026-11-18T23:00:00.000Z')
+  })
+
   it('orders the feed by the publication time, not the attempt start', async () => {
     const workspace = await tempWorkspace()
     const finishedLast = 'run-early-00000001'

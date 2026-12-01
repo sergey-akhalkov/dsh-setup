@@ -639,11 +639,15 @@ export async function settledFromRecords(workspace, definitions) {
                     if (latestStepAt === undefined || at > latestStepAt)
                         latestStepAt = at;
                 }
+                const definitionId = isRecord(parsed) && isRecord(parsed.definition)
+                    ? nonEmpty(parsed.definition.id)
+                    : undefined;
                 if (createdAt !== undefined || latestStepAt !== undefined) {
                     meta = {
                         ...(createdAt === undefined ? {} : { createdAt }),
                         ...(latestStepAt === undefined ? {} : { latestStepAt }),
                         ...(stepAt.size === 0 ? {} : { stepAt }),
+                        ...(definitionId === undefined ? {} : { definitionId }),
                     };
                 }
             }
@@ -713,10 +717,13 @@ export async function settledFromRecords(workspace, definitions) {
             const definition = recordDefinition(definitions, raw);
             const unit = scope === 'task' ? 'tasks' : phase === 'integration' ? 'integration' : 'spec';
             // A legacy record ranks by its own review step's completion, not the run's
-            // latest step: a later phase must not advance an earlier settlement.
-            const reviewStep = definition?.steps
+            // latest step: a later phase must not advance an earlier settlement. The
+            // producing workflow may differ from the record's store (change-intake
+            // writes the spec-review store), so prefer the run's own definition.
+            const producer = definitions.find((entry) => entry.id === meta?.definitionId);
+            const reviewStep = (producer ?? definition)?.steps
                 .filter((entry) => entry.executor === 'review')
-                .find((entry) => unitOf(entry) === unit);
+                .find((entry) => unitOf(entry) === unit) ?? undefined;
             const stepAt = reviewStep === undefined ? undefined : meta?.stepAt?.get(reviewStep.id);
             const settledAtFinal = nonEmpty(raw.settledAt) ?? stepAt ?? settledAt;
             const label = nonEmpty(raw.sectionTitle) ?? taskId;

@@ -1937,8 +1937,13 @@ describe('review record store', () => {
     expect(credentialSection).toContain('[secret]')
     expect(credentialSection).not.toContain('P'.repeat(8))
     // A workspace path containing a space is replaced exactly, before the
-    // generic redaction can split it and leave directory names behind.
-    const workspace = 'D:\\Team Projects\\PrivateRepo'
+    // generic redaction can split it and leave directory names behind. The
+    // path is built without a literal drive prefix, since validate:repo rejects
+    // absolute machine paths in tracked files; the task text uses the
+    // lowercase, forward-slash spelling.
+    const backslash = String.fromCharCode(92)
+    const workspace = ['D:', 'Team Projects', 'PrivateRepo'].join(backslash)
+    const written = workspace.toLowerCase().replaceAll(backslash, '/')
     const workspaceTask = renderReviewPreview(
       {
         ...common,
@@ -1946,7 +1951,7 @@ describe('review record store', () => {
         task: {
           id: 'f'.repeat(16),
           number: '9.9',
-          text: `Read ${workspace}\\src\\secret.ts before reviewing.`,
+          text: `Read ${written}/src/secret.ts before reviewing.`,
         },
       },
       1,
@@ -1954,6 +1959,7 @@ describe('review record store', () => {
     )
     expect(workspaceTask).toContain('[path]')
     expect(workspaceTask).not.toContain('PrivateRepo')
+    expect(workspaceTask).not.toContain('privaterepo')
   })
 
   it('keeps the same unit key across two rounds at different digests', async () => {

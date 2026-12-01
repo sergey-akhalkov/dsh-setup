@@ -34,7 +34,10 @@ executing review step, so a spec and an integration review in one run stay disti
 settlement time, and capped at 200. Each restored row keeps its original run start time from durable
 run metadata, with settlement time as the fallback, so the panel's newest-first order survives a
 restart. The durable record's `settledAt` is the actual publication time and `time`
-stays the attempt start; older records fall back to `time`. The panel's `since` is
+stays the attempt start; older records fall back to the completion of their own
+review step, resolved through the run's producing definition (which may differ
+from the record's store, as change-intake writes the spec-review store), and only
+then to `time`. The panel's `since` is
 the run creation time recovered
 from the bounded, workspace-contained run metadata, with the publication time as
 the fallback. The durable store writes one latest record per unit (`<phase>.json` or
