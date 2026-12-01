@@ -795,40 +795,22 @@ export function laneScopeContains(outer, inner) {
     }
     return true;
 }
-function laneOverlapsOne(left, right) {
-    const absolutePath = (value) => /^[A-Za-z]:[\\/]|^[/\\]/u.test(value);
-    // One scope absolute and the other workspace-relative: compare the relative
-    // path against the absolute tail so a mixed pair is never dispatched as two
-    // writers on one tree.
-    const mixedOverlap = (one, other) => {
-        if (absolutePath(one) === absolutePath(other))
-            return false;
-        const relative = scopeSegments(absolutePath(one) ? other : one);
-        const absolute = scopeSegments(absolutePath(one) ? one : other);
-        const fold = (value) => (process.platform === 'win32' ? value.toLowerCase() : value);
-        const glob = absolute.indexOf('**');
-        if (glob < 0) {
-            // Two plain paths are the same file only with identical segments; a
-            // shorter relative path is a different file, not an overlap.
-            if (relative.length !== absolute.length)
-                return false;
-            return relative.every((segment, index) => fold(segment) === fold(absolute[index] ?? ''));
-        }
-        // A glob covers everything below its prefix. The absolute prefix carries a
-        // drive or root segment the relative path starts after, so any prefix
-        // suffix matching the relative head makes the writes overlap.
-        const prefix = absolute.slice(0, glob);
-        for (let drop = 0; drop <= prefix.length; drop += 1) {
-            const head = prefix.slice(drop);
-            if (head.every((segment, index) => segment === '**' || fold(segment) === fold(relative[index] ?? ''))) {
-                return true;
-            }
-        }
-        return false;
+function laneOverlapsOne(left, right, workspace) {
+    // Both spellings of one file must resolve alike: an absolute path under the
+    // lead root becomes workspace-relative before components are compared, so
+    // `<root>/src/file.ts` and `src/file.ts` are one scope and `src/**` stays
+    // disjoint from `src2/file.ts`.
+    const normalized = (path) => {
+        if (workspace === undefined || !isAbsolute(path))
+            return path;
+        const rel = relative(workspace, resolve(path));
+        return rel === '' ? '.' : rel;
     };
-    return left.owned.some((one) => right.owned.some((other) => laneScopeContains(one, other) ||
-        laneScopeContains(other, one) ||
-        mixedOverlap(one, other)));
+    return left.owned.some((one) => right.owned.some((other) => {
+        const leftPath = normalized(one);
+        const rightPath = normalized(other);
+        return laneScopeContains(leftPath, rightPath) || laneScopeContains(rightPath, leftPath);
+    }));
 }
 /**
  * The plan-level lane gate. It reports every unassigned non-serial lane with
@@ -874,7 +856,7 @@ export function evaluateLaneParity(input) {
         for (let right = left + 1; right < overlapCandidates.length; right += 1) {
             const one = describe(overlapCandidates[left]);
             const other = describe(overlapCandidates[right]);
-            if (!laneOverlapsOne(one, other))
+            if (!laneOverlapsOne(one, other, input.workspace))
                 continue;
             return {
                 decision: 'refuse',

@@ -1244,6 +1244,7 @@ export async function evaluateOwnedLaneGate(input: LaneGateInput): Promise<LaneG
     current: evidence.current,
     blocked: evidence.blocked,
     serial: evidence.serial,
+    ...(input.leadRoot === undefined ? {} : { workspace: input.leadRoot }),
   })
   if (decision.decision === 'allow') return decision
   const resolved =

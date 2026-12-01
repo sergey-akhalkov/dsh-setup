@@ -284,6 +284,8 @@ export declare function evaluateProgressParity(input: ProgressParityInput): Pari
 /** Parity-facing lane decision shared with the engine-owned gate. */
 export interface LaneParityInput {
     readonly plan: string;
+    /** The lead worktree root the mixed path forms resolve against. */
+    readonly workspace?: string;
     readonly ticked: readonly string[];
     /** Lane titles a live matching tagged start assigned. */
     readonly assigned: readonly string[];

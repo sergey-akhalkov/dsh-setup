@@ -1096,6 +1096,8 @@ export function evaluateProgressParity(input: ProgressParityInput): ParityGateDe
 /** Parity-facing lane decision shared with the engine-owned gate. */
 export interface LaneParityInput {
   readonly plan: string
+  /** The lead worktree root the mixed path forms resolve against. */
+  readonly workspace?: string
   readonly ticked: readonly string[]
   /** Lane titles a live matching tagged start assigned. */
   readonly assigned: readonly string[]
@@ -1153,42 +1155,22 @@ export function laneScopeContains(outer: string, inner: string): boolean {
   return true
 }
 
-function laneOverlapsOne(left: LaneParityLane, right: LaneParityLane): boolean {
-  const absolutePath = (value: string): boolean => /^[A-Za-z]:[\\/]|^[/\\]/u.test(value)
-  // One scope absolute and the other workspace-relative: compare the relative
-  // path against the absolute tail so a mixed pair is never dispatched as two
-  // writers on one tree.
-  const mixedOverlap = (one: string, other: string): boolean => {
-    if (absolutePath(one) === absolutePath(other)) return false
-    const relative = scopeSegments(absolutePath(one) ? other : one)
-    const absolute = scopeSegments(absolutePath(one) ? one : other)
-    const fold = (value: string): string => (process.platform === 'win32' ? value.toLowerCase() : value)
-    const glob = absolute.indexOf('**')
-    if (glob < 0) {
-      // Two plain paths are the same file only with identical segments; a
-      // shorter relative path is a different file, not an overlap.
-      if (relative.length !== absolute.length) return false
-      return relative.every((segment, index) => fold(segment) === fold(absolute[index] ?? ''))
-    }
-    // A glob covers everything below its prefix. The absolute prefix carries a
-    // drive or root segment the relative path starts after, so any prefix
-    // suffix matching the relative head makes the writes overlap.
-    const prefix = absolute.slice(0, glob)
-    for (let drop = 0; drop <= prefix.length; drop += 1) {
-      const head = prefix.slice(drop)
-      if (head.every((segment, index) => segment === '**' || fold(segment) === fold(relative[index] ?? ''))) {
-        return true
-      }
-    }
-    return false
+function laneOverlapsOne(left: LaneParityLane, right: LaneParityLane, workspace?: string): boolean {
+  // Both spellings of one file must resolve alike: an absolute path under the
+  // lead root becomes workspace-relative before components are compared, so
+  // `<root>/src/file.ts` and `src/file.ts` are one scope and `src/**` stays
+  // disjoint from `src2/file.ts`.
+  const normalized = (path: string): string => {
+    if (workspace === undefined || !isAbsolute(path)) return path
+    const rel = relative(workspace, resolve(path))
+    return rel === '' ? '.' : rel
   }
   return left.owned.some((one) =>
-    right.owned.some(
-      (other) =>
-        laneScopeContains(one, other) ||
-        laneScopeContains(other, one) ||
-        mixedOverlap(one, other),
-    ),
+    right.owned.some((other) => {
+      const leftPath = normalized(one)
+      const rightPath = normalized(other)
+      return laneScopeContains(leftPath, rightPath) || laneScopeContains(rightPath, leftPath)
+    }),
   )
 }
 
@@ -1244,7 +1226,7 @@ export function evaluateLaneParity(input: LaneParityInput): ParityGateDecision &
     for (let right = left + 1; right < overlapCandidates.length; right += 1) {
       const one = describe(overlapCandidates[left] as (typeof lanes)[number])
       const other = describe(overlapCandidates[right] as (typeof lanes)[number])
-      if (!laneOverlapsOne(one, other)) continue
+      if (!laneOverlapsOne(one, other, input.workspace)) continue
       return {
         decision: 'refuse',
         reason: `the headings "${one.title}" and "${other.title}" overlap in their owned paths`,
