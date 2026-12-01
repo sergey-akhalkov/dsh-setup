@@ -452,10 +452,10 @@ abort signal aborts, so it never resumes the stopped turn.
 When the checkpoint's lane plan computes parallel work and `enforceParallel` is true (the default),
 the turn may close only after one of these:
 
-- every runnable non-lead lane carries its own live worker start: the start's name or description
-  contains the lane tag (`lane-tag: <change>#<n>` for a plan-bound lane, `checkpoint-lane:
-  <checkpointId>/<laneId>` for an ad-hoc lane), one assignment per lane (a cached `delegate` reuse
-  does not count);
+- every runnable non-lead lane outside a valid shared-resource group carries its own live worker
+  start: the start's name or description contains the lane tag (`lane-tag: <change>#<n>` for a
+  plan-bound lane, `checkpoint-lane: <checkpointId>/<laneId>` for an ad-hoc lane), one assignment per
+  lane (a cached `delegate` reuse does not count);
 - an amendment that replaces the checkpoint with a plan whose remaining work is serial.
 
 A live worker started before the close still satisfies its lane when its tag and fingerprint match;
