@@ -84,8 +84,8 @@ new cadence: `Owned verification` accepts only a foreground zero-exit result, so
 run of `pnpm check` proves nothing there. The contract therefore carries one clause — narrow per commit,
 one full gate for a shared-code handoff or the narrow check for a plugin-only handoff on its revision,
 one launch of a long check, configured command outranks — and its added bytes stay inside the
-6 300-byte ceiling; the final registered section at its largest policy rendering measures 6 298 bytes
-(1 574.5 estimated tokens), 2 bytes under the ceiling and just under the 1 575-token budget. A
+6 300-byte ceiling; the final registered section at its largest policy rendering measures 6 299 bytes
+(1 574.75 estimated tokens), 1 byte under the ceiling and just under the 1 575-token budget. A
 configured command that the executor moves to the background keeps the gate unmet: the agent observes
 that job and retries once in the foreground with enough timeout, or reports the gate unmet. The
 revision clause is what stops the repeated full gates without weakening the evidence.
