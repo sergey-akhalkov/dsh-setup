@@ -101,7 +101,8 @@ The preview SHALL be present on live entries only and released when the review s
 ### Requirement: Review panel history
 
 The panel SHALL retain recent settlements from the host's live tail and the durable records under
-`.dsh/workflows/records/**`, selected by settlement time, deduplicated by run id, and bounded to 200.
+`.dsh/workflows/records/**`, selected by settlement time, deduplicated by run id plus review unit, and
+bounded to 200.
 The durable store keeps one latest record per unit, so a restart restores the latest surviving
 settlement of each unit. A discarded or fenced run MUST NOT surface as PASS.
 
@@ -129,7 +130,8 @@ settlement of each unit. A discarded or fenced run MUST NOT surface as PASS.
 
 The owner's dismissals SHALL be remembered in the browser, merged with the latest value, capped at
 200, and synced across controls; `Clear finished` SHALL hide every settled row; a per-row dismiss
-hides that review. Dismissals SHALL key a live row by run id and status across attempts, and a due
+hides that review. Dismissals SHALL key a live row by run id, review unit, and status across attempts,
+and a settled row by run id, review unit, and verdict; a due
 row by its obligation identity. One settlement's memory and durable forms SHALL share a signature.
 One dismissal MUST NOT overwrite another tab's. New reviews appear first.
 
@@ -204,8 +206,8 @@ MUST resolve each session to its workspace, MUST NOT return workspace paths, ful
 text, or diffs, and MUST NOT steer, block a turn, or write review state. The response SHALL carry
 `live` (starting, live, or waiting entries) and `settled` (at most 200 retained settlements per
 workspace from the host tail and the durable `.dsh/workflows/records/**` files, selected by
-settlement time, deduplicated by run id; the durable files supply the latest surviving record of
-each unit). A live entry MAY carry the installed definition title and a bounded
+settlement time, deduplicated by run id plus review unit; the durable files supply the latest surviving
+record of each unit). A live entry MAY carry the installed definition title and a bounded
 assignment preview of the running attempt; it MUST NOT carry the full prompt, prior findings, or
 diff. A settled entry SHALL carry the verdict, finding count, and repeated finding classes and
 counts, and MUST NOT carry `prompt`. Titles, labels, and the live preview SHALL be rendered through

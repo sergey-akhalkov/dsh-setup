@@ -485,9 +485,9 @@ function entryKey(entry: ReviewEntry): string {
   if (entry.state === 'due') {
     return `due:${entry.session}:${entry.change}:${entry.definition}:${entry.unit}:${entry.unitKey ?? entry.label ?? ''}`
   }
-  return (
-    entry.runId ?? `${entry.session}:${entry.change}:${entry.definition}:${String(entry.attempt)}`
-  )
+  return entry.runId === undefined
+    ? `${entry.session}:${entry.change}:${entry.definition}:${String(entry.attempt)}`
+    : `${entry.runId}:${entry.unit}`
 }
 
 /**

@@ -645,7 +645,7 @@ export function createWorkflowRoutes(services: WorkflowApiServices): FetchRoute[
             entry.prompt === undefined
               ? undefined
               : sanitizeReviewTextForWorkspace(entry.prompt, workspace, 2_000) || undefined
-          liveIds.add(entry.runId)
+          liveIds.add(`${entry.runId}\u0000${entry.unit}`)
           live.push({
             ...entry,
             ...(label === undefined ? { label: undefined } : { label }),
@@ -657,7 +657,12 @@ export function createWorkflowRoutes(services: WorkflowApiServices): FetchRoute[
           if (single === undefined && !sessions.has(entry.session)) continue
           // A settlement observed while its run still reads live is the same
           // review; the live array wins so the panel never lists it twice.
-          if (liveIds.has(entry.runId) || settled.some((row) => row.runId === entry.runId)) continue
+          if (
+            liveIds.has(`${entry.runId}\u0000${entry.unit}`) ||
+            settled.some((row) => row.runId === entry.runId && row.unit === entry.unit)
+          ) {
+            continue
+          }
           // Disk-derived identities are validated by the read model; re-check
           // them here so a malformed producer cannot leak a workspace path.
           if (

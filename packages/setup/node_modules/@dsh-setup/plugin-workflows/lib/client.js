@@ -13868,7 +13868,11 @@ window.__ModuleLoader__.load({
         const covered = [...entry.covered ?? []].sort().join(",");
         return `due|${entry.change}|${entry.definition}|${entry.unit}|${entry.unitKey ?? entry.label ?? ""}|${covered}|${entry.digest ?? ""}|${entry.since ?? ""}`;
       }
-      return entry.state === "settled" ? `${entry.runId ?? ""}|${entry.unit}|settled|${entry.verdict}` : `${entry.runId ?? ""}|${entry.state}`;
+      return entry.state === "settled" ? `${entry.runId ?? ""}|${entry.unit}|settled|${entry.verdict}` : `${entry.runId ?? ""}|${entry.unit}|${entry.state}`;
+    }
+    function legacyReviewSignature(entry) {
+      if (entry.state === "due") return void 0;
+      return entry.state === "settled" ? `${entry.runId ?? ""}|settled|${entry.verdict}` : `${entry.runId ?? ""}|${entry.state}`;
     }
     var MAX_DISMISSED = 200;
     function parseDismissed(raw) {
@@ -13886,7 +13890,11 @@ window.__ModuleLoader__.load({
       }
     }
     function visibleReviews(entries, dismissed) {
-      return entries.filter((entry) => !dismissed.has(reviewSignature(entry)));
+      return entries.filter((entry) => {
+        if (dismissed.has(reviewSignature(entry))) return false;
+        const legacy = legacyReviewSignature(entry);
+        return legacy === void 0 || !dismissed.has(legacy);
+      });
     }
     function reviewTriggerView(entries, dismissed, t) {
       const visible = visibleReviews(entries, dismissed);
@@ -14836,7 +14844,7 @@ window.__ModuleLoader__.load({
       if (entry.state === "due") {
         return `due:${entry.session}:${entry.change}:${entry.definition}:${entry.unit}:${entry.unitKey ?? entry.label ?? ""}`;
       }
-      return entry.runId ?? `${entry.session}:${entry.change}:${entry.definition}:${String(entry.attempt)}`;
+      return entry.runId === void 0 ? `${entry.session}:${entry.change}:${entry.definition}:${String(entry.attempt)}` : `${entry.runId}:${entry.unit}`;
     }
     function survivingHeaderControl(trigger, menu) {
       let container = trigger?.parentElement ?? null;

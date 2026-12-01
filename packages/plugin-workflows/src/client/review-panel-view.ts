@@ -58,6 +58,14 @@ export function reviewSignature(entry: ReviewEntry): string {
   }
   return entry.state === 'settled'
     ? `${entry.runId ?? ''}|${entry.unit}|settled|${entry.verdict}`
+    : `${entry.runId ?? ''}|${entry.unit}|${entry.state}`
+}
+
+/** The pre-unit signature, kept readable so old dismissals survive the upgrade. */
+export function legacyReviewSignature(entry: ReviewEntry): string | undefined {
+  if (entry.state === 'due') return undefined
+  return entry.state === 'settled'
+    ? `${entry.runId ?? ''}|settled|${entry.verdict}`
     : `${entry.runId ?? ''}|${entry.state}`
 }
 
@@ -90,7 +98,11 @@ export function visibleReviews(
   entries: readonly ReviewEntry[],
   dismissed: ReadonlySet<string>,
 ): ReviewEntry[] {
-  return entries.filter((entry) => !dismissed.has(reviewSignature(entry)))
+  return entries.filter((entry) => {
+    if (dismissed.has(reviewSignature(entry))) return false
+    const legacy = legacyReviewSignature(entry)
+    return legacy === undefined || !dismissed.has(legacy)
+  })
 }
 
 /** The trigger's visible count and state summary. */
