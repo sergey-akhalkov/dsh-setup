@@ -41,9 +41,16 @@ export function retainDueReview(previous, entry) {
     const kept = {
         ...entry,
         ...(same && prior.since !== undefined ? { since: prior.since } : {}),
-        sessions: [
-            ...new Set([...(prior.sessions ?? [prior.session]), ...(entry.sessions ?? [entry.session])]),
-        ],
+        // A replacement is the observing session's alone: earlier observers never
+        // saw it, and the list route is session-attributed.
+        sessions: same
+            ? [
+                ...new Set([
+                    ...(prior.sessions ?? [prior.session]),
+                    ...(entry.sessions ?? [entry.session]),
+                ]),
+            ]
+            : [...new Set(entry.sessions ?? [entry.session])],
     };
     return [kept, ...previous.filter((row) => dueReviewKey(row) !== key)];
 }
