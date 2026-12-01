@@ -26,14 +26,14 @@
  *     drainDuringPending(): Promise<boolean>,             // true when a turn starts
  *   }
  *
- * The caller start must add no catalog row and no service notice; the parent
- * start must add exactly one `delegation:<rule>` row and one service notice; and
- * the forwarded notice must start a turn on an ordinary idle parent. Any failed
- * control reports no outcome and exits non-zero, because the delivery mechanism
- * must change (task 1.4). Only after the controls pass does the drain result
- * select the mode: a drain wake is the unsafe case (`drainSafe: false`, parent
- * delivery); a clean drain lets the owner record a new version with
- * `drainSafe: true`.
+ * The caller start is checked immediately: no catalog row, no service notice,
+ * and a non-empty child id. The parent start must add exactly one
+ * `delegation:<rule>` row and one service notice, and the forwarded notice must
+ * start a turn on an ordinary idle parent. A failed control stops the probe
+ * with no outcome and exits non-zero, because the delivery mechanism must
+ * change (task 1.4). Only after all controls pass is the drain observed, and a
+ * drain wake is the unsafe case (`drainSafe: false`, parent delivery); a clean
+ * drain lets the owner record a new version with `drainSafe: true`.
  *
  * In this repository environment the probe cannot run: the agent-loop testkit is
  * not a dependency, the installed @deepseek-ai/dsh-subagent devDependency is
@@ -48,16 +48,7 @@ import { createRequire } from 'node:module'
 import { join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { REVIEW_DELIVERY_PROBE } from '../packages/plugin-workflows/src/host/review-notice.ts'
-import { judgeProbeFacts } from './lib/review-quiet-probe.ts'
-
-interface ProbeHost {
-  readonly version: string
-  catalog(): readonly string[]
-  notices(): number
-  start(delivery: 'caller' | 'parent'): Promise<{ childId: string; stopReason: string }>
-  forwardToIdleParent(): Promise<boolean>
-  drainDuringPending(): Promise<boolean>
-}
+import { type ProbeHost, runProbe } from './lib/review-quiet-probe.ts'
 
 interface ProbeHostModule {
   createHost(options: { repoRoot: string; pluginDir: string }): Promise<ProbeHost>
@@ -118,18 +109,6 @@ function emit(report: ProbeReport, recordPath: string | undefined): void {
   process.stdout.write(text)
 }
 
-/** The labels the second catalog read added, in order. */
-function addedLabels(before: readonly string[], after: readonly string[]): string[] {
-  const remaining = [...before]
-  const added: string[] = []
-  for (const label of after) {
-    const index = remaining.indexOf(label)
-    if (index === -1) added.push(label)
-    else remaining.splice(index, 1)
-  }
-  return added
-}
-
 async function main(): Promise<number> {
   const recordPath = recordArg(process.argv.slice(2))
   const testkit = findTestkit()
@@ -172,48 +151,34 @@ async function main(): Promise<number> {
 
   const hostModule = (await import(pathToFileURL(hostModulePath).href)) as ProbeHostModule
   const host = await hostModule.createHost({ repoRoot, pluginDir })
-  const catalogBefore = host.catalog()
-  const noticesBefore = host.notices()
-  const caller = await host.start('caller')
-  const callerCatalogLabels = addedLabels(catalogBefore, host.catalog())
-  const callerServiceNotices = host.notices() - noticesBefore
-  const parentCatalogBefore = host.catalog()
-  const parentNoticesBefore = host.notices()
-  const parent = await host.start('parent')
-  const parentCatalogLabels = addedLabels(parentCatalogBefore, host.catalog())
-  const parentServiceNotices = host.notices() - parentNoticesBefore
-  const idleWake = await host.forwardToIdleParent()
-  const drainWake = await host.drainDuringPending()
-  const facts = {
-    callerCatalogLabels,
-    callerServiceNotices,
-    parentCatalogLabels,
-    parentServiceNotices,
-    idleWake,
-    drainWake,
-  }
-  const decision = judgeProbeFacts(facts)
+  const run = await runProbe(host)
+  const failed = run.failures.length > 0
   emit(
     {
       ...base,
       ran: true,
-      version: host.version,
-      callerCatalogRows: callerCatalogLabels,
-      callerServiceNotices,
-      parentCatalogRows: parentCatalogLabels,
-      parentServiceNotices,
-      idleWake,
-      drainWake,
-      ...(decision.ok ? { outcome: decision.outcome } : { failures: decision.failures }),
+      version: run.version,
+      callerCatalogRows: run.callerCatalogLabels,
+      callerServiceNotices: run.callerServiceNotices,
+      ...(run.parent === undefined
+        ? {}
+        : {
+            parentCatalogRows: run.parentCatalogLabels,
+            parentServiceNotices: run.parentServiceNotices,
+            idleWake: run.idleWake,
+          }),
+      ...(run.drainWake === undefined ? {} : { drainWake: run.drainWake }),
+      ...(run.outcome === undefined ? {} : { outcome: run.outcome }),
+      ...(failed ? { failures: run.failures } : {}),
       testkit,
       missing: [],
-      note: decision.ok
-        ? `caller activation ${caller.childId} (${caller.stopReason}); parent activation ${parent.childId} (${parent.stopReason}); ${decision.outcome === 'quiet' ? 'the probe passed and quiet may be recorded' : 'a drain wake selects parent delivery'}.`
-        : `the delivery controls failed; no outcome is recorded and the delivery mechanism must change (task 1.4): ${decision.failures.join('; ')}.`,
+      note: failed
+        ? `${run.stage === 'caller' ? 'the caller delivery controls failed; the parent start and drain were not observed' : 'the parent or idle-wake controls failed; the drain was not observed'}; no outcome is recorded and the delivery mechanism must change (task 1.4): ${run.failures.join('; ')}.`
+        : `caller activation ${run.caller.childId} (${run.caller.stopReason}); parent activation ${run.parent?.childId ?? 'unknown'} (${run.parent?.stopReason ?? 'unknown'}); ${run.outcome === 'quiet' ? 'the probe passed and quiet may be recorded' : 'a drain wake selects parent delivery'}.`,
     },
     recordPath,
   )
-  return decision.ok ? 0 : 1
+  return failed ? 1 : 0
 }
 
 process.exitCode = await main()

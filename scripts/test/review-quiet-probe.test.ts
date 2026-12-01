@@ -1,7 +1,13 @@
 import { spawnSync } from 'node:child_process'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { judgeProbeFacts } from '../lib/review-quiet-probe.ts'
+import {
+  callerFailures,
+  deliveryFailures,
+  drainOutcome,
+  type ProbeHost,
+  runProbe,
+} from '../lib/review-quiet-probe.ts'
 
 /**
  * The quiet-display probe harness must never fake a real-runtime result: with
@@ -11,13 +17,49 @@ import { judgeProbeFacts } from '../lib/review-quiet-probe.ts'
 
 const repoRoot = join(import.meta.dirname, '..', '..')
 
-const controls = {
-  callerCatalogLabels: [] as string[],
-  callerServiceNotices: 0,
-  parentCatalogLabels: ['delegation:task-review'],
-  parentServiceNotices: 1,
-  idleWake: true,
-  drainWake: false,
+/**
+ * A fake host whose catalog read returns the SAME live array on every call and
+ * appends to it on an activation, the aliasing shape the real service can have.
+ */
+function fakeHost(options: {
+  readonly callerRow?: string
+  readonly callerNotice?: number
+  readonly callerChildId?: string
+  readonly parentRows?: readonly string[]
+  readonly parentNotice?: number
+  readonly idleWake?: boolean
+  readonly drainWake?: boolean
+  readonly drainThrows?: boolean
+}): ProbeHost & { readonly drainCalls: number } {
+  const labels = ['existing-child']
+  let notices = 0
+  let drainCalls = 0
+  return {
+    version: '0.2.2-rc.5',
+    catalog: () => labels,
+    notices: () => notices,
+    async start(delivery) {
+      if (delivery === 'caller') {
+        if (options.callerRow !== undefined) labels.push(options.callerRow)
+        notices += options.callerNotice ?? 0
+        return { childId: options.callerChildId ?? 'caller-child', stopReason: 'completed' }
+      }
+      for (const label of options.parentRows ?? ['delegation:task-review']) labels.push(label)
+      notices += options.parentNotice ?? 1
+      return { childId: 'parent-child', stopReason: 'completed' }
+    },
+    async forwardToIdleParent() {
+      return options.idleWake ?? true
+    },
+    async drainDuringPending() {
+      drainCalls += 1
+      if (options.drainThrows === true) throw new Error('drain exploded')
+      return options.drainWake ?? false
+    },
+    get drainCalls() {
+      return drainCalls
+    },
+  }
 }
 
 describe('quiet review probe harness', () => {
@@ -44,42 +86,83 @@ describe('quiet review probe harness', () => {
   })
 })
 
-describe('quiet review probe delivery controls', () => {
-  it('selects quiet only after every delivery control passes', () => {
-    expect(judgeProbeFacts(controls)).toEqual({ ok: true, outcome: 'quiet' })
+describe('quiet review probe staged run', () => {
+  it('selects quiet after the caller silence, delegation parent row, notice, and idle wake', async () => {
+    const host = fakeHost({})
+    const run = await runProbe(host)
+    expect(run.failures).toEqual([])
+    expect(run.stage).toBe('done')
+    expect(run.outcome).toBe('quiet')
+    expect(run.callerCatalogLabels).toEqual([])
+    expect(run.parentCatalogLabels).toEqual(['delegation:task-review'])
+    expect(host.drainCalls).toBe(1)
   })
 
-  it('keeps parent delivery on a drain wake', () => {
-    expect(judgeProbeFacts({ ...controls, drainWake: true })).toEqual({
-      ok: true,
-      outcome: 'parent',
-    })
+  it('keeps parent delivery on a drain wake', async () => {
+    const run = await runProbe(fakeHost({ drainWake: true }))
+    expect(run.failures).toEqual([])
+    expect(run.outcome).toBe('parent')
   })
 
-  it('reports no outcome when the idle parent never wakes', () => {
-    const decision = judgeProbeFacts({ ...controls, idleWake: false })
-    expect(decision.ok).toBe(false)
-    expect(decision.ok ? [] : decision.failures.join('\n')).toContain('idle parent')
+  it('stops before the parent start when caller delivery creates a catalog row', async () => {
+    const run = await runProbe(fakeHost({ callerRow: 'delegation:task-review', drainThrows: true }))
+    expect(run.stage).toBe('caller')
+    expect(run.failures.join('\n')).toContain('caller delivery created')
+    expect(run.parent).toBeUndefined()
   })
 
-  it('reports no outcome when caller delivery creates a catalog row', () => {
-    const decision = judgeProbeFacts({
-      ...controls,
-      callerCatalogLabels: ['delegation:task-review'],
-    })
-    expect(decision.ok).toBe(false)
-    expect(decision.ok ? [] : decision.failures.join('\n')).toContain('caller delivery created')
+  it('stops on an empty caller child id', async () => {
+    const run = await runProbe(fakeHost({ callerChildId: '  ' }))
+    expect(run.stage).toBe('caller')
+    expect(run.failures.join('\n')).toContain('empty child id')
   })
 
-  it('reports no outcome without exactly one delegation parent row', () => {
-    for (const parentCatalogLabels of [[], ['local-child'], ['one', 'two']]) {
-      const decision = judgeProbeFacts({ ...controls, parentCatalogLabels })
-      expect(decision.ok, JSON.stringify(parentCatalogLabels)).toBe(false)
+  it('does not observe the drain when the idle parent never wakes', async () => {
+    const host = fakeHost({ idleWake: false, drainThrows: true })
+    const run = await runProbe(host)
+    expect(run.stage).toBe('parent')
+    expect(run.failures.join('\n')).toContain('idle parent')
+    expect(host.drainCalls).toBe(0)
+  })
+
+  it('refuses an empty delegation rule and unexpected row or notice counts', () => {
+    const base = {
+      parentCatalogLabels: ['delegation:task-review'],
+      parentServiceNotices: 1,
+      idleWake: true,
     }
+    expect(deliveryFailures(base)).toEqual([])
+    expect(
+      deliveryFailures({ ...base, parentCatalogLabels: ['delegation:'] }).join('\n'),
+    ).toContain('delegation:<rule>')
+    expect(
+      deliveryFailures({ ...base, parentCatalogLabels: ['local-child'] }).join('\n'),
+    ).toContain('expected a delegation')
+    expect(deliveryFailures({ ...base, parentServiceNotices: 0 }).join('\n')).toContain(
+      'expected exactly one',
+    )
+    expect(
+      callerFailures(
+        { childId: 'child', stopReason: 'ok' },
+        {
+          callerCatalogLabels: [],
+          callerServiceNotices: 0,
+        },
+      ),
+    ).toEqual([])
+    expect(
+      callerFailures(
+        { childId: 'child', stopReason: 'ok' },
+        {
+          callerCatalogLabels: [],
+          callerServiceNotices: 1,
+        },
+      ).join('\n'),
+    ).toContain('the engine must own the notice')
   })
 
-  it('reports no outcome on an unexpected service notice count', () => {
-    expect(judgeProbeFacts({ ...controls, callerServiceNotices: 1 }).ok).toBe(false)
-    expect(judgeProbeFacts({ ...controls, parentServiceNotices: 0 }).ok).toBe(false)
+  it('selects parent only on a drain wake', () => {
+    expect(drainOutcome(false)).toBe('quiet')
+    expect(drainOutcome(true)).toBe('parent')
   })
 })

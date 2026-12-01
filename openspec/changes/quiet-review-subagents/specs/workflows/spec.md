@@ -101,7 +101,7 @@ The plugin SHALL bind the probe evidence to the running host's profile context: 
 #### Scenario: Host identity comes from the profile context
 
 - **WHEN** the host's `profileContext` identifies a proven version while a stale `DSH_INSTALL_DIR` names another version
-- **THEN** the environment is ignored and the effective mode follows the host: caller delivery when the host's version is the probed version with a passing probe, parent delivery otherwise
+- **THEN** the environment is ignored and the effective mode follows the host: an external review with a resolved quiet request uses caller delivery, and an explicit `parent` request or an in-process provider keeps parent delivery
 
 #### Scenario: Unreadable identity stays parent
 
@@ -114,7 +114,7 @@ The owner default SHALL become `quiet` only when the host version equals the pro
 
 #### Scenario: Probed version with a passing probe enables quiet
 
-- **WHEN** the profile context reports the probed version, the probe passed, and the request does not select parent display
+- **WHEN** the profile context reports the probed version, the probe passed, the target is an external provider, and a quiet request resolves
 - **THEN** the effective mode is quiet and the activation uses caller delivery
 
 #### Scenario: Explicit parent stays parent on a proven host
