@@ -2981,10 +2981,30 @@ export async function publishReviewOutcome(
       }
       const relative = portableApprovalPath(published.change, taskId)
       // Remember a replaced approval's bytes so a failed publication restores
-      // the previous evidence instead of deleting it.
-      const previous = await readFile(join(input.context.workspace, relative), 'utf8').catch(
-        () => undefined,
-      )
+      // the previous evidence instead of deleting it. Only ENOENT means absent:
+      // an unreadable existing approval must never be replaced.
+      let previous: string | undefined
+      try {
+        previous = await readFile(join(input.context.workspace, relative), 'utf8')
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+          const failure = await writeErrorRecord(
+            input,
+            recordWithThread,
+            `the previous approval at ${relative} could not be read: ${String(error)}`,
+            'unknown',
+            now,
+          )
+          return {
+            ...failure,
+            ...(writtenApprovals.length === 0
+              ? {}
+              : { approvalPaths: writtenApprovals, approvalTime: published.time }),
+            ...(restores.length === 0 ? {} : { approvalRestores: restores }),
+          }
+        }
+        previous = undefined
+      }
       const approval = await writePortable(input.context.workspace, { ...published, taskId })
       if (!approval.ok) {
         // A cancellation can land after the rename replaced the file: keep the
