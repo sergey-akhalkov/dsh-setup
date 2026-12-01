@@ -113,19 +113,17 @@ export function taskLanes(markdown) {
             let ownsEnd = -1;
             for (const group of title.matchAll(/\([^()]*\)/gu)) {
                 const text = group[0];
-                const at = text.search(/(?<![\w-])(?:owns|owned|owning)\b/iu);
-                if (at < 0 || !outsideBackticks(text, at))
+                // The keyword must introduce the list: an optional "files:" then a
+                // backticked filename. "formerly owned by ..." is prose, not a clause.
+                const clause = /(?<![\w-])(?:owns|owned|owning)\b(?:\s+files?:)?\s*`/iu.exec(text);
+                if (clause === null || !outsideBackticks(text, clause.index))
                     continue;
-                // A declaration needs a backticked filename after the keyword; a
-                // parenthetical prose clause like (for our own releases) is not one.
-                if (!text.slice(at).includes('`'))
-                    continue;
-                ownsAt = (group.index ?? 0) + at;
+                ownsAt = (group.index ?? 0) + clause.index;
                 ownsEnd = (group.index ?? 0) + text.length - 1;
                 break;
             }
             if (ownsAt < 0) {
-                const bare = /(?<![\w-])(?:owns|owned|owning)\b(?=\s*`)/iu.exec(title);
+                const bare = /(?<![\w-])(?:owns|owned|owning)\b(?:\s+files?:)?\s*`/iu.exec(title);
                 if (bare !== null && outsideBackticks(title, bare.index)) {
                     ownsAt = bare.index;
                     ownsEnd = title.indexOf(')', bare.index);
