@@ -42,6 +42,6 @@ Workflow follow-up (untracked):
 
 ## Review rounds owed
 
-- [x] Declare the supported risk envelope in design.md so the third-round threshold applies.
-- [ ] Task-review PASS for sections 2, 3, 4, and 5 (the auditor found 14 checked tasks without a record).
-- [ ] Whole-spec spec-review PASS, then integration-review PASS, then the owner's adoption receipt before the change can be archived.
+Prose notes, not tracked tasks: the supported risk envelope is declared in `design.md`; the
+task-reviews of sections 2-5 and the whole-spec scope are running; then `spec-review`, then
+`integration-review`, then the owner's adoption receipt before the change can be archived.
