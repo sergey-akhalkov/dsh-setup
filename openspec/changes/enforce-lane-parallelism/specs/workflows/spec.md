@@ -7,9 +7,11 @@
 The engine SHALL own the plan-level lane-assignment gate: a plan with at least one non-serial lane and
 an unassigned lane with owned paths and an unchecked task SHALL require, per reported lane, a tagged
 worker start naming the lane with its one plan tag, or a serial tail. The gate MUST NOT print a
-`blockedBy` remedy it cannot observe; the checkpoint gate owns ordered overlap. A lane is current when
-the session ticked it, a running lead-owned checkpoint lane has the same scope, or a progress note
-names it and the matching checkpoint lane is lead-owned. It SHALL suppress a heading matched to a
+`blockedBy` remedy it cannot observe; the checkpoint gate owns ordered overlap. The gate SHALL select at
+most one current lead lane: a running lead-owned checkpoint lane with the same scope wins over the
+turn's ticks, otherwise the most recent tick in the turn selects the one current lane; a progress note
+naming the lane counts while its matching checkpoint lane is lead-owned. A ticked lane that is not
+selected is still current work and requires its own tagged worker. It SHALL suppress a heading matched to a
 running checkpoint lane with an unmet dependency or an explicit `blocked` state. A `serial` tail is
 excluded only under the tail rule. The gate SHALL fail open on an unreadable `tasks.md`, a plan without level-2 headings, and a
 lane without owned paths.
@@ -23,6 +25,11 @@ lane without owned paths.
 
 - **WHEN** the turn ticks the last task of lane A and lane B is the only remaining unchecked lane
 - **THEN** the gate reports lane B with its owned paths and the exact worker or serial-tail call
+
+#### Scenario: Conflicting tick keeps the running lead lane current
+
+- **WHEN** the turn ticks a task in lane B while lane A runs as the lead-owned checkpoint lane
+- **THEN** lane A is the one current lane and lane B is still reported with its exact worker or serial-tail call
 
 #### Scenario: Tagged worker assigns the lane
 
@@ -140,8 +147,9 @@ on an unreadable plan.
 
 The engine SHALL keep a session-scoped assignment for each lane: `assigned` after a start with a live
 handle, the exact tag, the matching fingerprint, and a distinct root for a `mode: write` lane; `serial`
-after a matching serial resource tail; and current for a ticked lane, a lead-owned checkpoint lane
-with the same scope, or a progress note naming a lead-owned lane. A serial assignment SHALL be
+after a matching serial resource tail; and current for the turn's most recent tick, a lead-owned
+checkpoint lane with the same scope, or a progress note naming a lead-owned lane; at most one lead lane
+is current under the owned lane-assignment gate. A serial assignment SHALL be
 revalidated against current peers. A write start for an exited worker, a renamed heading, a
 subdirectory, or a reused write root MUST NOT assign; two read lanes may share the lead root. The
 first valid write start retains its root; a later or concurrent write start on that root is reported.
