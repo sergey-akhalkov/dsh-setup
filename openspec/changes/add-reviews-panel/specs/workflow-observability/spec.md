@@ -215,8 +215,8 @@ workspace-aware, credential-aware redaction with separate length caps. Disk-deri
 returned, and a malformed record SHALL be skipped without hiding the remaining history. Every
 terminal record — including an ERROR written before scheduler admission and a scheduler timeout,
 teardown, or changed-input failure — SHALL be retained; a discarded or fenced run MUST NOT surface as
-PASS, including from a cached or in-flight durable read. A run present in `live` SHALL NOT also
-appear in `settled`.
+PASS, including from a cached or in-flight durable read. A unit present in `live` SHALL NOT also appear
+in `settled`; another unit of the same run MAY appear.
 
 #### Scenario: Live entries are reported
 

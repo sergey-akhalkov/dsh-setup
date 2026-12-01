@@ -497,18 +497,19 @@ function recordDefinition(definitions, record) {
     return definitions.find((entry) => names.includes(entry.id) ||
         (entry.settings.gateIdentity !== undefined && names.includes(entry.settings.gateIdentity)));
 }
-/** Merge the in-memory tail with the durable records: first by run id wins, newest settlement first. */
+/** Merge the in-memory tail with the durable records: one row per run and unit, newest settlement first. */
 export function mergeSettledReviews(memory, durable, cap = MAX_RETAINED_REVIEWS) {
-    const byRun = new Map();
+    const byUnit = new Map();
+    const keyOf = (entry) => `${entry.runId}\u0000${entry.unit}`;
     for (const entry of [...memory, ...durable]) {
-        const prior = byRun.get(entry.runId);
+        const prior = byUnit.get(keyOf(entry));
         if (prior === undefined) {
-            byRun.set(entry.runId, entry);
+            byUnit.set(keyOf(entry), entry);
             continue;
         }
         // The in-memory row wins, but identity fields the durable record knows and
         // the memory copy omitted are preserved: coverage must not lose the digest.
-        byRun.set(entry.runId, {
+        byUnit.set(keyOf(entry), {
             ...prior,
             ...(prior.digest === undefined && entry.digest !== undefined ? { digest: entry.digest } : {}),
             ...(prior.scopeDigest === undefined && entry.scopeDigest !== undefined
@@ -519,7 +520,7 @@ export function mergeSettledReviews(memory, durable, cap = MAX_RETAINED_REVIEWS)
                 : {}),
         });
     }
-    return [...byRun.values()]
+    return [...byUnit.values()]
         .sort((left, right) => Date.parse(right.settledAt) - Date.parse(left.settledAt))
         .slice(0, cap);
 }
@@ -528,7 +529,10 @@ export function mergeSettledReviews(memory, durable, cap = MAX_RETAINED_REVIEWS)
  * settlement time, so a review that started early and settled last stays.
  */
 export function retainSettledReview(previous, entry, cap = MAX_RETAINED_REVIEWS) {
-    return [entry, ...previous.filter((row) => row.runId !== entry.runId)]
+    return [
+        entry,
+        ...previous.filter((row) => !(row.runId === entry.runId && row.unit === entry.unit)),
+    ]
         .sort((left, right) => Date.parse(right.settledAt) - Date.parse(left.settledAt))
         .slice(0, cap);
 }

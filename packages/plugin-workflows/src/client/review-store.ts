@@ -319,10 +319,13 @@ export function decodeReviewFeed(body: unknown): ReviewEntry[] {
   const liveUnits = new Set(live.map(unitIdentity))
   const due = decodeDueReviews(body).filter((entry) => !liveUnits.has(unitIdentity(entry)))
   if (!isRecord(body) || !Array.isArray(body.settled)) return [...live, ...due]
+  // A settlement is hidden only by the same run and unit still live; another
+  // unit of that run or an earlier run of the same unit stays visible.
+  const liveKeys = new Set(live.map((entry) => `${entry.runId}\u0000${entry.unit}`))
   const settled: SettledReviewEntry[] = []
   for (const value of body.settled) {
     const entry = decodeSettledEntry(value)
-    if (entry === undefined || liveUnits.has(unitIdentity(entry))) continue
+    if (entry === undefined || liveKeys.has(`${entry.runId}\u0000${entry.unit}`)) continue
     settled.push(entry)
   }
   return [...live, ...due, ...settled]

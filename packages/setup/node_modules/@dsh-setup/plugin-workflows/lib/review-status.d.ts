@@ -235,7 +235,7 @@ export declare function live(workspace: string, source: ReviewLiveSource): Revie
  * preview: that window closes with the review.
  */
 export declare function settled(workspace: string, facts: ReviewSettlementFacts, definitions: readonly Definition[]): ReviewSettledEntry | undefined;
-/** Merge the in-memory tail with the durable records: first by run id wins, newest settlement first. */
+/** Merge the in-memory tail with the durable records: one row per run and unit, newest settlement first. */
 export declare function mergeSettledReviews(memory: readonly ReviewSettledEntry[], durable: readonly ReviewSettledEntry[], cap?: number): ReviewSettledEntry[];
 /**
  * Retain one settlement in the bounded tail: one row per run id, selected by
