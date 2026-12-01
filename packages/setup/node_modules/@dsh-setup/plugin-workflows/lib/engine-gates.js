@@ -864,8 +864,14 @@ export async function lanePlanEvidence(workspace, change, session, turn, note, c
 async function laneAssignmentSteer(change, decision, headings, tasks, options) {
     const overlap = decision.overlap;
     if (overlap !== undefined) {
-        const left = overlap.left.owned.join(', ');
-        const right = overlap.right.owned.join(', ');
+        // Workspace-owned paths render relative so the lead can tell the scopes
+        // apart; anything outside the workspace stays redacted.
+        const shown = (path) => {
+            const relative = workspaceRelative(path, options.leadRoot, options.sessionCwd);
+            return relative.startsWith('[path]') ? relative : relative;
+        };
+        const left = overlap.left.owned.map(shown).join(', ');
+        const right = overlap.right.owned.map(shown).join(', ');
         return redactLanePaths(`rule "lane-assignment": the headings "${overlap.left.title}" and "${overlap.right.title}" overlap in change "${change}" (${left} vs ${right}); overlapping writes are not parallel work. Merge them into one heading (a shared resource: does not resolve overlapping writes) before dispatching a worker.`);
     }
     const lines = [
