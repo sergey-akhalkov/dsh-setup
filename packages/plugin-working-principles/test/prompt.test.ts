@@ -156,7 +156,10 @@ describe('effective defaultOnPending in the working contract', () => {
     const assembled = assemble(prompt, 'enabled').replace(/\s+/gu, ' ')
     // A blocking check that hits the tool timeout returns a background handle; the prompt must
     // direct observing that handle, not reporting failure or relaunching the check.
-    expect(assembled).toContain("a timeout's handle stays running")
-    expect(assembled).toContain('observe it, never relaunch')
+    expect(assembled).toContain('while a timed-out handle runs')
+    expect(assembled).toContain('observe it and never relaunch')
+    expect(assembled).toContain(
+      'its background result leaves the gate unmet until a foreground retry',
+    )
   })
 })

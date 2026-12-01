@@ -46,9 +46,9 @@ pnpm dogfood                 # Windows: verify install.ps1 against a copy of the
 ```
 
 An intermediate commit and a plugin-only handoff run the narrow checks; one full `pnpm check` is the
-shared-code and release gate. A change after a passing gate needs a fresh gate; a
+shared-code and release gate. A configured foreground command outranks. A later change needs a fresh gate; a
 verdict-only round runs nothing. `.github/workflows/validate.yml` runs on a push to `main`, a PR, or
-manual dispatch; a lane branch without a PR runs no CI, so its local scoped checks are authoritative.
+dispatch; a lane branch without a PR runs no CI, so its local checks are authoritative.
 **Never build while a live review runs**: the dev host reloads the rebuilt plugin, interrupts its
 runs (`host process ended`), and drops the review gate. Batch fixes, build once, then review, and
 resume interrupted runs after any reload.
