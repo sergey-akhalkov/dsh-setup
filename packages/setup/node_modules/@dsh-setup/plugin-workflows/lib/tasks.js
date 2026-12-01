@@ -128,14 +128,19 @@ export function taskLanes(markdown) {
             }
             if (ownsAt < 0) {
                 // An unparenthesized declaration is searched outside the prose groups:
-                // "(formerly owned by X)" must not shadow "— owns `A`, `B`".
+                // "(formerly owned by X)" must not shadow "— owns `A`, `B`". Every match
+                // is examined, so a quoted `owns` field never hides the real clause.
                 const bareSource = title.replace(/\([^()]*\)/gu, (group) => ' '.repeat(group.length));
-                const bare = /(?<![\w-])(?:owns|owned|owning)\b\s*:?\s*(?:files?:)?\s*`/iu.exec(bareSource);
-                if (bare !== null && outsideBackticks(bareSource, bare.index)) {
-                    ownsAt = bare.index;
-                    ownsEnd = title.indexOf(')', bare.index);
+                const barePattern = /(?<![\w-])(?:owns|owned|owning)\b\s*:?\s*(?:files?:)?\s*`/giu;
+                for (const bare of bareSource.matchAll(barePattern)) {
+                    const at = bare.index ?? -1;
+                    if (at < 0 || !outsideBackticks(bareSource, at))
+                        continue;
+                    ownsAt = at;
+                    ownsEnd = title.indexOf(')', at);
                     if (ownsEnd < 0)
                         ownsEnd = title.length;
+                    break;
                 }
             }
             for (const match of title.matchAll(/`([^`]+)`/gu)) {

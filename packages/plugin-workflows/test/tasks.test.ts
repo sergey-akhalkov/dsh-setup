@@ -161,6 +161,10 @@ describe('task ids', () => {
       '# Tasks\n\n## 1. Update the `owns` field (write, owns `VERSION`)\n\n- [ ] 1.1 Bump\n',
     )
     expect(quotedKeyword[0]?.owned).toEqual(['VERSION'])
+    const quotedThenBare = taskLanes(
+      '# Tasks\n\n## 1. Update the `owns` field — owns `BUILD_ID`\n\n- [ ] 1.1 Bump\n',
+    )
+    expect(quotedThenBare[0]?.owned).toEqual(['BUILD_ID'])
     // A compound adjective "client-owned" is prose, not a declaration.
     const owned = taskLanes(
       '# Tasks\n\n## 1. Version (owned files: `VERSION`)\n\n- [ ] 1.1 Bump\n',
