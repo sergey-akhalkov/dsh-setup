@@ -1,6 +1,6 @@
 import { createHash, randomBytes } from 'node:crypto'
 import { readFileSync } from 'node:fs'
-import { lstat, mkdir, readFile, realpath, rename, unlink, writeFile } from 'node:fs/promises'
+import { link, lstat, mkdir, readFile, realpath, rename, unlink, writeFile } from 'node:fs/promises'
 import { dirname, isAbsolute, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { CHANGE_NAME } from './command-parse.js'
@@ -2895,6 +2895,7 @@ export async function publishReviewOutcome(
   let approvalPaths: string[] | undefined
   let approvalTime: string | undefined
   let approvalRestores: Array<{ path: string; content: string }> | undefined
+  const stagedBackups: string[] = []
   if (input.cancelled?.() === true) {
     return {
       run: settleStep(input.run, input.step.id, 'failed', {
@@ -3005,6 +3006,19 @@ export async function publishReviewOutcome(
         }
         previous = undefined
       }
+      // Keep a same-directory copy of a replaced approval: rollback restores it
+      // by rename, which needs no free space on a full device.
+      if (previous !== undefined) {
+        try {
+          await link(
+            join(input.context.workspace, relative),
+            join(input.context.workspace, `${relative}.orig`),
+          )
+          stagedBackups.push(`${relative}.orig`)
+        } catch {
+          // Degrade to the saved bytes below when the filesystem cannot link.
+        }
+      }
       const approval = await writePortable(input.context.workspace, { ...published, taskId })
       if (!approval.ok) {
         // A cancellation can land after the rename replaced the file: keep the
@@ -3059,6 +3073,11 @@ export async function publishReviewOutcome(
         : { approvalPaths, ...(approvalTime === undefined ? {} : { approvalTime }) }),
       ...(approvalRestores === undefined ? {} : { approvalRestores }),
     }
+  }
+  // The local record committed: the replaced approvals are authoritative and
+  // their staged copies are no longer needed.
+  for (const backup of stagedBackups) {
+    await unlink(join(input.context.workspace, backup)).catch(() => undefined)
   }
   const settled = await settleFromRecord(input, published, local.path, now)
   const run = consumeReviewRequest(settled.run)

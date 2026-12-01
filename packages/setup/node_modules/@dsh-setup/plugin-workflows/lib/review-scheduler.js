@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { readFile, rename, unlink, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import { reviewStoreOf } from './definitions.js';
 import { reviewDigest } from './evidence.js';
 import { beginReviewAttempt, concentratedClassSuffix, concentratedClassText, concentratedFindingClasses, consumeReviewRequest, containedRecordTarget, preparedReviewDigest, publishReviewOutcome, readReviewRecordFingerprint, readSettledReviewRound, recordReviewFailure, reviewFreshRoundCommand, sectionReviewDigest, settleStoredReviewRound, } from './review.js';
@@ -263,10 +264,18 @@ export class ReviewScheduler {
                 if (approvalTime !== undefined && currentTime !== approvalTime)
                     continue;
             }
+            // A staged same-directory copy restores by rename: no write is needed on
+            // a full device.
+            try {
+                await rename(join(entry.workspace, `${restore.path}.orig`), target);
+                restored.add(restore.path);
+                continue;
+            }
+            catch {
+                // No staged copy: fall back to the saved bytes below.
+            }
             // Restore atomically: a failed in-place write under disk pressure must not
             // truncate the previous evidence.
-            // shortcut: a persistent ENOSPC can still outlast the retry below; stage
-            // section writes in same-directory backups when disk-full rollback matters.
             const temporary = `${target}.restore`;
             try {
                 await writeFile(temporary, restore.content, 'utf8');
