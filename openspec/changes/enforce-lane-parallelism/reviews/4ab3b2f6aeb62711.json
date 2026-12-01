@@ -1,0 +1,16 @@
+{
+  "rule": "task-review",
+  "change": "enforce-lane-parallelism",
+  "scope": "task",
+  "taskId": "4ab3b2f6aeb62711",
+  "digest": "c31c4fbaf3d5992d573c42e00c7b8a194b880b00c057366b9c8e63457c46f6f0",
+  "worktreeDigest": "9b01df0ff00f60b2503eefa25fdf6a9efaa8c3094f6290be1f096d4232f1baa2",
+  "verdict": "PASS",
+  "findings": [],
+  "target": {
+    "provider": "codex-subagent",
+    "model": "gpt-6.2-astra",
+    "reasoningEffort": "xhigh"
+  },
+  "time": "2026-12-01T11:28:45.300Z"
+}

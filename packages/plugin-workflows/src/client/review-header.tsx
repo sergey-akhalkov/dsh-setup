@@ -848,11 +848,13 @@ const PANEL_CSS = `
 }
  .dsh-wf-reviews-dot[data-status='running'],
 .dsh-wf-reviews-dot[data-status='starting'] {
-  color: var(--dsw-alias-state-business-primary);
+  background: transparent;
+  box-shadow: inset 0 0 0 1.5px currentColor;
+  color: var(--dsw-alias-label-tertiary);
 }
 .dsh-wf-reviews-dot[data-status='waiting'] {
   background: transparent;
-  border: 2px solid currentColor;
+  box-shadow: inset 0 0 0 1.5px currentColor;
   color: var(--dsw-alias-label-tertiary);
 }
 .dsh-wf-reviews-dot[data-status='due'] { color: var(--dsw-alias-state-warn-primary); }
