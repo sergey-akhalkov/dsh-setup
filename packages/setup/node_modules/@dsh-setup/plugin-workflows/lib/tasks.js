@@ -70,8 +70,14 @@ export function numberedTasks(markdown) {
 function headingToken(token, ownedContext = false) {
     const trimmed = token.trim();
     const resource = /^resource:\s*(\S.*?)\s*$/iu.exec(trimmed);
-    if (resource !== null)
-        return { resource: `resource:${resource[1] ?? ''}` };
+    if (resource !== null) {
+        // A resource name may contain a slash, but an absolute path inside it is a
+        // machine path: it never becomes a serial-note identifier.
+        const name = (resource[1] ?? '').trim();
+        if (/(?:^|[\s(])(?:[A-Za-z]:[\\/]|[/\\])/u.test(name))
+            return {};
+        return { resource: `resource:${name}` };
+    }
     const mode = /^mode:\s*(read|write)\s*$/iu.exec(trimmed);
     if (mode !== null)
         return { mode: mode[1]?.toLowerCase() };
