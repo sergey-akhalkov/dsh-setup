@@ -30,3 +30,6 @@ Later task/spec rounds, filed for the fix pass:
   newest checkpoint commit; otherwise the guard creates a fresh sibling from that commit and keeps
   the old branch. Regression: worker exits, the lane's task text changes, and the retry must not
   read the previous `tasks.md`.
+- Ownership clause: only `owns`/`owned`/`owning` introduces a filename list; a bare prose "own" is
+  never a declaration, the list runs to the clause's closing parenthesis, and a token without the
+  clause still needs a path separator or a known root filename to be owned (845b21b, d4b8098).
