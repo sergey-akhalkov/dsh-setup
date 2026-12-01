@@ -99,7 +99,7 @@ function headingToken(token, ownedContext = false) {
  */
 function unquotedLaneMeta(title) {
     const plain = title.replace(/`[^`]*`/gu, ' ');
-    const mode = /(?<![A-Za-z0-9_-])mode:\s*(read|write)(?=[\s,;)]|$)/iu.exec(plain)?.[1];
+    const mode = /(^|[(,;]\s*)mode:\s*(read|write)(?=[\s,;)]|$)/iu.exec(plain)?.[2];
     const resources = [];
     for (const match of plain.matchAll(/(?<![A-Za-z0-9_-])resource:([a-z0-9._-]+)(?=[\s,;)]|$)/giu)) {
         resources.push(`resource:${match[1] ?? ''}`);

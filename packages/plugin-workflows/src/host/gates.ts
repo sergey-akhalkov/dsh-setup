@@ -1154,7 +1154,10 @@ export function laneScopeContains(outer: string, inner: string): boolean {
   // dispatch two writers that may share a file.
   const parentGlob = (segments: readonly string[]): boolean =>
     segments[0] === '..' && segments.includes('**')
-  if (parentGlob(one) || parentGlob(other)) return true
+  // A scope that is only parent segments covers an unknown tree above the root.
+  const pureParent = (segments: readonly string[]): boolean =>
+    segments.length > 0 && segments.every((segment) => segment === '..')
+  if (parentGlob(one) || parentGlob(other) || pureParent(one) || pureParent(other)) return true
   const shared = Math.min(one.length, other.length)
   for (let index = 0; index < shared; index += 1) {
     if (one[index] === '**' || other[index] === '**') return true
@@ -1169,8 +1172,8 @@ function laneOverlapsOne(left: LaneParityLane, right: LaneParityLane, workspace?
   // `<root>/src/file.ts` and `src/file.ts` are one scope and `src/**` stays
   // disjoint from `src2/file.ts`.
   const normalized = (path: string): string => {
-    if (workspace === undefined || !isAbsolute(path)) return path
-    const rel = relative(workspace, resolve(path))
+    if (workspace === undefined) return path
+    const rel = relative(workspace, resolve(workspace, path))
     return rel === '' ? '.' : rel
   }
   return left.owned.some((one) =>
