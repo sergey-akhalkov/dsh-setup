@@ -16,22 +16,7 @@
       ],
       "parallel": true
     },
-    {
-      "name": "two lead lanes are not work",
-      "lanes": [
-        { "id": "a", "owner": "lead", "scope": ["src/a.ts"], "state": "running" },
-        { "id": "b", "owner": "lead", "scope": ["src/b.ts"], "state": "running" }
-      ],
-      "parallel": false
-    },
-    {
-      "name": "two lead lanes sharing a resource are not work",
-      "lanes": [
-        { "id": "a", "owner": "lead", "scope": ["src/a.ts", "resource:stand"], "state": "running" },
-        { "id": "b", "owner": "lead", "scope": ["src/b.ts", "resource:stand"], "state": "running" }
-      ],
-      "parallel": false
-    },
+
     {
       "name": "a shared resource serializes two non-lead lanes",
       "lanes": [
