@@ -1842,6 +1842,53 @@ describe('review-round plan-gate regressions', () => {
       expect(decision.steer).not.toContain('blockedBy')
     }
   })
+  it('refuses an absolute glob that overlaps a nested relative file', async () => {
+    const root = await workspace(
+      `# Tasks
+
+## 1. Absolute (owns \`${'{'}ABS{'}'}/src/**\`)
+
+- [ ] 1.1 Engine task
+
+## 2. Relative (owns \`src/pkg/file.ts\`)
+
+- [ ] 2.1 Runtime task
+`,
+    )
+    const plan = (
+      await readFile(join(root, 'openspec', 'changes', 'change-a', 'tasks.md'), 'utf8')
+    ).replace(`${'{'}ABS{'}'}/src/**`, join(root, 'src', '**').replaceAll('\\', '/'))
+    await writeFile(join(root, 'openspec', 'changes', 'change-a', 'tasks.md'), plan, 'utf8')
+    const decision = await gate(root)
+    expect(decision.decision).toBe('refuse')
+    expect(decision.reason).toContain('overlap in their owned paths')
+    expect(decision.steer).toContain('Merge them into one heading')
+    expect(decision.steer).not.toContain('subagent(')
+  })
+
+  it('prints both worker calls for two plain README paths with no overlap', async () => {
+    const root = await workspace(
+      `# Tasks
+
+## 1. Absolute (owns \`${'{'}ABS{'}'}/docs/README.md\`)
+
+- [ ] 1.1 Doc task
+
+## 2. Relative (owns \`README.md\`)
+
+- [ ] 2.1 Root task
+`,
+    )
+    const plan = (
+      await readFile(join(root, 'openspec', 'changes', 'change-a', 'tasks.md'), 'utf8')
+    ).replace(`${'{'}ABS{'}'}/docs/README.md`, join(root, 'docs', 'README.md').replaceAll('\\', '/'))
+    await writeFile(join(root, 'openspec', 'changes', 'change-a', 'tasks.md'), plan, 'utf8')
+    const decision = await gate(root)
+    expect(decision.decision).toBe('refuse')
+    expect(decision.reason).toContain('unassigned lanes')
+    expect(decision.steer?.match(/subagent\(/gu)).toHaveLength(2)
+    expect(decision.steer).not.toContain('overlap')
+  })
 
   it('does not let a resource note hide overlapping writers', async () => {
     const root = await workspace(

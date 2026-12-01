@@ -1236,6 +1236,14 @@ export async function evaluateOwnedLaneGate(input: LaneGateInput): Promise<LaneG
     note,
     input.checkpointRoot ?? input.workspace,
   )
+  // The root is needed before the overlap check so mixed absolute and relative
+  // spellings of one file compare as the same scope.
+  const resolved =
+    input.leadRoot !== undefined && input.sessionCwd !== undefined
+      ? { leadRoot: input.leadRoot, sessionCwd: input.sessionCwd }
+      : input.resolvePaths === undefined
+        ? { leadRoot: input.workspace, sessionCwd: input.workspace }
+        : await input.resolvePaths()
   const decision = evaluateLaneParity({
     plan,
     ticked,
@@ -1244,15 +1252,9 @@ export async function evaluateOwnedLaneGate(input: LaneGateInput): Promise<LaneG
     current: evidence.current,
     blocked: evidence.blocked,
     serial: evidence.serial,
-    ...(input.leadRoot === undefined ? {} : { workspace: input.leadRoot }),
+    workspace: resolved.leadRoot,
   })
   if (decision.decision === 'allow') return decision
-  const resolved =
-    input.leadRoot !== undefined && input.sessionCwd !== undefined
-      ? { leadRoot: input.leadRoot, sessionCwd: input.sessionCwd }
-      : input.resolvePaths === undefined
-        ? { leadRoot: input.workspace, sessionCwd: input.workspace }
-        : await input.resolvePaths()
   return {
     decision: 'refuse',
     reason: decision.reason,
