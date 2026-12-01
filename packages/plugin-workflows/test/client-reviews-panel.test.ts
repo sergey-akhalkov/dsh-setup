@@ -664,6 +664,42 @@ describe('review panel interaction', () => {
     expect(byClass(tree, 'dsh-wf-reviews-copy')).toHaveLength(1)
   })
 
+  it('groups live, due, then finished rows, newest-first inside a group', () => {
+    const document = fakeDocument()
+    ROOT.document = document
+    const runtime = createRuntime(document)
+    const module = runtime.load()
+    const control = module.ReviewsControl as (props: Record<string, unknown>) => unknown
+    // Feed order contradicts both rules: the older live row leads, the newer
+    // live row trails the finished row, and the finished row is the newest of
+    // all, so group rank, not timestamp order, must decide the panel.
+    const entries = [
+      review({ runId: 'run-live-old', since: '2026-11-29T18:00:00.000Z', label: '1.1 Older live' }),
+      due(),
+      settled({ since: '2026-11-29T21:00:00.000Z', settledAt: '2026-11-29T21:01:00.000Z' }),
+      review({ runId: 'run-live-new', since: '2026-11-29T19:00:00.000Z', label: '1.2 Newer live' }),
+    ]
+    const render = (): unknown => control({ entries, t })
+    let tree = runtime.flush(render)
+    ;(byClass(tree, 'dsh-wf-reviews-trigger')[0]?.props.onClick as (() => void) | undefined)?.()
+    tree = runtime.flush(render)
+    // One header per rank: live, due, finished.
+    const headers = byClass(tree, 'dsh-wf-reviews-group').map((group) => text(group))
+    expect(headers).toHaveLength(3)
+    expect(headers[0]).toContain('panel.group.live')
+    expect(headers[1]).toContain('panel.group.due')
+    expect(headers[2]).toContain('panel.group.finished')
+    // Within the live group the newer row leads even though the feed lists the
+    // older one first.
+    const titles = byClass(tree, 'dsh-wf-reviews-title').map((title) => text(title))
+    expect(titles).toEqual([
+      '1.2 Newer live',
+      '1.1 Older live',
+      'Integration review',
+      'Task review',
+    ])
+  })
+
   it('dismisses one row, clears the finished tail, and keeps a new review on top', () => {
     const document = fakeDocument()
     ROOT.document = document
