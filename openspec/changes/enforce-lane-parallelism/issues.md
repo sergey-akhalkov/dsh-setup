@@ -33,3 +33,5 @@ Later task/spec rounds, filed for the fix pass:
 - Ownership clause: only `owns`/`owned`/`owning` introduces a filename list; a bare prose "own" is
   never a declaration, the list runs to the clause's closing parenthesis, and a token without the
   clause still needs a path separator or a known root filename to be owned (845b21b, d4b8098).
+- Serial-note steer: the emitted `workflows note` call addresses the task by its stable 16-hex id,
+  never by task text, so a path inside a task line cannot reach the payload (31f46d6).
