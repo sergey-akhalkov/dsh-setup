@@ -187,7 +187,7 @@ export class ReviewScheduler {
      * the workspace approval lock, may restore it or drop its staged copy, so a
      * successor that publishes in between is never overwritten.
      */
-    holdPendingRestore(workspace, restore, approvalTime) {
+    holdPendingRestore(workspace, restore, approvalTime, remove = false) {
         if (this.disposed)
             return;
         const key = restoreKey(workspace, restore.path);
@@ -197,6 +197,7 @@ export class ReviewScheduler {
             path: restore.path,
             content: restore.content,
             approvalTime,
+            ...(remove ? { remove: true } : {}),
             ...(pending?.timer === undefined ? {} : { timer: pending.timer }),
         });
         this.schedulePendingRestore(key);
@@ -264,6 +265,30 @@ export class ReviewScheduler {
                     await this.dropStagedRestore(pending);
                     return;
                 }
+            }
+            if (pending.remove === true) {
+                // A failed deletion retries while the file still belongs to this attempt.
+                if (current !== undefined && pending.approvalTime !== undefined) {
+                    try {
+                        const parsed = JSON.parse(current);
+                        if (parsed.time !== pending.approvalTime) {
+                            this.pendingRestores.delete(key);
+                            return;
+                        }
+                    }
+                    catch {
+                        this.schedulePendingRestore(key);
+                        return;
+                    }
+                }
+                try {
+                    await unlink(target);
+                    this.pendingRestores.delete(key);
+                }
+                catch {
+                    this.schedulePendingRestore(key);
+                }
+                return;
             }
             if (await this.restorePendingBytes(pending, target)) {
                 this.pendingRestores.delete(key);
@@ -363,7 +388,10 @@ export class ReviewScheduler {
                 return;
             // A transient unlink failure must not leave a PASS for a failed review.
             await unlink(target).catch(async () => {
-                await unlink(target).catch(() => undefined);
+                await unlink(target).catch(() => {
+                    // Still locked: hold the deletion under the approval lock.
+                    this.holdPendingRestore(entry.workspace, { path: relative, content: '' }, approvedAt, true);
+                });
             });
         };
         // On an ordinary failed publication the saved ERROR record stays; only the

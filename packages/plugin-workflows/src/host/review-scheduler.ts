@@ -264,6 +264,8 @@ interface PendingRestore {
   timer?: ReturnType<typeof setTimeout>
   /** Retry count so a long-locked destination backs off instead of spinning. */
   attempts?: number
+  /** A failed deletion of an approval this attempt created. */
+  remove?: boolean
 }
 
 /** One rollback's identity: the workspace and the approval path it restores. */
@@ -429,6 +431,7 @@ export class ReviewScheduler {
     workspace: string,
     restore: { readonly path: string; readonly content: string },
     approvalTime: string | undefined,
+    remove = false,
   ): void {
     if (this.disposed) return
     const key = restoreKey(workspace, restore.path)
@@ -438,6 +441,7 @@ export class ReviewScheduler {
       path: restore.path,
       content: restore.content,
       approvalTime,
+      ...(remove ? { remove: true } : {}),
       ...(pending?.timer === undefined ? {} : { timer: pending.timer }),
     })
     this.schedulePendingRestore(key)
@@ -502,6 +506,28 @@ export class ReviewScheduler {
           await this.dropStagedRestore(pending)
           return
         }
+      }
+      if (pending.remove === true) {
+        // A failed deletion retries while the file still belongs to this attempt.
+        if (current !== undefined && pending.approvalTime !== undefined) {
+          try {
+            const parsed = JSON.parse(current) as { time?: unknown }
+            if (parsed.time !== pending.approvalTime) {
+              this.pendingRestores.delete(key)
+              return
+            }
+          } catch {
+            this.schedulePendingRestore(key)
+            return
+          }
+        }
+        try {
+          await unlink(target)
+          this.pendingRestores.delete(key)
+        } catch {
+          this.schedulePendingRestore(key)
+        }
+        return
       }
       if (await this.restorePendingBytes(pending, target)) {
         this.pendingRestores.delete(key)
@@ -615,7 +641,15 @@ export class ReviewScheduler {
       if (expectedTime !== undefined && approvedAt !== expectedTime) return
       // A transient unlink failure must not leave a PASS for a failed review.
       await unlink(target).catch(async () => {
-        await unlink(target).catch(() => undefined)
+        await unlink(target).catch(() => {
+          // Still locked: hold the deletion under the approval lock.
+          this.holdPendingRestore(
+            entry.workspace,
+            { path: relative, content: '' },
+            approvedAt,
+            true,
+          )
+        })
       })
     }
     // On an ordinary failed publication the saved ERROR record stays; only the
