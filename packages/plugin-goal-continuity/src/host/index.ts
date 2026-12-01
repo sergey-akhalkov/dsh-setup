@@ -3646,7 +3646,7 @@ function planHeadings(workspace: string, change: string): PlanHeading[] | undefi
     const owned: string[] = []
     // The unquoted annotation is a lane position, not prose: workflows emits the
     // tagged read worker from it, so both gates must read the same mode.
-    const unquotedMode = /(^|[(,;]\s*)mode:\s*(read|write)(?=[\s,;)]|$)/iu.exec(
+    const unquotedMode = /(^|\(\s*|\s-\s)mode:\s*(read|write)(?=[\s,;)]|$)/iu.exec(
       title.replace(/`[^`]*`/gu, ' '),
     )?.[2]
     let mode: 'read' | 'write' = unquotedMode?.toLowerCase() === 'read' ? 'read' : 'write'

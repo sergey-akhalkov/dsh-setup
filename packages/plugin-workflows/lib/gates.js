@@ -793,6 +793,12 @@ export function laneScopeContains(outer, inner) {
         return true;
     // A glob above the workspace root covers an unknown tree; refuse rather than
     // dispatch two writers that may share a file.
+    // Different volumes never contain each other, even through ...
+    const volume = (segments) => /^[A-Za-z]:$/u.test(segments[0] ?? '') ? (segments[0] ?? '').toLowerCase() : undefined;
+    const oneVolume = volume(one);
+    const otherVolume = volume(other);
+    if (oneVolume !== undefined && otherVolume !== undefined && oneVolume !== otherVolume)
+        return false;
     const parentGlob = (segments) => segments[0] === '..' && segments.includes('**');
     // A scope that is only parent segments covers an unknown tree above the root.
     const pureParent = (segments) => segments.length > 0 && segments.every((segment) => segment === '..');

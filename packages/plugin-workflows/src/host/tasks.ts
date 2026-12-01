@@ -154,7 +154,7 @@ function unquotedLaneMeta(title: string): {
   readonly resources: readonly string[]
 } {
   const plain = title.replace(/`[^`]*`/gu, ' ')
-  const mode = /(^|[(,;]\s*)mode:\s*(read|write)(?=[\s,;)]|$)/iu.exec(plain)?.[2]
+  const mode = /(^|\(\s*|\s-\s)mode:\s*(read|write)(?=[\s,;)]|$)/iu.exec(plain)?.[2]
   const resources: string[] = []
   for (const match of plain.matchAll(
     /(?<![A-Za-z0-9_-])resource:([a-z0-9._-]+)(?=[\s,;)]|$)/giu,
