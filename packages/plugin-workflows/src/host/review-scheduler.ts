@@ -535,8 +535,11 @@ export class ReviewScheduler {
         })
       },
       settled: (entry, state, info) => {
+        // A fence that landed while the final publication was awaiting is
+        // authoritative: never deliver the verdict it removed.
+        const fenced = this.fenced.has(entry.run.id)
         this.fenced.delete(entry.run.id)
-        const settled = this.lastSettled.get(entry.run.id)
+        const settled = fenced ? undefined : this.lastSettled.get(entry.run.id)
         // A quarantined run keeps its slot, key, live dedupe entry, and
         // snapshot until teardown confirms; the quarantine callback releases
         // them, then discards the snapshot.
@@ -558,15 +561,17 @@ export class ReviewScheduler {
           this.host.onSettled?.({
             workspace: entry.workspace,
             run: entry.run,
-            state,
+            state: fenced ? 'discarded' : state,
             attempt: Math.max(1, entry.file.attempts ?? 1),
             stepId: entry.request.step.id,
             digest: entry.digest,
             settledAt: Date.now(),
-            findings: settled?.findings ?? 0,
-            classes: settled?.classes ?? [],
-            ...(settled?.recordPath === undefined ? {} : { recordPath: settled.recordPath }),
-            ...(settled?.verdict === undefined ? {} : { verdict: settled.verdict }),
+            findings: fenced ? 0 : (settled?.findings ?? 0),
+            classes: fenced ? [] : (settled?.classes ?? []),
+            ...(fenced || settled?.recordPath === undefined
+              ? {}
+              : { recordPath: settled.recordPath }),
+            ...(fenced || settled?.verdict === undefined ? {} : { verdict: settled.verdict }),
           })
         }
       },
