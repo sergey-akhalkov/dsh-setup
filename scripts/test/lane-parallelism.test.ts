@@ -485,7 +485,7 @@ describe('session-1950ab52 replay', () => {
     expect(decision.steer).toContain('git commit --allow-empty')
     // The steer names the checkout for the HEAD the printed commit extends, so
     // that path is created from the post-commit HEAD and is the worker's cwd.
-    const checkout = /git worktree add (\S+) -b (\S+)/u.exec(decision.steer)
+    const checkout = /git worktree add (\S+) -b (\S+)/u.exec(decision.steer ?? '')
     expect(checkout?.[1]).toMatch(/^\.\.\/wt-replay-1-[0-9a-f]{8}$/u)
     const path = checkout?.[1]
     const branch = checkout?.[2]
