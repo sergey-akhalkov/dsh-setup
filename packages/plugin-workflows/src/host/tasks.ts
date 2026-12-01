@@ -156,7 +156,7 @@ function unquotedLaneMeta(title: string): {
   const plain = title.replace(/`[^`]*`/gu, ' ')
   // A mode annotation sits at the heading start, after a dash, or anywhere in a
   // parenthesized metadata list (comma-separated).
-  const grouped = /\([^()]*\bmode:\s*(read|write)(?=[\s,;)]|$)[^()]*\)/iu.exec(plain)?.[1]
+  const grouped = /\([^()]*(?<![A-Za-z0-9_-])mode:\s*(read|write)(?=[\s,;)]|$)[^()]*\)/iu.exec(plain)?.[1]
   const outside = /(^|\s-\s)mode:\s*(read|write)(?=[\s,;)]|$)/iu.exec(plain.replace(/\([^()]*\)/gu, ' '))?.[2]
   const mode = grouped ?? outside
   const resources: string[] = []

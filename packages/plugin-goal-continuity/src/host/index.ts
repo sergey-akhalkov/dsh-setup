@@ -3648,7 +3648,7 @@ function planHeadings(workspace: string, change: string): PlanHeading[] | undefi
     // tagged read worker from it, so both gates must read the same mode.
     const plainTitle = title.replace(/`[^`]*`/gu, ' ')
     const unquotedMode =
-      /\([^()]*\bmode:\s*(read|write)(?=[\s,;)]|$)[^()]*\)/iu.exec(plainTitle)?.[1] ??
+      /\([^()]*(?<![A-Za-z0-9_-])mode:\s*(read|write)(?=[\s,;)]|$)[^()]*\)/iu.exec(plainTitle)?.[1] ??
       /(^|\s-\s)mode:\s*(read|write)(?=[\s,;)]|$)/iu.exec(plainTitle.replace(/\([^()]*\)/gu, ' '))?.[2]
     let mode: 'read' | 'write' = unquotedMode?.toLowerCase() === 'read' ? 'read' : 'write'
     for (const match of title.matchAll(/`([^`]+)`/gu)) {
