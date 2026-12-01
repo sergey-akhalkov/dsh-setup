@@ -33,6 +33,7 @@ function fakeHost(options: {
   readonly idleNotice?: boolean
   readonly drainWake?: boolean
   readonly drainThrows?: boolean
+  readonly drainMissing?: boolean
 }): ProbeHost & { readonly drainCalls: number } {
   const labels = ['existing-child']
   let notices = 0
@@ -62,6 +63,7 @@ function fakeHost(options: {
     async drainDuringPending() {
       drainCalls += 1
       if (options.drainThrows === true) throw new Error('drain exploded')
+      if (options.drainMissing === true) return undefined as unknown as boolean
       return options.drainWake ?? false
     },
     get drainCalls() {
@@ -174,6 +176,13 @@ describe('quiet review probe staged run', () => {
         { callerCatalogLabels: [], callerServiceNotices: 1, expectedResult: 'completed' },
       ).join('\n'),
     ).toContain('the engine must own the notice')
+  })
+
+  it('refuses a missing drain observation', async () => {
+    const run = await runProbe(fakeHost({ drainMissing: true }))
+    expect(run.stage).toBe('parent')
+    expect(run.outcome).toBeUndefined()
+    expect(run.failures.join('\\\\n')).toContain('drain observation')
   })
 
   it('selects parent only on a drain wake', () => {

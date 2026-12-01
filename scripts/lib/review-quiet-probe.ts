@@ -190,6 +190,21 @@ export async function runProbe(host: ProbeHost): Promise<ProbeRun> {
     }
   }
   const drainWake = await host.drainDuringPending()
+  if (typeof drainWake !== 'boolean') {
+    return {
+      version: host.version,
+      caller,
+      callerCatalogLabels,
+      callerServiceNotices,
+      parent,
+      parentCatalogLabels,
+      parentServiceNotices,
+      idleWake: idle.woke,
+      idleNotice: idle.noticed,
+      failures: ['the drain observation is missing or not a boolean'],
+      stage: 'parent',
+    }
+  }
   return {
     version: host.version,
     caller,
