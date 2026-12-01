@@ -281,11 +281,6 @@ export class ReviewScheduler {
             }
             if (pending.remove === true) {
                 // A failed deletion retries while the file still belongs to this attempt.
-                if (current === undefined) {
-                    // The destination is gone: the deletion is complete.
-                    this.pendingRestores.delete(key);
-                    return;
-                }
                 if (current !== undefined && pending.approvalTime !== undefined) {
                     try {
                         const parsed = JSON.parse(current);
@@ -428,10 +423,6 @@ export class ReviewScheduler {
         const restored = new Set();
         for (const restore of restores) {
             if (!approvalPaths.includes(restore.path))
-                continue;
-            // A saved approval whose producing run was fenced must never come back.
-            const fencedSaved = savedRunId(restore.content);
-            if (fencedSaved !== undefined && this.fencedRuns.has(fencedSaved))
                 continue;
             const target = await containedRecordTarget(entry.workspace, restore.path).catch(() => undefined);
             if (target === undefined)
