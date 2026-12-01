@@ -145,7 +145,7 @@ export interface ReviewSchedulerHost {
   ) => Promise<void>
   onSettled?: (status: ReviewSettlementStatus) => void
   /** Every terminal record this scheduler writes, before queue settlement bookkeeping. */
-  onRecordedReview?: (workspace: string, result: ReviewRunResult) => void
+  onRecordedReview?: (workspace: string, result: ReviewRunResult, stepId?: string) => void
 }
 
 /** One settled review's bounded facts, for the read-only review panel. */
@@ -524,7 +524,8 @@ export class ReviewScheduler {
           failureClass,
         }).catch(() => undefined)
         if (failure === undefined) return
-        if (!this.disposed) this.host.onRecordedReview?.(entry.workspace, failure)
+        if (!this.disposed)
+          this.host.onRecordedReview?.(entry.workspace, failure, entry.request.step.id)
         await this.host.persistRun(entry.workspace, failure.run).catch(() => undefined)
         this.lastSettled.set(entry.run.id, {
           state: 'failed',
@@ -653,7 +654,8 @@ export class ReviewScheduler {
           failureClass: 'timeout',
         }).catch(() => undefined)
         if (failure !== undefined) {
-          if (!this.disposed) this.host.onRecordedReview?.(entry.workspace, failure)
+          if (!this.disposed)
+            this.host.onRecordedReview?.(entry.workspace, failure, entry.request.step.id)
           await this.host.persistRun(entry.workspace, failure.run).catch(() => undefined)
         }
         this.quarantine(entry, failure?.discarded === true ? 'discarded' : 'failed')
@@ -1080,7 +1082,8 @@ export class ReviewScheduler {
           thread: outcome.thread,
         }).catch(() => undefined)
         if (failure !== undefined) {
-          if (!this.disposed) this.host.onRecordedReview?.(entry.workspace, failure)
+          if (!this.disposed)
+            this.host.onRecordedReview?.(entry.workspace, failure, entry.request.step.id)
           await this.host.persistRun(entry.workspace, failure.run).catch(() => undefined)
         }
         this.quarantine(entry, failure?.discarded === true ? 'discarded' : 'failed')
@@ -1104,7 +1107,8 @@ export class ReviewScheduler {
           thread: outcome.thread,
         }).catch(() => undefined)
         if (failure !== undefined) {
-          if (!this.disposed) this.host.onRecordedReview?.(entry.workspace, failure)
+          if (!this.disposed)
+            this.host.onRecordedReview?.(entry.workspace, failure, entry.request.step.id)
           await this.host.persistRun(entry.workspace, failure.run).catch(() => undefined)
         }
         await this.queue.complete(entry, failure?.discarded === true ? 'discarded' : 'failed')
@@ -1192,7 +1196,8 @@ export class ReviewScheduler {
       },
     )
     await this.host.persistRun(entry.workspace, result.run).catch(() => undefined)
-    if (!this.disposed) this.host.onRecordedReview?.(entry.workspace, result)
+    if (!this.disposed && !this.fenced.has(entry.run.id))
+      this.host.onRecordedReview?.(entry.workspace, result, entry.request.step.id)
     this.lastSettled.set(entry.run.id, {
       state:
         result.discarded === true

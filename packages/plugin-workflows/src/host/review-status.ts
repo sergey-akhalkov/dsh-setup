@@ -886,7 +886,7 @@ export async function settledFromRecords(
   // latest step event. Both come from the durable, contained run metadata.
   interface RunMeta {
     readonly createdAt?: string
-    readonly latestStepAt?: string
+    readonly stepAt?: ReadonlyMap<string, string>
   }
   const runs = new Map<string, RunMeta | undefined>()
   const loadRun = async (runId: string): Promise<RunMeta | undefined> => {
@@ -907,6 +907,7 @@ export async function settledFromRecords(
             ? new Date(parsed.createdAt).toISOString()
             : undefined
         let latestStepAt: string | undefined
+        const stepAt = new Map<string, string>()
         const steps = isRecord(parsed) && Array.isArray(parsed.steps) ? parsed.steps : []
         for (const step of steps) {
           if (!isRecord(step)) continue
@@ -916,18 +917,18 @@ export async function settledFromRecords(
             typeof rawAt === 'number' && Number.isFinite(rawAt)
               ? new Date(rawAt).toISOString()
               : nonEmpty(rawAt)
-          if (
-            at !== undefined &&
-            /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/u.test(at) &&
-            (latestStepAt === undefined || at > latestStepAt)
-          ) {
-            latestStepAt = at
+          if (at === undefined || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/u.test(at)) {
+            continue
           }
+          const stepId = nonEmpty(step.id)
+          if (stepId !== undefined) stepAt.set(stepId, at)
+          if (latestStepAt === undefined || at > latestStepAt) latestStepAt = at
         }
         if (createdAt !== undefined || latestStepAt !== undefined) {
           meta = {
             ...(createdAt === undefined ? {} : { createdAt }),
             ...(latestStepAt === undefined ? {} : { latestStepAt }),
+            ...(stepAt.size === 0 ? {} : { stepAt }),
           }
         }
       }
@@ -989,14 +990,18 @@ export async function settledFromRecords(
       // fallback exists only when the record omits the field.
       if (suppliedRunId !== undefined && !RUN_ID.test(suppliedRunId)) continue
       const meta = suppliedRunId === undefined ? undefined : await loadRun(suppliedRunId)
-      // A record published before `settledAt` existed ranks by the run's latest
-      // step event; the attempt start remains the last fallback.
-      const settledAtFinal = nonEmpty(raw.settledAt) ?? meta?.latestStepAt ?? settledAt
       const runId =
         suppliedRunId ?? `record:${key}:${change}:${phase ?? ''}:${taskId ?? section ?? ''}`
       if (!validReviewIdentity(runId)) continue
       const definition = recordDefinition(definitions, raw)
       const unit = scope === 'task' ? 'tasks' : phase === 'integration' ? 'integration' : 'spec'
+      // A legacy record ranks by its own review step's completion, not the run's
+      // latest step: a later phase must not advance an earlier settlement.
+      const reviewStep = definition?.steps
+        .filter((entry) => entry.executor === 'review')
+        .find((entry) => unitOf(entry) === unit)
+      const stepAt = reviewStep === undefined ? undefined : meta?.stepAt?.get(reviewStep.id)
+      const settledAtFinal = nonEmpty(raw.settledAt) ?? stepAt ?? settledAt
       const label = nonEmpty(raw.sectionTitle) ?? taskId
       const unitKey =
         section !== undefined

@@ -4778,7 +4778,7 @@ export function apply(ctx, config = {}) {
      * unresolved target, an unavailable service, or a disabled queue) still belongs
      * in the retained tail. It is the same record the gate would read.
      */
-    const retainTerminalReview = (workspace, result) => {
+    const retainTerminalReview = (workspace, result, stepId) => {
         if (result.discarded === true)
             return;
         const record = result.record;
@@ -4797,6 +4797,9 @@ export function apply(ctx, config = {}) {
             findings: record.findings.length,
             classes: concentratedFindingClasses(record.findings).classes,
             attempt: record.attempts ?? 1,
+            // The executing phase, so an integration verdict never replaces the
+            // earlier spec row of the same run.
+            ...(stepId === undefined ? {} : { stepId }),
             // A whole-scope record binds the reviewed inputs; a task record's digest
             // is the unit digest and its coverage carries the identity instead.
             ...(record.scope === 'task' || record.digest === '' ? {} : { digest: record.digest }),

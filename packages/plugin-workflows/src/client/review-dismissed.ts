@@ -174,8 +174,14 @@ export function migrateDismissed(from: string, to: string): void {
       if (remaining.length === 0) store.removeItem(REVIEW_DISMISSED_STORAGE_KEY)
       else store.setItem(REVIEW_DISMISSED_STORAGE_KEY, JSON.stringify(remaining))
     }
+    // Keep the original dismissal's timestamp so the migrated key ranks where
+    // the legacy one did, even at the cap.
+    const legacyAt = readEntries(store).find((entry) => entry.signature === from)?.at
     for (const entry of readEntries(store)) {
       if (entry.signature === from) store.removeItem(entry.physical)
+    }
+    if (legacyAt !== undefined) {
+      store.setItem(`${REVIEW_DISMISSED_STORAGE_PREFIX}${to}`, String(legacyAt))
     }
     const kept = writeDismissed(persisted)
     for (const listener of listeners) listener([...kept])

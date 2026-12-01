@@ -14095,8 +14095,12 @@ window.__ModuleLoader__.load({
           if (remaining.length === 0) store2.removeItem(REVIEW_DISMISSED_STORAGE_KEY);
           else store2.setItem(REVIEW_DISMISSED_STORAGE_KEY, JSON.stringify(remaining));
         }
+        const legacyAt = readEntries(store2).find((entry) => entry.signature === from)?.at;
         for (const entry of readEntries(store2)) {
           if (entry.signature === from) store2.removeItem(entry.physical);
+        }
+        if (legacyAt !== void 0) {
+          store2.setItem(`${REVIEW_DISMISSED_STORAGE_PREFIX}${to}`, String(legacyAt));
         }
         const kept = writeDismissed(persisted);
         for (const listener of listeners) listener([...kept]);

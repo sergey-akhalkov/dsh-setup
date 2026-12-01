@@ -59,7 +59,7 @@ export interface ReviewSchedulerHost {
     persistReviewAttempts?: (workspace: string, runId: string, stepId: string, attempts: number, failureClass?: FailureClass) => Promise<void>;
     onSettled?: (status: ReviewSettlementStatus) => void;
     /** Every terminal record this scheduler writes, before queue settlement bookkeeping. */
-    onRecordedReview?: (workspace: string, result: ReviewRunResult) => void;
+    onRecordedReview?: (workspace: string, result: ReviewRunResult, stepId?: string) => void;
 }
 /** One settled review's bounded facts, for the read-only review panel. */
 export interface ReviewSettlementStatus {

@@ -309,7 +309,7 @@ export class ReviewScheduler {
                 if (failure === undefined)
                     return;
                 if (!this.disposed)
-                    this.host.onRecordedReview?.(entry.workspace, failure);
+                    this.host.onRecordedReview?.(entry.workspace, failure, entry.request.step.id);
                 await this.host.persistRun(entry.workspace, failure.run).catch(() => undefined);
                 this.lastSettled.set(entry.run.id, {
                     state: 'failed',
@@ -437,7 +437,7 @@ export class ReviewScheduler {
                 }).catch(() => undefined);
                 if (failure !== undefined) {
                     if (!this.disposed)
-                        this.host.onRecordedReview?.(entry.workspace, failure);
+                        this.host.onRecordedReview?.(entry.workspace, failure, entry.request.step.id);
                     await this.host.persistRun(entry.workspace, failure.run).catch(() => undefined);
                 }
                 this.quarantine(entry, failure?.discarded === true ? 'discarded' : 'failed');
@@ -830,7 +830,7 @@ export class ReviewScheduler {
                 }).catch(() => undefined);
                 if (failure !== undefined) {
                     if (!this.disposed)
-                        this.host.onRecordedReview?.(entry.workspace, failure);
+                        this.host.onRecordedReview?.(entry.workspace, failure, entry.request.step.id);
                     await this.host.persistRun(entry.workspace, failure.run).catch(() => undefined);
                 }
                 this.quarantine(entry, failure?.discarded === true ? 'discarded' : 'failed');
@@ -856,7 +856,7 @@ export class ReviewScheduler {
                 }).catch(() => undefined);
                 if (failure !== undefined) {
                     if (!this.disposed)
-                        this.host.onRecordedReview?.(entry.workspace, failure);
+                        this.host.onRecordedReview?.(entry.workspace, failure, entry.request.step.id);
                     await this.host.persistRun(entry.workspace, failure.run).catch(() => undefined);
                 }
                 await this.queue.complete(entry, failure?.discarded === true ? 'discarded' : 'failed');
@@ -924,8 +924,8 @@ export class ReviewScheduler {
             }).catch(() => ({ run: entry.run }));
         });
         await this.host.persistRun(entry.workspace, result.run).catch(() => undefined);
-        if (!this.disposed)
-            this.host.onRecordedReview?.(entry.workspace, result);
+        if (!this.disposed && !this.fenced.has(entry.run.id))
+            this.host.onRecordedReview?.(entry.workspace, result, entry.request.step.id);
         this.lastSettled.set(entry.run.id, {
             state: result.discarded === true
                 ? 'discarded'
