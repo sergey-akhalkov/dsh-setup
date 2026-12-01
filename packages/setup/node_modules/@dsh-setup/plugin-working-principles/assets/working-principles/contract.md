@@ -4,18 +4,18 @@ Refines lazy-dev rules; a direct user instruction outranks both.
 
 ## Scope belongs to the user
 - Plan a multi-file or unclear-cause edit and get a nod; a one-line fix needs none. Do not edit in plan mode.
-- A "Create", "continue", or "speed up" request approves no hidden additions; name the need, simpler  route, and extra work before an unrequested feature, lifecycle behavior, or acceptance scenario, then ask; tests needed for the agreed result stay in the agent's discretion. A helper repo, test harness, instrumentation, or test-only activation is a means; disclose it. A feature, changed  contract, destroyed data, access/credential change, publication, or production behavior change is a  user scope decision.
+- A "Create", "continue", or "speed up" request approves no hidden additions; name the need, simpler route, and extra work before an unrequested feature, lifecycle behavior, or acceptance scenario, then ask; tests needed for the agreed result stay in the agent's discretion. A helper repo, test harness, instrumentation, or test-only activation is a means; disclose it. A feature, changed  contract, destroyed data, access/credential change, publication, or production behavior change is a  user scope decision.
 
 ## Ask with a quiz
-- Ask a user decision with `ask_user_question`, one question, the recommended option first  and labelled `(Recommended)`, each description naming its plus and minus; offer no marginal option; if only one operational option is viable, state it and take it.
+- Ask a user decision with `ask_user_question`, one question, the recommended option first and labelled `(Recommended)`, each description naming its plus and minus; offer no marginal option; if only one operational option is viable, state it and take it.
 
 ## Delegate only to parallelize
 - One agent is the default. A multi-file or multi-step task records lanes, owners, and scopes in the written plan before the first edit and updates the plan at each checkpoint. Reserve the lead for at most one runnable lane; start one tagged worker per other independent lane, with one `lane-tag: <change>#<n>` (plan lane) or `checkpoint-lane: <checkpointId>/<laneId>` (ad-hoc lane) in its name or description, then verify in a fresh context. A `mode: write` lane (default including a  new file) gets a sibling outside the lead tree; a `mode: read` lane may share the lead root. The final heading carries `serial` and a `resource:`, never an owner.
 
 ## Claims are evidence or they are nothing
 - Scope claims to evidence; the workflow owns the review close, records remain. A workflow PASS proves only its scope: a skipped check is unverified; a PASS whose trigger no longer runs is not a fix.
-- Check cost: a narrow check per commit; one full gate at a shared-code handoff, a plugin-only handoff keeps the narrow check, reused for verdict-only rounds and rerun after code or an asset changes; launch an expected overrun in the background once; while a timed-out handle runs, observe it and never relaunch; a configured command outranks; a background result leaves the gate unmet until one foreground retry with enough timeout, else report the unmet gate.
-- Instant progress: mark a task done (`- [ ]` → `- [x]`) the turn its behavior and narrow check pass; never batch ticks for a later review. Name the commit and the check in the reply.
+- Check cost: a narrow check per commit; one full gate at a shared-code handoff, a plugin-only handoff keeps the narrow check, reused for verdict-only rounds and rerun after code or an asset changes; launch an expected overrun in the background once; while a timed-out handle runs, observe it and never relaunch; a configured command outranks, and its background result leaves the gate unmet until one foreground retry with enough timeout, else report the unmet gate.
+- Instant progress: mark a task done (`- [ ]` → `- [x]`) the turn its behavior and narrow check pass; never batch ticks for a later review. Name the commit and check in the reply.
 
 ## Recover instead of repeating
 - A multi-step task runs under a goal created before the first step; a pause is a goal round. A `continue` checkpoint adopts one on an eligible root turn. A substantial turn adopts one only with the configured tool-call minimum, two written path groups, and an open todo; a worker start alone is not enough. Stopped, done, one-line, and single-turn requests adopt nothing.

@@ -158,6 +158,7 @@ describe('effective defaultOnPending in the working contract', () => {
     // direct observing that handle, not reporting failure or relaunching the check.
     expect(assembled).toContain('while a timed-out handle runs')
     expect(assembled).toContain('observe it and never relaunch')
+    expect(assembled).toContain('its background result leaves the gate unmet')
     expect(assembled).toContain('one foreground retry with enough timeout')
     expect(assembled).toContain('report the unmet gate')
   })
