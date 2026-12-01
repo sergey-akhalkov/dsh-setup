@@ -99,6 +99,8 @@ export function mergeDismissed(
   priority: ReadonlySet<string> = new Set(),
 ): Set<string> {
   const merged = [...new Set([...persisted, ...current])]
+  // A dismissal of a row the feed still shows wins over an older dismissal whose
+  // row the bounded feed dropped: only the latter can be evicted safely.
   const preferred = merged.filter((signature) => priority.has(signature))
   const rest = merged.filter((signature) => !priority.has(signature))
   const room = Math.max(0, MAX_DISMISSED - preferred.length)
