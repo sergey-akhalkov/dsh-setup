@@ -192,7 +192,13 @@ export class ReviewScheduler {
             const target = await containedRecordTarget(entry.workspace, relative).catch(() => undefined);
             if (target === undefined)
                 return;
-            const raw = await readFile(target, 'utf8').catch(() => undefined);
+            // One retry: a transient EBUSY/EPERM read must not strand a failed
+            // review's approval on disk.
+            let raw = await readFile(target, 'utf8').catch(() => undefined);
+            if (raw === undefined) {
+                await new Promise((resolve) => setTimeout(resolve, 20));
+                raw = await readFile(target, 'utf8').catch(() => undefined);
+            }
             if (raw === undefined)
                 return;
             let digest;
