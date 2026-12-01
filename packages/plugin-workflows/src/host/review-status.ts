@@ -909,7 +909,12 @@ export async function settledFromRecords(
         const steps = isRecord(parsed) && Array.isArray(parsed.steps) ? parsed.steps : []
         for (const step of steps) {
           if (!isRecord(step)) continue
-          const at = nonEmpty(step.at)
+          // settleStep stores epoch milliseconds; accept an ISO string too.
+          const rawAt = step.at
+          const at =
+            typeof rawAt === 'number' && Number.isFinite(rawAt)
+              ? new Date(rawAt).toISOString()
+              : nonEmpty(rawAt)
           if (
             at !== undefined &&
             /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/u.test(at) &&
@@ -975,6 +980,9 @@ export async function settledFromRecords(
       const section = nonEmpty(raw.section)
       const phase = nonEmpty(raw.phase)
       if (raw.runId !== undefined && typeof raw.runId !== 'string') continue
+      // An explicitly supplied blank id is invalid, not an omitted field: the
+      // synthetic fallback applies only when the record has no runId.
+      if (raw.runId !== undefined && nonEmpty(raw.runId) === undefined) continue
       const suppliedRunId = nonEmpty(raw.runId)
       // A supplied identity with whitespace, punctuation, or a path shape is
       // malformed; the synthetic fallback applies only when it is omitted.
