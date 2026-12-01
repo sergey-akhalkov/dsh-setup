@@ -15146,7 +15146,7 @@ window.__ModuleLoader__.load({
       gap: 8px;
       box-sizing: border-box;
       width: 100%;
-      min-height: 44px;
+      min-height: 40px;
       padding: 4px 8px 4px 12px;
       border: 0;
       border-radius: var(--dsw-radius-md);
@@ -15164,6 +15164,7 @@ window.__ModuleLoader__.load({
       min-width: 0;
       overflow: hidden;
       font-size: 13px;
+      font-weight: 400;
       line-height: 18px;
       text-overflow: ellipsis;
       white-space: nowrap;
@@ -15172,7 +15173,7 @@ window.__ModuleLoader__.load({
       overflow: hidden;
       color: var(--dsw-alias-label-tertiary);
       font-size: 11px;
-      line-height: 16px;
+      line-height: 15px;
       text-overflow: ellipsis;
       white-space: nowrap;
     }
@@ -15190,10 +15191,10 @@ window.__ModuleLoader__.load({
       white-space: nowrap;
     }
      .dsh-wf-reviews-dot {
-      width: 7px;
-      height: 7px;
+      width: 6px;
+      height: 6px;
       flex: none;
-      margin: 0 6.5px;
+      margin: 0 7px;
       border-radius: 999px;
       background: currentColor;
       color: var(--dsw-alias-state-success-primary);
