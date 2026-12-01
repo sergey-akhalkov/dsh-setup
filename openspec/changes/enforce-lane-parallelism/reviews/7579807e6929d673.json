@@ -1,0 +1,16 @@
+{
+  "rule": "task-review",
+  "change": "enforce-lane-parallelism",
+  "scope": "task",
+  "taskId": "7579807e6929d673",
+  "digest": "2abac572b4e7cfa62914684de63653dd63cbd1cc2346d2881dede9afd1b86042",
+  "worktreeDigest": "105877a84e0ef512c2b65bc192710a58e8935caac933cff9e93ad27b65f52199",
+  "verdict": "PASS",
+  "findings": [],
+  "target": {
+    "provider": "spawn",
+    "model": "deepseek-flash",
+    "reasoningEffort": "max"
+  },
+  "time": "2026-12-01T20:36:42.696Z"
+}

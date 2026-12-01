@@ -11782,7 +11782,9 @@ describe('engine-owned gates', () => {
     // The worktree path is relative to the workspace, whose depth differs between
     // a developer checkout and CI; assert the command shape, not the prefix.
     expect(text).toContain('git worktree add ')
-    expect(text).toMatch(/git worktree add [^\n]*wt-auth-1-[0-9a-f]{8} -b lane-auth-1-[0-9a-f]{8} /u)
+    expect(text).toMatch(
+      /git worktree add [^\n]*wt-auth-1-[0-9a-f]{8} -b lane-auth-1-[0-9a-f]{8} /u,
+    )
     expect(text).toContain('Do not tick tasks.md')
     expect(text.indexOf('lane checkpoint before fan-out')).toBeLessThan(text.indexOf('subagent('))
   })
@@ -12235,8 +12237,13 @@ describe('engine-owned gates', () => {
     await gateWrite(host, 'src/app.ts')
     await host.emit('agent/turn-stopping', { agent: host.agent, turn: 1 })
     const text = steered(host)
+    // The old auth#1 tag matches neither the new position-1 Docs heading nor the
+    // moved Engine heading at position 2, so both stay unassigned and each steer
+    // call carries its own position's tag.
     expect(text).toContain('2. Docs (lane 2')
-    expect(text).not.toContain('1. Engine (lane 1')
+    expect(text).toContain('1. Engine (lane 1')
+    expect(text).toContain('lane-tag: auth#1')
+    expect(text).toContain('lane-tag: auth#2')
   })
 
   it('refuses a stale note and accepts a fresh one', async () => {
@@ -13296,7 +13303,7 @@ describe('lane root guard and liveness', { timeout: 120_000 }, () => {
     expect(steered(host)).not.toContain('lane assignment is missing')
   })
 
-  it('releases a bound-start reservation after a failed result and allows a retry', async () => {
+  it('releases an unbound launch on failure and keeps a bound start until the child exits', async () => {
     const workspace = await gitGateWorkspace()
     const host = await engineGateHost(
       workspace,
@@ -13309,29 +13316,70 @@ describe('lane root guard and liveness', { timeout: 120_000 }, () => {
         },
       },
     )
-    const first = await gateWorkerStart(host, {
-      description: 'lane-tag: auth#1. Take lane one.',
-      cwd: '../wt-retry',
-    })
-    expect(first.held).toMatchObject({ kind: 'continue' })
+    try {
+      execFileSync('git', ['worktree', 'add', '../wt-retry', '-b', 'wt-retry'], {
+        cwd: workspace,
+        stdio: 'ignore',
+      })
+    } catch {
+      // An existing sibling worktree is reused.
+    }
+    // A launch that never emitted a start releases its root on the failed result.
+    const unbound = await gatePreExecute(
+      host,
+      { description: 'lane-tag: auth#1. Take lane one.', cwd: '../wt-retry' },
+      'call-unbound',
+    )
+    expect(unbound).toMatchObject({ kind: 'continue' })
     await host.emit(
       'tools/result',
       {
         agent: host.agent,
-        callId: first.callId,
+        callId: 'call-unbound',
         name: 'subagent',
         arguments: { description: 'lane-tag: auth#1. Take lane one.', cwd: '../wt-retry' },
       },
       { isError: true, content: [{ type: 'text', text: 'the child could not start' }] },
     )
-    // The failed-result listener releases asynchronously; a real retry happens
-    // in a later step, so let the release settle.
     await new Promise((resolve) => setTimeout(resolve, 100))
-    const retry = await gateWorkerStart(host, {
+    const retried = await gateWorkerStart(host, {
       description: 'lane-tag: auth#1. Take lane one.',
       cwd: '../wt-retry',
     })
-    expect(retry.held).toMatchObject({ kind: 'continue' })
+    expect(retried.held).toMatchObject({ kind: 'continue' })
+    // A bound start keeps its root: a later failed result assigns nothing but
+    // releases no reservation until the child's scoped exit.
+    await host.emit(
+      'tools/result',
+      {
+        agent: host.agent,
+        callId: retried.callId,
+        name: 'subagent',
+        arguments: { description: 'lane-tag: auth#1. Take lane one.', cwd: '../wt-retry' },
+      },
+      { isError: true, content: [{ type: 'text', text: 'the child could not start' }] },
+    )
+    await new Promise((resolve) => setTimeout(resolve, 100))
+    const denied = await gatePreExecute(
+      host,
+      { description: 'lane-tag: auth#1. Take lane one.', cwd: '../wt-retry' },
+      'call-denied',
+    )
+    expect(denied).toMatchObject({ kind: 'deny' })
+    host.emitAgent('subagent/end', {
+      runId: `run-${retried.callId}`,
+      provider: 'spawn',
+      id: retried.child,
+      local: true,
+      stopReason: 'completed',
+    })
+    await new Promise((resolve) => setTimeout(resolve, 250))
+    const afterExit = await gatePreExecute(
+      host,
+      { description: 'lane-tag: auth#1. Take lane one.', cwd: '../wt-retry' },
+      'call-after-exit',
+    )
+    expect(afterExit).toMatchObject({ kind: 'continue' })
   })
 })
 

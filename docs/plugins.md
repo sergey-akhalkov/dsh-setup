@@ -487,9 +487,9 @@ complete; a human-message-per-episode count is not reported because the episode 
 constant.
 
 **Checkpoint plan metrics.** The checkpoint extraction keeps only the plan's metadata: the lane
-count, the blocked-lane count, the computed parallel flag (two runnable lanes with different owners
-and non-overlapping scopes; a `resource:` scope compares exactly), the bottleneck action and age,
-and whether the remedy was matched before the next checkpoint. The report derives four counters
+count, the blocked-lane count, the computed parallel flag (any runnable non-lead lane outside a
+`resource:` group), the bottleneck action and age, and whether the remedy was matched before the next
+checkpoint. The report derives four counters
 from it: parallel share (checkpoints whose plan computes parallel work over the window's
 checkpoints), blocked-lane rate (blocked lanes over all lanes), remedy resolution (resolved
 `continue` checkpoints over `continue` checkpoints; evidence completed after the window cutoff is

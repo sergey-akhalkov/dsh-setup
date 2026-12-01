@@ -972,6 +972,29 @@ describe('the owned lane-assignment gate', () => {
       session: 'session-1',
     })
     expect(gated.lanes?.map((lane) => lane.n)).toEqual([1, 2])
+    // A final `serial` heading without a resource is gated work, not the tail.
+    const bare = await workspace(
+      `# Tasks
+
+## 1. Engine (owns \`src/**\`)
+
+- [ ] 1.1 Engine task
+
+## 2. Wrap-up (serial, owns \`notes/**\`)
+
+- [ ] 2.1 Wrap up
+`,
+    )
+    const bareEnd = await evaluateOwnedLaneGate({
+      workspace: bare,
+      change: 'change-a',
+      calls: implementation,
+      turn: 1,
+      codeChanged: true,
+      session: 'session-1',
+      retainedTicks: [taskIdOf('Engine task')],
+    })
+    expect(bareEnd.lanes?.map((lane) => lane.n)).toEqual([2])
   })
 
   it('never serializes a lane from a longer resource name', async () => {
@@ -1135,6 +1158,52 @@ describe('the owned lane-assignment gate', () => {
       runGit,
     })
     expect(reopened.lanes?.map((lane) => lane.n)).toEqual([1])
+  })
+
+  it('ends a serial decision when its unfinished peer drops the shared resource', async () => {
+    const plan = `# Tasks
+
+## 1. Engine (owns \`src/**\`, \`resource:stand\`)
+
+- [ ] 1.1 Engine task
+
+## 2. Docs (owns \`docs/**\`, \`resource:stand\`)
+
+- [ ] 2.1 Doc task
+`
+    const root = await workspace(plan)
+    const runGit = fakeGit(() => IMPLEMENTATION_STATUS, root)
+    await writeProgressNote(
+      root,
+      {
+        change: 'change-a',
+        task: '1.1 Engine task',
+        status: 'in-progress',
+        reason: 'serial on resource:stand',
+      },
+      { runGit, session: 'session-1' },
+    )
+    const lanes = async (): Promise<number[] | undefined> =>
+      (
+        await evaluateOwnedLaneGate({
+          workspace: root,
+          change: 'change-a',
+          calls: implementation,
+          turn: 1,
+          codeChanged: true,
+          session: 'session-1',
+          runGit,
+        })
+      ).lanes?.map((lane) => lane.n)
+    // The note serializes lane 1 only while lane 2 names the resource.
+    expect(await lanes()).toEqual([2])
+    // The unfinished peer drops the resource: the note decides nothing.
+    await writeFile(
+      join(root, 'openspec', 'changes', 'change-a', 'tasks.md'),
+      plan.replace('`docs/**`, `resource:stand`', '`docs/**`'),
+      'utf8',
+    )
+    expect(await lanes()).toEqual([1, 2])
   })
 
   it('does not treat a serial note without a shared resource as serial', async () => {

@@ -26,9 +26,10 @@ time.
   offers only remedies it can observe — merge overlapping headings or name a shared `resource:`. It
   MUST NOT print a `blockedBy` remedy; the checkpoint gate owns that.
 - **Serial tail**: a `serial` heading is the plan tail only when it is the last level-2 heading and
-  names a `resource:` entry; it is excluded while another non-serial lane is assigned or current, and
-  becomes eligible when those lanes complete. A middle `serial` heading, or one without a resource,
-  stays gated. A stored serial note is revalidated against current peers.
+  names a `resource:` entry; it is excluded while any earlier non-serial lane still has unchecked
+  tasks, including one whose child exited unfinished, and becomes eligible when those lanes complete.
+  A middle `serial` heading, or one without a resource, stays gated. A stored serial note is
+  revalidated against current peers.
 - **Worktree per writer**: a checkpoint lane carries `mode: read | write` (default write); a
   `tasks.md` heading is write-scoped unless it names `mode: read`. A write lane, including one whose
   only output is a new file, gets a distinct worktree root; a read lane may share the lead's root. The
@@ -38,9 +39,11 @@ time.
   (title, owned paths, change key); an exited worker or a renamed heading at the same position is
   unassigned. An earlier live start satisfies the lane assignment only; the accepted `worker_start`
   remedy still requires its own start after the checkpoint.
-- **Current lane evidence**: a lane is current when the session ticked it, a running lead-owned
-  checkpoint lane has the same scope, or a progress note names it. A mid-task close before the first
-  tick does not force the lead to dispatch its own lane.
+- **Current lane evidence**: the gate selects at most one current lead lane. A running lead-owned
+  checkpoint lane with the same scope wins over the turn's ticks; otherwise the most recent tick in
+  the turn selects the one current lane. A progress note names the current lane only while its
+  matching checkpoint lane is lead-owned, and never makes a worker-owned lane current. A mid-task
+  close before the first tick does not force the lead to dispatch its own lane.
 - **Explicitly not included**: the engine starting a worker by itself, a new gate tool, a runtime
   dependency between the two plugins, a behavior change to review lanes or the stand runbook, and a
   worktree for a `mode: read` lane.

@@ -46,8 +46,9 @@ invoked.
 The working contract asks for a written plan and the user's nod before the first edit when a request
 touches more than one file or its cause is not yet known. For a multi-file or multi-step task the
 plan names its independent lanes, their owners, and scopes before the first edit and is refreshed at
-each checkpoint: each independent lane gets a worker, or the plan states the serial form as data, a
-shared scope or a single owner, not a serial-reason sentence. The always-on default stays one agent;
+each checkpoint: each independent lane gets a tagged worker; a single owner is at most one runnable
+lead lane, and the serial form is a shared `resource:` group, not a serial-reason sentence. The
+always-on default stays one agent;
 only an independent lane gets a worker, and a fresh context verifies rather than repeats the work.
 The rationale is cost: a wrong assumption caught in a paragraph costs a sentence to fix, and caught
 after the edits it costs a refactor plus a re-review. A single localized fix is exempt because
@@ -68,7 +69,7 @@ were written, a worker for one of them "if they are independent", serial otherwi
 advice, not an obligation; the close-time lane and remedy rules stay the only enforcement. Every
 checkpoint carries the lane plan, the current `bottleneck` with its owner and blocking lanes, its
 remedy, and the `next` action: independent lanes start a worker before the turn closes, integrated in
-the main agent, and serial work is a shared scope or a single owner. The remedy is executed before
+the main agent, and serial work is a shared `resource:` group. The remedy is executed before
 the close and the plugin checks for it; a bottleneck that survives a second checkpoint needs a route
 change (a new owner, a changed blocking lane, or a user decision), not another wait. A long run thus
 keeps surfacing what stands between the agent and done instead of waiting for the turn to end.

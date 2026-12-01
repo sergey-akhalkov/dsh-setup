@@ -306,8 +306,9 @@ The Host registers one `work_checkpoint` tool with these fields:
 - `outcome`: `done` or `continue`;
 - `verified`: a list of verified facts (optional);
 - `lanes`: the lane plan, required for `continue`: each lane has a unique `id`, an `owner`, at least
-  one `scope` entry (a path, or a `resource:` entry for one shared resource), a `state` of `running`,
-  `blocked`, or `done`, and optional `blockedBy` lane ids. At most 8 lanes;
+  one `scope` entry (a path, or a `resource:` entry for one shared resource), a `mode` of `read` or
+  `write` (default `write`), a `state` of `running`, `blocked`, or `done`, and optional `blockedBy`
+  lane ids. At most 8 lanes;
 - `bottleneck`: the current bottleneck, required for `continue`: `id`, `owner`, `action` of
   `worker_start`, `lead_action`, or `user_decision`, the `blockingLanes` ids, and, for `lead_action`,
   the `targets` it edits. When `owner` is not `lead`, the tool refuses `lead_action` while a
@@ -462,17 +463,19 @@ A live worker started before the close still satisfies its lane when its tag and
 a worker-start remedy recorded as the checkpoint's bottleneck is separate and needs a later start
 whose serialized arguments contain the full checkpoint id.
 
-Two lanes are parallel when both are runnable, they have different owners, and their scopes do not
-overlap. A lane is runnable when its state is `running` and every lane in `blockedBy` is `done`. Scope
+At most one runnable lane may be owned by `lead`, and every other independent runnable lane needs its
+own tagged worker. A lane is runnable when its state is `running` and every lane in `blockedBy` is
+`done`. A `mode: write` lane (the default, including one whose only output is a new file) needs its
+own sibling Git worktree root, while a `mode: read` lane may share the lead root. Scope
 overlap is compared by path component, case-insensitively and with `\` and `/` unified, so `src` and
 `src2` are disjoint; dot segments resolve, so `src/./a.ts` and `src/a.ts` are the same path, and
 `../..` still contains `src`. A relative scope is resolved against the workspace first, so `src` and
 `/ws/src` are the same location. A `resource:` entry matches
 exactly, so two lanes sharing `resource:live-stand` are serial by construction; a path-valued or
-redacted resource value is not an identifier and never serializes. A shared named resource is the
-serial grouping; one lead lane is a limit, not a serial group, and every independent runnable worker
-lane still needs its own live assignment. Overlapping writes are merged into one lane or ordered with
-`blockedBy`, never dispatched as parallel work.
+redacted resource value is not an identifier and never serializes. A shared named `resource:` group is
+the only serial form; one lead lane is a limit, not a serial group, and every independent runnable
+worker lane still needs its own live assignment. Overlapping writes are merged into one lane or
+ordered with `blockedBy`, never dispatched as parallel work.
 
 A failed worker start, an untagged worker start, and a start that matches neither a lane tag nor the
 bottleneck's checkpoint id do not satisfy the gate. Each unsatisfied close steers with the checkpoint
