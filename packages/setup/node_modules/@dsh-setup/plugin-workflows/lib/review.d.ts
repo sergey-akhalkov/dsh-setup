@@ -315,6 +315,14 @@ export declare function renderReviewPrompt(input: ReviewPromptInput): string;
  * the prior findings, or the diff, so two units cannot collapse to the same
  * generic prefix before the cap.
  */
+/** Match a workspace path case-insensitively with either slash at each separator. */
+export declare function workspacePattern(workspace: string): RegExp;
+/**
+ * The preview for a review assignment: its rule, change, scope, and the unit's
+ * identifying fields before the cap. It deliberately omits the instruction body,
+ * the prior findings, or the diff, so two units cannot collapse to the same
+ * generic prefix before the cap.
+ */
 export declare function renderReviewPreview(input: ReviewPromptInput, attempt?: number, workspace?: string): string;
 /** The per-scope digest lives with the evidence verifier; kept importable here. */
 export { reviewDigest } from './evidence.js';

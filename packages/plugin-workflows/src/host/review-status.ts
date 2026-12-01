@@ -13,7 +13,7 @@ import {
   type TaskLine,
 } from './parity.js'
 import { localRecordError } from './projection.js'
-import { concentratedFindingClasses, sanitizeReviewText } from './review.js'
+import { concentratedFindingClasses, sanitizeReviewText, workspacePattern } from './review.js'
 import { RUN_ID, type WorkflowRun } from './runs.js'
 import { sectionRecordId, taskOf } from './tasks.js'
 import type { ReviewLiveness } from './tools.js'
@@ -546,14 +546,10 @@ function unitOf(step: Step): ReviewLiveEntry['unit'] {
  */
 export function redactReviewLabel(text: string, workspace: string): string | undefined {
   const root = workspace.replaceAll('\\', '/').replace(/\/+$/u, '')
-  // Windows paths match case-insensitively and in either slash style.
-  const escapePattern = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&')
+  // Windows paths match case-insensitively with either slash at each separator.
+  const pattern = workspace === '' ? undefined : workspacePattern(workspace)
   let safe = text
-  if (workspace !== '') {
-    for (const variant of new Set([workspace, root])) {
-      safe = safe.replace(new RegExp(escapePattern(variant), 'giu'), '[path]')
-    }
-  }
+  if (pattern !== undefined) safe = safe.replace(pattern, '[path]')
   safe = safe
     .replace(/\b[A-Za-z]:[\\/][^\s"'<>|]*/gu, '[path]')
     .replace(/\\\\[^\s"'<>|]+/gu, '[path]')
@@ -575,14 +571,10 @@ export function sanitizeReviewTextForWorkspace(
   maximum = 2_000,
 ): string {
   const root = workspace.replaceAll('\\', '/').replace(/\/+$/u, '')
-  // Windows paths match case-insensitively and in either slash style.
-  const escapePattern = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&')
+  // Windows paths match case-insensitively with either slash at each separator.
+  const pattern = workspace === '' ? undefined : workspacePattern(workspace)
   let safe = text
-  if (workspace !== '') {
-    for (const variant of new Set([workspace, root])) {
-      safe = safe.replace(new RegExp(escapePattern(variant), 'giu'), '[path]')
-    }
-  }
+  if (pattern !== undefined) safe = safe.replace(pattern, '[path]')
   return sanitizeReviewText(safe, maximum)
 }
 

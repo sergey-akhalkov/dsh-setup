@@ -1943,7 +1943,8 @@ describe('review record store', () => {
     // lowercase, forward-slash spelling.
     const backslash = String.fromCharCode(92)
     const workspace = ['D:', 'Team Projects', 'PrivateRepo'].join(backslash)
-    const written = workspace.toLowerCase().replaceAll(backslash, '/')
+    // The task text mixes separators and casing.
+    const written = ('D:' + backslash + 'Team Projects/PrivateRepo').toLowerCase()
     const workspaceTask = renderReviewPreview(
       {
         ...common,

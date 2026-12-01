@@ -7,7 +7,7 @@ import { isInside } from './fs-change.js';
 import { SESSION_ID } from './involvement.js';
 import { checkedTaskLines, portableTaskReview, reviewerBinding, } from './parity.js';
 import { localRecordError } from './projection.js';
-import { concentratedFindingClasses, sanitizeReviewText } from './review.js';
+import { concentratedFindingClasses, sanitizeReviewText, workspacePattern } from './review.js';
 import { RUN_ID } from './runs.js';
 import { sectionRecordId, taskOf } from './tasks.js';
 /**
@@ -308,14 +308,11 @@ function unitOf(step) {
  */
 export function redactReviewLabel(text, workspace) {
     const root = workspace.replaceAll('\\', '/').replace(/\/+$/u, '');
-    // Windows paths match case-insensitively and in either slash style.
-    const escapePattern = (text) => text.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&');
+    // Windows paths match case-insensitively with either slash at each separator.
+    const pattern = workspace === '' ? undefined : workspacePattern(workspace);
     let safe = text;
-    if (workspace !== '') {
-        for (const variant of new Set([workspace, root])) {
-            safe = safe.replace(new RegExp(escapePattern(variant), 'giu'), '[path]');
-        }
-    }
+    if (pattern !== undefined)
+        safe = safe.replace(pattern, '[path]');
     safe = safe
         .replace(/\b[A-Za-z]:[\\/][^\s"'<>|]*/gu, '[path]')
         .replace(/\\\\[^\s"'<>|]+/gu, '[path]');
@@ -332,14 +329,11 @@ export function redactReviewLabel(text, workspace) {
  */
 export function sanitizeReviewTextForWorkspace(text, workspace, maximum = 2_000) {
     const root = workspace.replaceAll('\\', '/').replace(/\/+$/u, '');
-    // Windows paths match case-insensitively and in either slash style.
-    const escapePattern = (text) => text.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&');
+    // Windows paths match case-insensitively with either slash at each separator.
+    const pattern = workspace === '' ? undefined : workspacePattern(workspace);
     let safe = text;
-    if (workspace !== '') {
-        for (const variant of new Set([workspace, root])) {
-            safe = safe.replace(new RegExp(escapePattern(variant), 'giu'), '[path]');
-        }
-    }
+    if (pattern !== undefined)
+        safe = safe.replace(pattern, '[path]');
     return sanitizeReviewText(safe, maximum);
 }
 /** The stable unit key a run's context names: a section hash or one task id. */

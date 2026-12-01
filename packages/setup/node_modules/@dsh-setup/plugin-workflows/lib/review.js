@@ -774,20 +774,28 @@ export function renderReviewPrompt(input) {
  * the prior findings, or the diff, so two units cannot collapse to the same
  * generic prefix before the cap.
  */
+/** Match a workspace path case-insensitively with either slash at each separator. */
+export function workspacePattern(workspace) {
+    const escapePattern = (text) => text.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&');
+    const parts = workspace
+        .replace(/[\\/]+/gu, '\u0000')
+        .split('\u0000')
+        .filter((part) => part !== '');
+    const body = parts.map((part) => escapePattern(part)).join('[\\\\/]+');
+    return new RegExp(body === '' ? escapePattern(workspace) : body, 'giu');
+}
+/**
+ * The preview for a review assignment: its rule, change, scope, and the unit's
+ * identifying fields before the cap. It deliberately omits the instruction body,
+ * the prior findings, or the diff, so two units cannot collapse to the same
+ * generic prefix before the cap.
+ */
 export function renderReviewPreview(input, attempt = 1, workspace = '') {
     // The exact workspace is replaced before the generic redaction: a path with a
     // space would otherwise be split and leave its directory names in the preview.
     // Windows paths match case-insensitively and in either slash style.
     const escapePattern = (text) => text.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&');
-    const redacted = (text) => {
-        if (workspace === '')
-            return text;
-        let safe = text;
-        for (const variant of new Set([workspace, workspace.replaceAll('\\', '/')])) {
-            safe = safe.replace(new RegExp(escapePattern(variant), 'giu'), '[path]');
-        }
-        return safe;
-    };
+    const redacted = (text) => workspace === '' ? text : text.replace(workspacePattern(workspace), '[path]');
     const lines = [`Rule: ${input.rule}`, `Change: ${input.change}`, `Scope: ${input.scope}`];
     if (input.phase !== undefined)
         lines.push(`Phase: ${input.phase}`);
