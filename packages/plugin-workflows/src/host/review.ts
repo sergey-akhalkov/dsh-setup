@@ -1397,6 +1397,8 @@ export interface ReviewRunResult {
   readonly discarded?: boolean
   /** The portable approval files this publication actually wrote. */
   readonly approvalPaths?: readonly string[]
+  /** The publication time stamped into those approvals. */
+  readonly approvalTime?: string
 }
 
 /**
@@ -2885,6 +2887,7 @@ export async function publishReviewOutcome(
   if (superseded !== undefined) return superseded
   // The approvals this publication writes, so a later fence removes only them.
   let approvalPaths: string[] | undefined
+  let approvalTime: string | undefined
   if (input.cancelled?.() === true) {
     return {
       run: settleStep(input.run, input.step.id, 'failed', {
@@ -2975,7 +2978,9 @@ export async function publishReviewOutcome(
         // Keep the approvals already written so a later fence can roll them back.
         return {
           ...failure,
-          ...(writtenApprovals.length === 0 ? {} : { approvalPaths: writtenApprovals }),
+          ...(writtenApprovals.length === 0
+            ? {}
+            : { approvalPaths: writtenApprovals, approvalTime: published.time }),
         }
       }
       writtenApprovals.push(portableApprovalPath(published.change, taskId))
@@ -2984,6 +2989,7 @@ export async function publishReviewOutcome(
       // The result names what this publication wrote: a later fence removes only
       // these approvals, never another run's same-digest file.
       approvalPaths = writtenApprovals
+      approvalTime = published.time
     }
   }
   const writeLocal =
@@ -3000,7 +3006,9 @@ export async function publishReviewOutcome(
       error: local.error,
       // A discarded publication still names what it wrote, so cleanup can roll
       // back the portable approval it left behind.
-      ...(approvalPaths === undefined ? {} : { approvalPaths }),
+      ...(approvalPaths === undefined
+        ? {}
+        : { approvalPaths, ...(approvalTime === undefined ? {} : { approvalTime }) }),
     }
   }
   const settled = await settleFromRecord(input, published, local.path, now)
@@ -3014,6 +3022,7 @@ export async function publishReviewOutcome(
       ? {}
       : { record: settled.settled.record, recordPath: settled.settled.recordPath }),
     ...(approvalPaths === undefined ? {} : { approvalPaths }),
+    ...(approvalTime === undefined ? {} : { approvalTime }),
   }
 }
 

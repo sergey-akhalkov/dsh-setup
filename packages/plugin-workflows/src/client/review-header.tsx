@@ -151,7 +151,7 @@ export function ReviewsControl(props: {
     // viewport: take the side that has room, then clamp inside the viewport.
     const placeBelow = preferBelow
       ? roomBelow > 0 || roomAbove <= 0
-      : roomAbove > 0 || roomBelow <= 0
+      : roomBelow > 0 && roomAbove <= 0
     const maxHeight = Math.max(0, Math.min(menuHeight, placeBelow ? roomBelow : roomAbove))
     const top = Math.max(
       margin,

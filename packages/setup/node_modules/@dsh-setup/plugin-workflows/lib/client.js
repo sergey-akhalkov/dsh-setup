@@ -14582,7 +14582,7 @@ window.__ModuleLoader__.load({
         const roomAbove = above - margin;
         const menuHeight = Math.min(480, viewportHeight - margin * 2);
         const preferBelow = roomBelow >= Math.min(240, roomAbove) || roomAbove < 160;
-        const placeBelow = preferBelow ? roomBelow > 0 || roomAbove <= 0 : roomAbove > 0 || roomBelow <= 0;
+        const placeBelow = preferBelow ? roomBelow > 0 || roomAbove <= 0 : roomBelow > 0 && roomAbove <= 0;
         const maxHeight = Math.max(0, Math.min(menuHeight, placeBelow ? roomBelow : roomAbove));
         const top = Math.max(
           margin,

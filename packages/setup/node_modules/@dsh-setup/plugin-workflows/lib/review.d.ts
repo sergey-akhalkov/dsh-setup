@@ -418,6 +418,8 @@ export interface ReviewRunResult {
     readonly discarded?: boolean;
     /** The portable approval files this publication actually wrote. */
     readonly approvalPaths?: readonly string[];
+    /** The publication time stamped into those approvals. */
+    readonly approvalTime?: string;
 }
 /**
  * The authoritative record fingerprint captured immediately before a review's

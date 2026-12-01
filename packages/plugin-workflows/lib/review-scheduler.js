@@ -106,7 +106,8 @@ export class ReviewScheduler {
         const entry = this.admitted.get(runId);
         if (entry === undefined)
             return;
-        void this.discardFencedRecord(entry, this.attemptApprovals.get(runId) ?? []);
+        const written = this.attemptApprovals.get(runId);
+        void this.discardFencedRecord(entry, written?.paths ?? [], written?.time);
         if (entry.started)
             return;
         void this.queue.cancel(entry.file.id).catch(() => undefined);
@@ -130,12 +131,12 @@ export class ReviewScheduler {
         return next;
     }
     /** Remove a PASS record/approval a fenced settlement must not leave behind. */
-    async discardFencedRecord(entry, approvalPaths = []) {
+    async discardFencedRecord(entry, approvalPaths = [], approvalTime) {
         await this.withRecordLock(this.recordKey(entry), async () => {
-            await this.discardFencedRecordUnlocked(entry, approvalPaths);
+            await this.discardFencedRecordUnlocked(entry, approvalPaths, approvalTime);
         });
     }
-    async discardFencedRecordUnlocked(entry, approvalPaths = []) {
+    async discardFencedRecordUnlocked(entry, approvalPaths = [], approvalTime) {
         // The publisher may write a store that differs from the workflow id: a
         // change-intake run publishes into the spec-review store.
         const store = reviewStoreOf(entry.request.definition, entry.request.step);
@@ -156,7 +157,7 @@ export class ReviewScheduler {
                     : { artifactDigest: entry.request.prepared.artifactDigest }),
             })
             : sectionReviewDigest(section, entry.request.prepared.artifactDigest ?? entry.request.prepared.specDigest, entry.request.prepared.tree);
-        const removeIfOwned = async (relative, requireRunId) => {
+        const removeIfOwned = async (relative, requireRunId, expectedTime) => {
             // Never follow a linked ancestor outside the workspace, and never remove
             // a record published by another digest or by another run.
             const target = await containedRecordTarget(entry.workspace, relative).catch(() => undefined);
@@ -167,10 +168,12 @@ export class ReviewScheduler {
                 return;
             let digest;
             let runId;
+            let approvedAt;
             try {
                 const parsed = JSON.parse(raw);
                 digest = typeof parsed.digest === 'string' ? parsed.digest : undefined;
                 runId = typeof parsed.runId === 'string' ? parsed.runId : undefined;
+                approvedAt = typeof parsed.time === 'string' ? parsed.time : undefined;
             }
             catch {
                 return;
@@ -179,12 +182,14 @@ export class ReviewScheduler {
                 return;
             if (requireRunId && runId !== entry.run.id)
                 return;
+            if (expectedTime !== undefined && approvedAt !== expectedTime)
+                return;
             await unlink(target).catch(() => undefined);
         };
         await removeIfOwned(`.dsh/workflows/records/${store}/${entry.change}/${suffix}`, true);
         // Remove only the portable approvals this very publication wrote.
         for (const relative of approvalPaths)
-            await removeIfOwned(relative, false);
+            await removeIfOwned(relative, false, approvalTime);
     }
     /** The live review of this workflow run, regardless of current input changes. */
     liveRunById(runId) {
@@ -329,7 +334,8 @@ export class ReviewScheduler {
                 if (fenced) {
                     // A fence that lands during the final queue write never reached the
                     // publish cleanup: remove only the approvals this attempt wrote.
-                    void this.discardFencedRecord(entry, this.attemptApprovals.get(entry.run.id) ?? []);
+                    const written = this.attemptApprovals.get(entry.run.id);
+                    void this.discardFencedRecord(entry, written?.paths ?? [], written?.time);
                 }
                 this.attemptApprovals.delete(entry.run.id);
                 const settled = fenced ? undefined : this.lastSettled.get(entry.run.id);
@@ -894,12 +900,12 @@ export class ReviewScheduler {
         // A failed publication wrote no local record: roll back the approvals it
         // did write so a failed review never satisfies the archive gate.
         if (result.recordPath === undefined && (result.approvalPaths?.length ?? 0) > 0) {
-            await this.discardFencedRecord(entry, result.approvalPaths);
+            await this.discardFencedRecord(entry, result.approvalPaths, result.approvalTime);
         }
         // The fence can land while the record is being verified/written; remove
         // any surviving PASS for the settled run before reporting completion.
         if (this.fenced.has(entry.run.id)) {
-            await this.discardFencedRecord(entry, result.approvalPaths);
+            await this.discardFencedRecord(entry, result.approvalPaths, result.approvalTime);
             await this.queue.complete(entry, 'discarded');
             return;
         }
@@ -964,7 +970,10 @@ export class ReviewScheduler {
                 : 'failed';
         this.rememberSettled(entry, state, result, new Date(now).toISOString());
         if (result.approvalPaths !== undefined) {
-            this.attemptApprovals.set(entry.run.id, result.approvalPaths);
+            this.attemptApprovals.set(entry.run.id, {
+                paths: result.approvalPaths,
+                ...(result.approvalTime === undefined ? {} : { time: result.approvalTime }),
+            });
         }
         return result;
     }

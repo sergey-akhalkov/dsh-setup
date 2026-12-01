@@ -2156,6 +2156,7 @@ export async function publishReviewOutcome(input, outcome, now = input.now ?? Da
         return superseded;
     // The approvals this publication writes, so a later fence removes only them.
     let approvalPaths;
+    let approvalTime;
     if (input.cancelled?.() === true) {
         return {
             run: settleStep(input.run, input.step.id, 'failed', {
@@ -2221,7 +2222,9 @@ export async function publishReviewOutcome(input, outcome, now = input.now ?? Da
                 // Keep the approvals already written so a later fence can roll them back.
                 return {
                     ...failure,
-                    ...(writtenApprovals.length === 0 ? {} : { approvalPaths: writtenApprovals }),
+                    ...(writtenApprovals.length === 0
+                        ? {}
+                        : { approvalPaths: writtenApprovals, approvalTime: published.time }),
                 };
             }
             writtenApprovals.push(portableApprovalPath(published.change, taskId));
@@ -2230,6 +2233,7 @@ export async function publishReviewOutcome(input, outcome, now = input.now ?? Da
             // The result names what this publication wrote: a later fence removes only
             // these approvals, never another run's same-digest file.
             approvalPaths = writtenApprovals;
+            approvalTime = published.time;
         }
     }
     const writeLocal = input.writeLocal ??
@@ -2244,7 +2248,9 @@ export async function publishReviewOutcome(input, outcome, now = input.now ?? Da
             error: local.error,
             // A discarded publication still names what it wrote, so cleanup can roll
             // back the portable approval it left behind.
-            ...(approvalPaths === undefined ? {} : { approvalPaths }),
+            ...(approvalPaths === undefined
+                ? {}
+                : { approvalPaths, ...(approvalTime === undefined ? {} : { approvalTime }) }),
         };
     }
     const settled = await settleFromRecord(input, published, local.path, now);
@@ -2258,6 +2264,7 @@ export async function publishReviewOutcome(input, outcome, now = input.now ?? Da
             ? {}
             : { record: settled.settled.record, recordPath: settled.settled.recordPath }),
         ...(approvalPaths === undefined ? {} : { approvalPaths }),
+        ...(approvalTime === undefined ? {} : { approvalTime }),
     };
 }
 /**
