@@ -813,7 +813,9 @@ export function renderReviewPreview(input, attempt = 1, workspace = '') {
         lines.push(`Covered tasks: ${String(input.section.covered.length)}`);
     }
     lines.push(`Digest: ${input.digest}`);
-    lines.push(`Review key: ${reviewUnitKey(input)}`);
+    // The section key can be a shortened heading; the stable record id never
+    // carries a workspace path fragment past the redaction.
+    lines.push(`Review key: ${input.section !== undefined ? input.section.recordId : reviewUnitKey(input)}`);
     lines.push(`Attempt: ${String(Math.max(1, attempt))}`);
     lines.push(input.snapshot
         ? 'Reviewed state: a frozen worktree snapshot taken when the review started'

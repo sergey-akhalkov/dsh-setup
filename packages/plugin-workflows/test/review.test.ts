@@ -1981,6 +1981,26 @@ describe('review record store', () => {
     expect(keyed).toContain('[path]')
     expect(keyed).not.toContain('PrivateRepo')
     expect(keyed).not.toContain('privaterepo')
+    // A long heading key is shortened before the preview; the review key uses
+    // the section record id, so a cut-through path cannot leak its tail.
+    const longKey = `${'x'.repeat(130)}-D:${backslash}Team Projects/PrivateRepo/work`
+    const longKeyed = renderReviewPreview(
+      {
+        ...common,
+        scope: 'task',
+        section: {
+          key: longKey,
+          title: 'Section',
+          recordId: 'e'.repeat(16),
+          covered: [],
+          unchecked: [],
+        },
+      },
+      1,
+      workspace,
+    )
+    expect(longKeyed).not.toContain('PrivateRepo')
+    expect(longKeyed).toContain('e'.repeat(16))
   })
 
   it('keeps the same unit key across two rounds at different digests', async () => {
