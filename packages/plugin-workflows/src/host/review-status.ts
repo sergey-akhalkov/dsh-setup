@@ -948,6 +948,14 @@ export async function settledFromRecords(
       const section = nonEmpty(raw.section)
       const phase = nonEmpty(raw.phase)
       const suppliedRunId = nonEmpty(raw.runId)
+      // A supplied identity with whitespace or a path shape is malformed; the
+      // synthetic fallback applies only when the record omits it entirely.
+      if (
+        suppliedRunId !== undefined &&
+        (/\s/u.test(suppliedRunId) || !validReviewIdentity(suppliedRunId))
+      ) {
+        continue
+      }
       const runId =
         suppliedRunId ?? `record:${key}:${change}:${phase ?? ''}:${taskId ?? section ?? ''}`
       if (!validReviewIdentity(runId)) continue

@@ -828,6 +828,16 @@ describe('retained review selection and disk safety', () => {
       findings: [null],
     })
     await writeArtifact(workspace, '.dsh/workflows/records/spec-review/broken/spec.json', '{')
+    // A supplied run id with whitespace is malformed; only the valid row stays.
+    await writeJson(
+      workspace,
+      '.dsh/workflows/records/spec-review/spaced/spec.json',
+      recordValue('e'.repeat(64), {
+        change: 'spaced',
+        runId: 'invalid run',
+        session: 'session-1',
+      }),
+    )
     const entries = await settledFromRecords(workspace, shipped)
     expect(entries.map((entry) => entry.runId)).toEqual(['run-valid'])
   })
