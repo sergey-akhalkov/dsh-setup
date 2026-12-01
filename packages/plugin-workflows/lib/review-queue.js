@@ -644,7 +644,9 @@ export class ReviewQueue {
             entry.run.file.detail = detail;
         await this.persistNow(entry.run);
         try {
-            this.hooks.settled(entry.run, state);
+            // Await the settlement observer: a fenced rollback still needs its staged
+            // backup, so completion must not release it early.
+            await this.hooks.settled(entry.run, state);
         }
         catch {
             // The observer is a seam; it must not change queue cleanup.
