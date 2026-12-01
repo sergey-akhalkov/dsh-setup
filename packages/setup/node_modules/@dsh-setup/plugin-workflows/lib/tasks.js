@@ -102,9 +102,10 @@ export function taskLanes(markdown) {
             const owned = [];
             const resources = [];
             let mode = 'write';
-            // The ownership clause is a parenthesized group whose `owns` keyword sits
-            // outside backticks; a keyword inside a filename or a trailing prose verb
-            // never moves the path list. Without a group, `owns` must lead a token.
+            // The ownership clause is the parenthesized group whose keyword sits
+            // outside backticks and introduces the list (optional "files:" then a
+            // backticked filename). Prose such as "formerly owned by X", a trailing
+            // verb, and a bare "own" never move the path list.
             const outsideBackticks = (text, at) => {
                 const before = text.slice(0, at).split('`').length - 1;
                 return before % 2 === 0;

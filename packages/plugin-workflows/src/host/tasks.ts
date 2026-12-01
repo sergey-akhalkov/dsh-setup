@@ -165,9 +165,10 @@ export function taskLanes(markdown: string): TaskLaneView[] {
       const owned: string[] = []
       const resources: string[] = []
       let mode: TaskLaneMode = 'write'
-      // The ownership clause is a parenthesized group whose `owns` keyword sits
-      // outside backticks; a keyword inside a filename or a trailing prose verb
-      // never moves the path list. Without a group, `owns` must lead a token.
+      // The ownership clause is the parenthesized group whose keyword sits
+      // outside backticks and introduces the list (optional "files:" then a
+      // backticked filename). Prose such as "formerly owned by X", a trailing
+      // verb, and a bare "own" never move the path list.
       const outsideBackticks = (text: string, at: number): boolean => {
         const before = text.slice(0, at).split('`').length - 1
         return before % 2 === 0
@@ -203,8 +204,7 @@ export function taskLanes(markdown: string): TaskLaneView[] {
           if (!/^resource:\s*[A-Za-z]:[\\/]|^resource:\s*[/\\]/iu.test(token.resource)) {
             resources.push(token.resource)
           }
-        }
-        else if (token.mode !== undefined) mode = token.mode
+        } else if (token.mode !== undefined) mode = token.mode
       }
       current = {
         n: lanes.length + 1,
