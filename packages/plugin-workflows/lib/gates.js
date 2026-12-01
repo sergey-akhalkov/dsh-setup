@@ -797,7 +797,6 @@ export function laneScopeContains(outer, inner) {
 }
 function laneOverlapsOne(left, right) {
     const absolutePath = (value) => /^[A-Za-z]:[\\/]|^[/\\]/u.test(value);
-    const fold = (value) => (process.platform === 'win32' ? value.toLowerCase() : value);
     // One scope absolute and the other workspace-relative: compare the relative
     // path against the absolute tail so a mixed pair is never dispatched as two
     // writers on one tree.
@@ -806,12 +805,26 @@ function laneOverlapsOne(left, right) {
             return false;
         const relative = scopeSegments(absolutePath(one) ? other : one);
         const absolute = scopeSegments(absolutePath(one) ? one : other);
-        if (absolute.length >= 2 && absolute.slice(2).every((segment) => segment === '**'))
-            return true;
-        if (relative.length === 0 || relative.length > absolute.length)
-            return false;
-        const tail = absolute.slice(absolute.length - relative.length);
-        return relative.every((segment, index) => segment === '**' || tail[index] === '**' || fold(segment) === fold(tail[index] ?? ''));
+        const fold = (value) => (process.platform === 'win32' ? value.toLowerCase() : value);
+        const glob = absolute.indexOf('**');
+        if (glob < 0) {
+            // Two plain paths are the same file only with identical segments; a
+            // shorter relative path is a different file, not an overlap.
+            if (relative.length !== absolute.length)
+                return false;
+            return relative.every((segment, index) => fold(segment) === fold(absolute[index] ?? ''));
+        }
+        // A glob covers everything below its prefix. The absolute prefix carries a
+        // drive or root segment the relative path starts after, so any prefix
+        // suffix matching the relative head makes the writes overlap.
+        const prefix = absolute.slice(0, glob);
+        for (let drop = 0; drop <= prefix.length; drop += 1) {
+            const head = prefix.slice(drop);
+            if (head.every((segment, index) => segment === '**' || fold(segment) === fold(relative[index] ?? ''))) {
+                return true;
+            }
+        }
+        return false;
     };
     return left.owned.some((one) => right.owned.some((other) => laneScopeContains(one, other) ||
         laneScopeContains(other, one) ||
