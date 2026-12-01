@@ -749,14 +749,14 @@ describe('review panel interaction', () => {
     expect(trigger()).toBeUndefined()
     expect(menuElement()).toBeUndefined()
 
-    // With rows, opening moves focus onto the first row button.
+    // With rows, opening moves focus onto the dialog itself: no row ring.
     entries = [review(), settled()]
     tree = runtime.flush(render)
     ;(trigger()?.props.onClick as (() => void) | undefined)?.()
     tree = runtime.flush(render)
     const controls = menuNode().querySelectorAll<FakeNode>('button:not(:disabled)')
     expect(controls.length).toBeGreaterThan(1)
-    expect(document.activeElement).toBe(controls[0])
+    expect(document.activeElement).toBe(menuNode())
 
     // Tab wraps from the last control to the first and Shift+Tab back.
     const last = controls[controls.length - 1] as FakeNode
@@ -863,7 +863,14 @@ describe('review panel interaction', () => {
     const trigger = (): Element | undefined => byClass(tree, 'dsh-wf-reviews-trigger')[0]
     ;(trigger()?.props.onClick as (() => void) | undefined)?.()
     tree = runtime.flush(render)
-    // The open panel holds focus on its only row when the other tab acts.
+    // The open panel holds focus; move it into the only row before the other tab
+    // acts, so the synchronized dismissal must hand the keyboard somewhere safe.
+    const menuNode = elements(tree).find(
+      (element) => element.props['data-workflows-reviews-panel'] !== undefined,
+    )?.props.__menu as FakeNode | undefined
+    const row = menuNode?.querySelector<FakeNode>('[data-review-row]')
+    if (row === null || row === undefined) throw new Error('the only row is missing')
+    row.focus()
     expect(document.activeElement?.className).toBe('dsh-wf-reviews-row')
     const sibling = fakeNode(document, 'dsh-header-other')
     const seat = (trigger()?.props.ref as { current?: FakeNode } | undefined)?.current

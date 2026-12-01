@@ -215,16 +215,15 @@ export function ReviewsControl(props: {
     }
   }, [open, measure])
 
-  // Opening and every row-set change keep focus inside the panel: the first row,
-  // or the dialog itself when the panel is empty or its last row was cleared.
+  // Opening and every row-set change keep focus inside the panel; the dialog
+  // itself takes it so a fresh open never paints a row focus ring.
   useEffect(() => {
     if (!open || typeof document === 'undefined') return
     const menu = menuRef.current
     if (menu === null) return
     const active = document.activeElement
     if (active !== null && menu.contains(active)) return
-    const target = menu.querySelector<HTMLElement>('[data-review-row]') ?? menu
-    target.focus()
+    menu.focus()
   }, [open, rows.length, placement])
 
   // Escape works from the whole page (a click-opened panel keeps focus in the
@@ -791,10 +790,7 @@ const PANEL_CSS = `
 .dsh-wf-reviews-dot[data-status='due'] { color: var(--dsw-alias-state-warn-primary); }
 .dsh-wf-reviews-dot[data-status='FINDINGS'] { color: var(--dsw-alias-state-warn-primary); }
 .dsh-wf-reviews-dot[data-status='ERROR'] { color: var(--dsw-alias-state-error-primary); }
-.dsh-wf-reviews-row:focus-visible {
-  outline: none;
-  background: var(--dsw-alias-fill-l2);
-}
+
 .dsh-wf-reviews-group {
   display: flex;
   align-items: center;

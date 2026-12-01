@@ -14647,8 +14647,7 @@ window.__ModuleLoader__.load({
         if (menu === null) return;
         const active = document.activeElement;
         if (active !== null && menu.contains(active)) return;
-        const target = menu.querySelector("[data-review-row]") ?? menu;
-        target.focus();
+        menu.focus();
       }, [open, rows.length, placement]);
       (0, import_react9.useEffect)(() => {
         if (!open || typeof document === "undefined") return void 0;
@@ -15149,10 +15148,7 @@ window.__ModuleLoader__.load({
     .dsh-wf-reviews-dot[data-status='due'] { color: var(--dsw-alias-state-warn-primary); }
     .dsh-wf-reviews-dot[data-status='FINDINGS'] { color: var(--dsw-alias-state-warn-primary); }
     .dsh-wf-reviews-dot[data-status='ERROR'] { color: var(--dsw-alias-state-error-primary); }
-    .dsh-wf-reviews-row:focus-visible {
-      outline: none;
-      background: var(--dsw-alias-fill-l2);
-    }
+
     .dsh-wf-reviews-group {
       display: flex;
       align-items: center;
