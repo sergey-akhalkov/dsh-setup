@@ -504,7 +504,11 @@ export class ReviewQueue<T extends QueueRun> {
     // Keep `active`, the key head, and the identity mapping: followers, fresh
     // same-key runs, and duplicate admissions wait for confirmed teardown.
     try {
-      this.hooks.settled(entry.run, outcome, { quarantined: true })
+      // The observer may return a promise (the fenced cleanup is async): never
+      // let its rejection become an unhandled rejection on the quarantine path.
+      void Promise.resolve(this.hooks.settled(entry.run, outcome, { quarantined: true })).catch(
+        () => undefined,
+      )
     } catch {
       // The observer is a seam; it must not change quarantine cleanup.
     }
