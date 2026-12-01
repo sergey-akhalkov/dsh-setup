@@ -49,4 +49,7 @@ Later task/spec rounds, filed for the fix pass:
   declaration needs an explicit boundary (start, dash, colon, semicolon) and never matches prose like
   "locally owned X" (ef99523, 39bc899, 3b409a4, b2a64e6). A bare `owns` after a space or dash keeps
   its list, backticked metadata before the keyword is allowed, and every rendered owned entry is
-  re-redacted so a network path cannot ride in through the list (3f40db5).
+  re-redacted so a network path cannot ride in through the list (3f40db5). The metadata prefix may
+  repeat: only recognized chunks (one word, `lane N`, or a backticked token) separated by commas are
+  consumed before the keyword, so combined `mode:`+`resource:` metadata keeps the list while
+  comma-bearing prose never hides the declaration (eb44e98).
