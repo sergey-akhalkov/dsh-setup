@@ -489,6 +489,8 @@ export class ReviewScheduler {
       }
       // Restore atomically: a failed in-place write under disk pressure must not
       // truncate the previous evidence.
+      // shortcut: a persistent ENOSPC can still outlast the retry below; stage
+      // section writes in same-directory backups when disk-full rollback matters.
       const temporary = `${target}.restore`
       try {
         await writeFile(temporary, restore.content, 'utf8')
