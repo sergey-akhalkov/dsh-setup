@@ -1318,8 +1318,9 @@ function pathScopesOverlap(
     }
     return true
   }
-  const leftPaths = left.filter((entry) => !isResourceScope(entry))
-  const rightPaths = right.filter((entry) => !isResourceScope(entry))
+  // Every resource: entry is metadata, even a path-valued one that cannot serialize.
+  const leftPaths = left.filter((entry) => !entry.trim().startsWith('resource:'))
+  const rightPaths = right.filter((entry) => !entry.trim().startsWith('resource:'))
   return leftPaths.some((one) =>
     rightPaths.some((other) => overlap(scopeParts(one, workspace), scopeParts(other, workspace))),
   )

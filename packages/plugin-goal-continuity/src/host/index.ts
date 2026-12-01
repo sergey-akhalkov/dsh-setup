@@ -3756,7 +3756,7 @@ function lanePlanIssues(lanes: readonly LanePlan[], workspace: string): string[]
   const lead = oneLeadIssue(lanes)
   if (lead !== undefined) issues.push(lead)
   const pathScopes = (lane: LanePlan): string[] =>
-    lane.scope.filter((entry) => !isResourceScope(entry))
+    lane.scope.filter((entry) => !entry.trim().startsWith('resource:'))
   for (let left = 0; left < runnable.length; left += 1) {
     for (let right = left + 1; right < runnable.length; right += 1) {
       const one = runnable[left] as LanePlan
