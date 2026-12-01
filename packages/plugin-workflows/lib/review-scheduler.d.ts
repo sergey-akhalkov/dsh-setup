@@ -114,6 +114,10 @@ export declare class ReviewScheduler {
     private readonly approvalLocks;
     /** Rollbacks held until the approval lock can confirm the destination. */
     private readonly pendingRestores;
+    /** Workspaces whose persisted rollback registry was already reloaded. */
+    private readonly loadedRestores;
+    /** Serialize the registry writes of one workspace so a reload reads one state. */
+    private readonly restoreWrites;
     /** Runs a fence discarded: their saved approvals must never be restored. */
     private readonly fencedRuns;
     /**
@@ -131,9 +135,12 @@ export declare class ReviewScheduler {
     /**
      * Keep a rollback whose destination stayed unreadable. Only the retry, under
      * the workspace approval lock, may restore it or drop its staged copy, so a
-     * successor that publishes in between is never overwritten.
+     * successor that publishes in between is never overwritten. The registry file
+     * carries it across a plugin reload, when this instance's timers are gone.
      */
     private holdPendingRestore;
+    /** Drop one held rollback from memory and from its persisted registry. */
+    private forgetPendingRestore;
     private schedulePendingRestore;
     /** Retry one held rollback under the workspace approval lock. */
     private retryPendingRestore;
@@ -141,6 +148,16 @@ export declare class ReviewScheduler {
     private restorePendingBytes;
     /** Drop the failed attempt's staged copy once its rollback is settled. */
     private dropStagedRestore;
+    /** The bounded persisted entries one workspace owns. */
+    private pendingRestoreEntries;
+    /** Queue one atomic registry write; a failed write never fails the rollback. */
+    private persistPendingRestores;
+    /**
+     * Reload a workspace's persisted rollbacks on the scheduler's first use of it
+     * and reschedule them under the approval lock. A plugin reload disposes the
+     * old instance, so only the file carries a held rollback across the gap.
+     */
+    private loadPendingRestores;
     private discardFencedRecordUnlocked;
     /** The live review of this workflow run, regardless of current input changes. */
     liveRunById(runId: string): WorkflowRun | undefined;

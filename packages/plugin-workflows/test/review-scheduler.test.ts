@@ -2050,6 +2050,86 @@ describe('review scheduler retries and publication', () => {
     }
   })
 
+  it('resumes a held rollback after a reload replaces the scheduler', async () => {
+    const { root, section, digest, prior } = await heldRestoreFixture()
+    let firstApproval = ''
+    let replacedNow: (path: string) => void = () => undefined
+    const replaced = new Promise<void>((resolve) => {
+      replacedNow = (path) => {
+        firstApproval = path
+        resolve()
+      }
+    })
+    const request = heldRestoreRequest(root, section, digest, 60_000, replacedNow)
+    const registry = join(root, '.dsh', 'workflows', 'pending-restores.json')
+    const host = {
+      persistRun: async (_workspace: string, run: WorkflowRun) => run,
+      discardSnapshot: async () => undefined,
+    }
+    const enqueueRequest = (scheduler: ReviewScheduler): Promise<unknown> =>
+      scheduler.enqueue({
+        workspace: root,
+        run: request.run,
+        request,
+        rule: 'task-review',
+        change: 'auth',
+        taskId: section.recordId,
+        digest,
+      })
+    const first = new ReviewScheduler(limitsFor({ maxAttempts: 1 }), host)
+    let second: ReviewScheduler | undefined
+    try {
+      await enqueueRequest(first)
+      await replaced
+      // The lock outlives this instance: the held rollback is on disk with the
+      // bytes, approval time, and staged backup a replacement scheduler needs.
+      await waitFor(async () => {
+        const raw = await readFile(registry, 'utf8').catch(() => undefined)
+        if (raw === undefined) return false
+        try {
+          return (JSON.parse(raw) as { restores?: unknown[] }).restores?.length === 1
+        } catch {
+          return false
+        }
+      })
+      const persisted = JSON.parse(await readFile(registry, 'utf8')) as {
+        v: number
+        restores: Array<Record<string, unknown>>
+      }
+      expect(persisted.v).toBe(1)
+      expect(persisted.restores[0]).toMatchObject({
+        workspace: root,
+        path: firstApproval,
+        content: prior,
+      })
+      expect(persisted.restores[0]?.approvalTime).toEqual(expect.any(String))
+      expect(String(persisted.restores[0]?.staged)).toMatch(/\.orig$/u)
+      expect(persisted.restores[0]?.attempts).toEqual(expect.any(Number))
+      first.dispose()
+      // Disposal leaves the registry intact; the lock clears during the gap.
+      expect(existsSync(registry)).toBe(true)
+      fsFaults.lockedApproval = undefined
+      second = new ReviewScheduler(limitsFor({ maxAttempts: 1 }), host)
+      // First use of the workspace reloads the registry and retries the restore.
+      await enqueueRequest(second)
+      await waitFor(
+        async () =>
+          (await readFile(join(root, firstApproval), 'utf8').catch(() => undefined)) === prior,
+        10_000,
+      )
+      // The staged copy and its registry entry are released once restored.
+      await waitFor(async () => (await stagedCopies(root)).length === 0, 10_000)
+      await waitFor(
+        async () => (await readFile(registry, 'utf8').catch(() => undefined)) === undefined,
+        10_000,
+      )
+    } finally {
+      fsFaults.lockedApproval = undefined
+      second?.dispose()
+      first.dispose()
+    }
+  })
+
   it('dispatches an explicit retry whose stored PASS the step contract rejects', async () => {
     const { root } = await reviewWorkspace()
     const specDigest = 'a'.repeat(64)

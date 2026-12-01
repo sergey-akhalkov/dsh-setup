@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { readFile, rename, unlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
+import { writeAtomic } from './approval-store.js'
 import { reviewStoreOf } from './definitions.js'
 import { reviewDigest } from './evidence.js'
 import {
@@ -255,12 +256,26 @@ const START_FAILURE_NAMES: ReadonlySet<string> = new Set([
 /** How long a held rollback waits before retrying under the approval lock. */
 const PENDING_RESTORE_RETRY_MS = 500
 
+/**
+ * The bounded registry that carries held rollbacks across a plugin reload: the
+ * replacement scheduler cannot see a disposed one's in-memory timers.
+ */
+const PENDING_RESTORE_FILE = '.dsh/workflows/pending-restores.json'
+const PENDING_RESTORE_VERSION = 1
+/** Recovery of last resort, not an archive: keep the registry small. */
+const MAX_PENDING_RESTORES = 32
+const MAX_PENDING_RESTORE_BYTES = 256 * 1024
+/** shortcut: a saved approval over this bound stays in memory only, so a reload before its retry loses the rollback. */
+const MAX_PENDING_RESTORE_CONTENT_BYTES = 16 * 1024
+
 /** A rollback whose destination stayed unreadable, retried under the lock. */
 interface PendingRestore {
   readonly workspace: string
   readonly path: string
   readonly content: string
   readonly approvalTime: string | undefined
+  /** The same-directory backup this attempt staged, workspace-relative. */
+  readonly staged?: string
   timer?: ReturnType<typeof setTimeout>
   /** Retry count so a long-locked destination backs off instead of spinning. */
   attempts?: number
@@ -268,9 +283,25 @@ interface PendingRestore {
   remove?: boolean
 }
 
+/** The persisted form of one held rollback. */
+interface PendingRestoreEntry {
+  readonly workspace: string
+  readonly path: string
+  readonly content: string
+  readonly approvalTime?: string
+  readonly staged?: string
+  readonly remove?: boolean
+  readonly attempts: number
+}
+
 /** One rollback's identity: the workspace and the approval path it restores. */
 function restoreKey(workspace: string, path: string): string {
   return `${workspace}\u0000${path}`
+}
+
+/** The staged same-directory backup a publication leaves for this approval. */
+function stagedRestoreName(path: string, approvalTime: string | undefined): string {
+  return `${path}.${(approvalTime ?? '').replace(/[^0-9A-Za-z]/g, '')}.orig`
 }
 
 /** The run that produced a saved approval, when the bytes carry one. */
@@ -338,6 +369,10 @@ export class ReviewScheduler {
   private readonly approvalLocks = new Map<string, Promise<void>>()
   /** Rollbacks held until the approval lock can confirm the destination. */
   private readonly pendingRestores = new Map<string, PendingRestore>()
+  /** Workspaces whose persisted rollback registry was already reloaded. */
+  private readonly loadedRestores = new Set<string>()
+  /** Serialize the registry writes of one workspace so a reload reads one state. */
+  private readonly restoreWrites = new Map<string, Promise<void>>()
   /** Runs a fence discarded: their saved approvals must never be restored. */
   private readonly fencedRuns = new Set<string>()
 
@@ -438,7 +473,8 @@ export class ReviewScheduler {
   /**
    * Keep a rollback whose destination stayed unreadable. Only the retry, under
    * the workspace approval lock, may restore it or drop its staged copy, so a
-   * successor that publishes in between is never overwritten.
+   * successor that publishes in between is never overwritten. The registry file
+   * carries it across a plugin reload, when this instance's timers are gone.
    */
   private holdPendingRestore(
     workspace: string,
@@ -454,10 +490,18 @@ export class ReviewScheduler {
       path: restore.path,
       content: restore.content,
       approvalTime,
+      ...(remove ? {} : { staged: stagedRestoreName(restore.path, approvalTime) }),
       ...(remove ? { remove: true } : {}),
       ...(pending?.timer === undefined ? {} : { timer: pending.timer }),
     })
+    this.persistPendingRestores(workspace)
     this.schedulePendingRestore(key)
+  }
+
+  /** Drop one held rollback from memory and from its persisted registry. */
+  private forgetPendingRestore(pending: PendingRestore): void {
+    this.pendingRestores.delete(restoreKey(pending.workspace, pending.path))
+    this.persistPendingRestores(pending.workspace)
   }
 
   private schedulePendingRestore(key: string): void {
@@ -466,6 +510,7 @@ export class ReviewScheduler {
     // Never give up while the destination is unreadable: back off up to 8s.
     const delay = PENDING_RESTORE_RETRY_MS * 2 ** Math.min(pending.attempts ?? 0, 4)
     pending.attempts = (pending.attempts ?? 0) + 1
+    this.persistPendingRestores(pending.workspace)
     const timer = setTimeout(() => {
       const current = this.pendingRestores.get(key)
       if (current === undefined) return
@@ -489,7 +534,7 @@ export class ReviewScheduler {
         () => undefined,
       )
       if (target === undefined) {
-        this.pendingRestores.delete(key)
+        this.forgetPendingRestore(pending)
         return
       }
       let current: string | undefined
@@ -515,7 +560,7 @@ export class ReviewScheduler {
         }
         // A successor's newer approval owns the path; the saved bytes are dead.
         if (pending.approvalTime !== undefined && currentTime !== pending.approvalTime) {
-          this.pendingRestores.delete(key)
+          this.forgetPendingRestore(pending)
           await this.dropStagedRestore(pending)
           return
         }
@@ -526,7 +571,7 @@ export class ReviewScheduler {
           try {
             const parsed = JSON.parse(current) as { time?: unknown }
             if (parsed.time !== pending.approvalTime) {
-              this.pendingRestores.delete(key)
+              this.forgetPendingRestore(pending)
               return
             }
           } catch {
@@ -536,21 +581,23 @@ export class ReviewScheduler {
         }
         try {
           await unlink(target)
-          this.pendingRestores.delete(key)
+          this.forgetPendingRestore(pending)
         } catch {
           this.schedulePendingRestore(key)
         }
         return
       }
-      // The saved bytes belong to a fenced run: never resurrect its PASS.
+      // The saved bytes belong to a fenced run: never resurrect its PASS. The
+      // set is process-local, so a reload keeps only the durable run's own
+      // completed-soft state to suppress the row.
       const saved = savedRunId(pending.content)
       if (saved !== undefined && this.fencedRuns.has(saved)) {
-        this.pendingRestores.delete(key)
+        this.forgetPendingRestore(pending)
         await this.dropStagedRestore(pending)
         return
       }
       if (await this.restorePendingBytes(pending, target)) {
-        this.pendingRestores.delete(key)
+        this.forgetPendingRestore(pending)
         await this.dropStagedRestore(pending)
         return
       }
@@ -560,8 +607,9 @@ export class ReviewScheduler {
 
   /** Restore the saved bytes by rename, then by an atomic temp write. */
   private async restorePendingBytes(pending: PendingRestore, target: string): Promise<boolean> {
-    const stamp = (pending.approvalTime ?? '').replace(/[^0-9A-Za-z]/g, '')
-    for (const staged of [`${pending.path}.${stamp}.orig`, `${pending.path}.orig`]) {
+    const computed = stagedRestoreName(pending.path, pending.approvalTime)
+    // The registry names the copy this attempt staged; the legacy name predates it.
+    for (const staged of new Set([pending.staged ?? computed, computed, `${pending.path}.orig`])) {
       try {
         await rename(join(pending.workspace, staged), target)
         return true
@@ -582,8 +630,125 @@ export class ReviewScheduler {
 
   /** Drop the failed attempt's staged copy once its rollback is settled. */
   private async dropStagedRestore(pending: PendingRestore): Promise<void> {
-    const stamp = (pending.approvalTime ?? '').replace(/[^0-9A-Za-z]/g, '')
-    await unlink(join(pending.workspace, `${pending.path}.${stamp}.orig`)).catch(() => undefined)
+    const staged = pending.staged ?? stagedRestoreName(pending.path, pending.approvalTime)
+    await unlink(join(pending.workspace, staged)).catch(() => undefined)
+  }
+
+  /** The bounded persisted entries one workspace owns. */
+  private pendingRestoreEntries(workspace: string): PendingRestoreEntry[] {
+    const entries: PendingRestoreEntry[] = []
+    for (const pending of this.pendingRestores.values()) {
+      if (pending.workspace !== workspace) continue
+      if (Buffer.byteLength(pending.content, 'utf8') > MAX_PENDING_RESTORE_CONTENT_BYTES) continue
+      entries.push({
+        workspace: pending.workspace,
+        path: pending.path,
+        content: pending.content,
+        ...(pending.approvalTime === undefined ? {} : { approvalTime: pending.approvalTime }),
+        ...(pending.staged === undefined ? {} : { staged: pending.staged }),
+        ...(pending.remove === true ? { remove: true } : {}),
+        attempts: pending.attempts ?? 0,
+      })
+      if (entries.length >= MAX_PENDING_RESTORES) break
+    }
+    return entries
+  }
+
+  /** Queue one atomic registry write; a failed write never fails the rollback. */
+  private persistPendingRestores(workspace: string): void {
+    // Snapshot now: a disposal must leave exactly the state the replacement sees.
+    const entries = this.pendingRestoreEntries(workspace)
+    const previous = this.restoreWrites.get(workspace) ?? Promise.resolve()
+    const next = previous
+      .then(async () => {
+        const target = await containedRecordTarget(workspace, PENDING_RESTORE_FILE).catch(
+          () => undefined,
+        )
+        if (target === undefined) return
+        if (entries.length === 0) {
+          await unlink(target).catch(() => undefined)
+          return
+        }
+        let bounded = entries
+        let bytes = Buffer.byteLength(
+          JSON.stringify({ v: PENDING_RESTORE_VERSION, restores: bounded }),
+        )
+        while (bytes > MAX_PENDING_RESTORE_BYTES && bounded.length > 1) {
+          bounded = bounded.slice(0, -1)
+          bytes = Buffer.byteLength(
+            JSON.stringify({ v: PENDING_RESTORE_VERSION, restores: bounded }),
+          )
+        }
+        if (bytes > MAX_PENDING_RESTORE_BYTES) return
+        await writeAtomic(
+          target,
+          `${JSON.stringify({ v: PENDING_RESTORE_VERSION, restores: bounded }, null, 2)}\n`,
+        )
+      })
+      .catch(() => undefined)
+    this.restoreWrites.set(workspace, next)
+    void next.finally(() => {
+      if (this.restoreWrites.get(workspace) === next) this.restoreWrites.delete(workspace)
+    })
+  }
+
+  /**
+   * Reload a workspace's persisted rollbacks on the scheduler's first use of it
+   * and reschedule them under the approval lock. A plugin reload disposes the
+   * old instance, so only the file carries a held rollback across the gap.
+   */
+  private async loadPendingRestores(workspace: string): Promise<void> {
+    if (this.disposed || this.loadedRestores.has(workspace)) return
+    this.loadedRestores.add(workspace)
+    const target = await containedRecordTarget(workspace, PENDING_RESTORE_FILE).catch(
+      () => undefined,
+    )
+    if (target === undefined) return
+    const raw = await readFile(target, 'utf8').catch(() => undefined)
+    if (raw === undefined) return
+    let parsed: unknown
+    try {
+      parsed = JSON.parse(raw)
+    } catch {
+      return
+    }
+    const file =
+      typeof parsed === 'object' && parsed !== null
+        ? (parsed as Record<string, unknown>)
+        : undefined
+    if (file?.v !== PENDING_RESTORE_VERSION || !Array.isArray(file.restores)) return
+    const loaded: string[] = []
+    for (const candidate of file.restores.slice(0, MAX_PENDING_RESTORES)) {
+      if (typeof candidate !== 'object' || candidate === null) continue
+      const entry = candidate as Record<string, unknown>
+      // The registry never widens this instance: another workspace's entry and
+      // an over-bound or foreign path are not this scheduler's to restore.
+      if (entry.workspace !== workspace) continue
+      if (typeof entry.path !== 'string' || entry.path === '') continue
+      if (typeof entry.content !== 'string') continue
+      if (Buffer.byteLength(entry.content, 'utf8') > MAX_PENDING_RESTORE_CONTENT_BYTES) continue
+      const approvalTime = typeof entry.approvalTime === 'string' ? entry.approvalTime : undefined
+      const computed = stagedRestoreName(entry.path, approvalTime)
+      const staged = entry.staged === computed ? computed : undefined
+      const key = restoreKey(workspace, entry.path)
+      if (this.pendingRestores.has(key)) continue
+      this.pendingRestores.set(key, {
+        workspace,
+        path: entry.path,
+        content: entry.content,
+        approvalTime,
+        ...(staged === undefined ? {} : { staged }),
+        ...(entry.remove === true ? { remove: true } : {}),
+        attempts:
+          typeof entry.attempts === 'number' &&
+          Number.isFinite(entry.attempts) &&
+          entry.attempts >= 0
+            ? Math.min(Math.floor(entry.attempts), 32)
+            : 0,
+      })
+      loaded.push(key)
+    }
+    for (const key of loaded) this.schedulePendingRestore(key)
   }
 
   private async discardFencedRecordUnlocked(
@@ -1780,6 +1945,7 @@ export class ReviewScheduler {
     for (const pending of this.pendingRestores.values()) {
       if (pending.timer !== undefined) clearTimeout(pending.timer)
     }
+    // The registry file stays intact: a replacement scheduler resumes it.
     this.pendingRestores.clear()
     this.queue.dispose()
     const admitted = [...this.admitted.values()]
@@ -1847,6 +2013,9 @@ export class ReviewScheduler {
         .catch(() => undefined)
       return { kind: 'accepted', phase: 'settled' }
     }
+    // First use of this workspace: a plugin reload starts an empty scheduler,
+    // so resume the rollbacks a disposed instance held in its registry.
+    await this.loadPendingRestores(input.workspace)
     const reviewer = input.request.reviewer.id
     const key = liveIdentity({
       workspace: input.workspace,
