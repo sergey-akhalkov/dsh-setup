@@ -119,7 +119,7 @@ export function taskLanes(markdown) {
                 // before the keyword must not hide the list.
                 // Only recognized lane metadata precedes the keyword; an arbitrary prose
                 // word ("previously,") must not hide the declaration that follows it.
-                const clause = /^\(\s*(?:(?:lane\s+\d+|mode:\s*[a-z][a-z-]*|resource:[a-z0-9_-]+|write|read|`[^`]+`)\s*,\s*)*(?:owns|owned|owning)\b\s*:?\s*(?:files?:)?\s*`/iu.exec(text);
+                const clause = /^\(\s*(?:(?:lane\s+\d+|mode:\s*[a-z][a-z-]*|resource:[a-z0-9_-]+|serial|write|read|`[^`]+`)\s*,\s*)*(?:owns|owned|owning)\b\s*:?\s*(?:files?:)?\s*`/iu.exec(text);
                 if (clause === null || !outsideBackticks(text, clause.index))
                     continue;
                 const keyword = /(?:owns|owned|owning)\b/iu.exec(clause[0]);
