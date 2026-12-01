@@ -284,7 +284,6 @@ describe('review scheduler', () => {
       persistEntered = resolve
     })
     let pause = false
-    let runnerReturned = false
     const scheduler = new ReviewScheduler(
       {
         enabled: true,
@@ -298,9 +297,13 @@ describe('review scheduler', () => {
       {
         persistRun: async (_workspace, run) => run,
         discardSnapshot: async () => undefined,
-        // The terminal queue write awaits this hook after the PASS is published.
+        // Arm the gate only once the PASS is published: the next queue write is
+        // the final persistence, not the earlier running-state write.
+        onRecordedReview: (_workspace, result) => {
+          if (result.record?.verdict === 'PASS') pause = true
+        },
         persistReviewAttempts: async () => {
-          if (!pause || !runnerReturned) return
+          if (!pause) return
           pause = false
           persistEntered?.()
           await persistGate
@@ -310,10 +313,8 @@ describe('review scheduler', () => {
     )
     const runner: SubagentRunner = {
       run: async () => {
-        pause = true
         releaseRunner?.()
         await runnerGate
-        runnerReturned = true
         return { childId: 'child-1', completed: true, text: fencedPASS(digest) }
       },
     }
