@@ -872,6 +872,28 @@ describe('retained review selection and disk safety', () => {
     expect(JSON.stringify(entries)).not.toContain('secret')
   })
 
+  it('drops a disk-derived task id that is not the producer hash', async () => {
+    const workspace = await tempWorkspace()
+    const pathShaped = join(workspace, 'secret', 'taskid')
+    await writeJson(
+      workspace,
+      '.dsh/workflows/records/task-review/path-task/tasks/bad.json',
+      recordValue('a'.repeat(64), {
+        change: 'path-task',
+        runId: 'run-task',
+        session: 'session-1',
+        scope: 'task',
+        taskId: pathShaped,
+        time: '2026-11-18T21:00:00.000Z',
+      }),
+    )
+    const entries = await settledFromRecords(workspace, shipped)
+    expect(entries.map((entry) => entry.runId)).toEqual(['run-task'])
+    expect(entries[0]?.unitKey).toBeUndefined()
+    expect(entries[0]?.label).toBeUndefined()
+    expect(JSON.stringify(entries)).not.toContain('secret')
+  })
+
   it('reads the newest record beyond the first 1,000 traversal entries', async () => {
     const workspace = await tempWorkspace()
     const old = new Date('2026-11-18T20:00:00.000Z')

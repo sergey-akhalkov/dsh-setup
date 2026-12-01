@@ -51,8 +51,10 @@ settled row's signature.
 
 ## Decision 3 — one feed, bounded data, route remains the trust boundary
 
-The route response grows a `settled` array next to `live` and returns both for every request form.
-The list form stays session-attributed; the workspace form includes another session's reviews. A
+The route response grows a `settled` array next to `live` and the existing `due` array and returns all
+three for every request form; each due row keeps its explicit start command and its obligation
+identity. The list form stays session-attributed; the workspace form includes another session's
+reviews. A
 settled run that is still in `live` during the poll overlap is dropped from `settled`, so a review
 never lists twice. Each live entry may carry `title` (the installed definition's display name) and
 `prompt` (a bounded assignment preview built from change/scope/task/digest/attempt before the cap,

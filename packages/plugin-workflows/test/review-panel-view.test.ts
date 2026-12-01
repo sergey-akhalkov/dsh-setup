@@ -260,6 +260,14 @@ describe('review panel due units', () => {
     expect(mixed.label).toContain('1 running')
   })
 
+  it('keys a live dismissal by run id and status, not the attempt', () => {
+    const first = reviewSignature(live({ runId: 'run-live', state: 'live', attempt: 1 }))
+    const retry = reviewSignature(live({ runId: 'run-live', state: 'live', attempt: 2 }))
+    expect(retry).toBe(first)
+    const settledRow = reviewSignature(settled({ runId: 'run-live', verdict: 'PASS' }))
+    expect(settledRow).not.toBe(first)
+  })
+
   it('keeps a due row dismissal bound to its obligation identity', () => {
     const entry = due()
     expect(reviewSignature(entry)).toBe('due|add-reviews-panel|integration-review|integration||||')

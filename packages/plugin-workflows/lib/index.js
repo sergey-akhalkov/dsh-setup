@@ -8567,8 +8567,14 @@ export function apply(ctx, config = {}) {
                 if (outcome.run !== current && !stopped()) {
                     // A completed-soft settlement is final: fence its queued or late
                     // reviewer before persisting so no verdict can publish over it.
-                    if (isSoftSettled(outcome.run))
+                    if (isSoftSettled(outcome.run)) {
                         reviewScheduler.fence(run.id);
+                        // A fence is final now: drop the cached and retained PASS at the
+                        // fence itself, not only when the settlement callback arrives.
+                        durableReviews.discard(run.id);
+                        const retained = settledReviewsByWorkspace.get(workspace) ?? [];
+                        settledReviewsByWorkspace.set(workspace, retained.filter((row) => row.runId !== run.id));
+                    }
                     await persistRun(workspace, outcome.run, auth, advancedGenerations.get(run.id), sessionGenerationAtRead, current.updatedAt, stopped);
                 }
                 // Keep the session's main-step owner until its step settles; a

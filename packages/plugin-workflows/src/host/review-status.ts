@@ -891,7 +891,11 @@ export async function settledFromRecords(
       const session = nonEmpty(raw.session) ?? ''
       if (session !== '' && !validReviewIdentity(session)) continue
       const scope = raw.scope === 'task' ? 'task' : 'whole'
-      const taskId = nonEmpty(raw.taskId)
+      const taskText = nonEmpty(raw.taskId)
+      // A task record's id is the producer's 16-hex hash; anything else is
+      // unvalidated disk text that could carry a path into unitKey or the label.
+      const taskId =
+        taskText !== undefined && /^[0-9a-f]{16}$/u.test(taskText) ? taskText : undefined
       const section = nonEmpty(raw.section)
       const phase = nonEmpty(raw.phase)
       const runId =

@@ -45,16 +45,21 @@ explicit clamped top, left, width, and max-height values and MUST NOT rely on CS
 
 ### Requirement: Review panel rows
 
-The popover SHALL list the visible reviews newest-first by run start time. Each row SHALL name the
-unit or task under review on its first line, falling back to the review type when that label is
-absent, and the change plus the review type on a second muted line, plus a status chip for running,
-waiting, `PASS`, `FINDINGS`, or `ERROR`. Expanding a settled row SHALL show the verdict summary,
-finding count, and repeated finding classes.
+The popover SHALL list the visible reviews newest-first by run start time, including due units. Each
+row SHALL name the unit or task under review on its first line, falling back to the review type when
+that label is absent, and the change plus the review type on a second muted line, plus a status chip
+for running, waiting, due, `PASS`, `FINDINGS`, or `ERROR`. Expanding a settled row SHALL show the
+verdict summary, finding count, and repeated finding classes.
 
 #### Scenario: A settled review shows its verdict
 
 - **WHEN** the owner expands a settled `FINDINGS` row with two findings
 - **THEN** the expanded region shows the verdict summary with two findings and the repeated finding classes
+
+#### Scenario: A due row keeps its start command
+
+- **WHEN** the session has one unstarted due review
+- **THEN** the panel lists it with its explicit start action, and the header counts it as open work
 
 ### Requirement: Review preview window
 
@@ -108,16 +113,26 @@ settlement of each unit. A discarded or fenced run MUST NOT surface as PASS.
 
 ### Requirement: Review panel dismissals
 
-The owner's dismissals SHALL be remembered in the browser, merged with the latest persisted value,
-capped at 200, and synced across mounted controls; "Clear finished" SHALL hide every visible settled
-row, and a per-row dismiss SHALL hide that review. Dismissals SHALL be keyed by run id plus status,
-and the in-memory and durable forms of one settlement SHALL share one signature. Persisting one
-dismissal MUST NOT overwrite another tab's independent dismissal. New reviews SHALL appear first.
+The owner's dismissals SHALL be remembered in the browser, merged with the latest value, capped at
+200, and synced across controls; `Clear finished` SHALL hide every settled row; a per-row dismiss
+hides that review. Dismissals SHALL key a live row by run id and status across attempts, and a due
+row by its obligation identity. One settlement's memory and durable forms SHALL share a signature.
+One dismissal MUST NOT overwrite another tab's. New reviews appear first.
 
 #### Scenario: A cleared row reappears only on a status change
 
 - **WHEN** the owner dismisses a running review and that same review later settles
 - **THEN** the row reappears in its settled form, while a dismissed settled row stays hidden across polls
+
+#### Scenario: A retry keeps the live dismissal
+
+- **WHEN** the owner dismisses a running review and the same run retries with a new attempt but the same status
+- **THEN** the row stays hidden until its status changes
+
+#### Scenario: A due row dismissal names one obligation
+
+- **WHEN** the owner dismisses one due row while another due unit is visible
+- **THEN** only that obligation is hidden, and the other due row keeps its start command
 
 #### Scenario: Two tabs dismiss different rows
 

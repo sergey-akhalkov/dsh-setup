@@ -58,7 +58,7 @@ export function reviewSignature(entry: ReviewEntry): string {
   }
   return entry.state === 'settled'
     ? `${entry.runId ?? ''}|settled|${entry.verdict}`
-    : `${entry.runId ?? ''}|${entry.state}|${String(entry.attempt)}`
+    : `${entry.runId ?? ''}|${entry.state}`
 }
 
 /** Most dismissed signatures remembered; older ones fall off the front. */
