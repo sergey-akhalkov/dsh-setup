@@ -1,4 +1,4 @@
-import { existsSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -31,7 +31,6 @@ import {
 import {
   createSettledReviewCache,
   type ReviewSettledEntry,
-  settled,
   settledFromRecords,
 } from '../src/host/review-status.ts'
 import { createRun, type WorkflowRun } from '../src/host/runs.ts'
@@ -1688,7 +1687,6 @@ describe('review scheduler retries and publication', () => {
     const digest = sectionReviewDigest(section, specDigest, undefined)
     const definition = focusedTaskDefinition()
     const statuses: ReviewSettlementStatus[] = []
-    const retained: ReviewSettledEntry[] = []
     let releasePersist: (() => void) | undefined
     const persistGate = new Promise<void>((resolve) => {
       releasePersist = resolve
@@ -1702,9 +1700,9 @@ describe('review scheduler retries and publication', () => {
     const scheduler = new ReviewScheduler(limitsFor({ maxAttempts: 1 }), {
       persistRun: async (_workspace, run) => run,
       discardSnapshot: async () => undefined,
-      // The published ERROR reaches the retained feed before the queue write; the
-      // fence is armed from there so it lands inside the final persistence.
-      onRecordedReview: (workspace, result, stepId) => {
+      // The published ERROR reaches the host before the queue write; the fence is
+      // armed from there so it lands inside the final persistence.
+      onRecordedReview: (_workspace, result) => {
         const record = result.record
         if (
           result.discarded === true ||
@@ -1713,21 +1711,6 @@ describe('review scheduler retries and publication', () => {
         ) {
           return
         }
-        const entry = settled(
-          workspace,
-          {
-            run: result.run,
-            verdict: 'ERROR',
-            findings: 0,
-            classes: [],
-            attempt: record.attempts ?? 1,
-            ...(stepId === undefined ? {} : { stepId }),
-            ...(record.failureClass === undefined ? {} : { failureClass: record.failureClass }),
-            settledAt: Date.parse(record.settledAt ?? record.time),
-          },
-          [definition],
-        )
-        if (entry !== undefined) retained.push(entry)
         pause = true
       },
       persistReviewAttempts: async () => {
@@ -1736,16 +1719,7 @@ describe('review scheduler retries and publication', () => {
         persistEntered?.()
         await persistGate
       },
-      onSettled: (status) => {
-        statuses.push(status)
-        // The host's discard filter: a fenced PASS disappears, a published
-        // terminal ERROR stays observable.
-        if (status.state !== 'discarded') return
-        const next = retained.filter(
-          (row) => row.runId !== status.run.id || row.verdict === 'ERROR',
-        )
-        retained.splice(0, retained.length, ...next)
-      },
+      onSettled: (status) => statuses.push(status),
     })
     const request = taskRequestFor(root, specDigest, {
       context: { workspace: root, values: { name: 'auth', taskId: section.recordId } },
@@ -1794,10 +1768,8 @@ describe('review scheduler retries and publication', () => {
     expect(errorRecord.verdict).toBe('ERROR')
     expect(errorRecord.error).toContain('could not be written')
     expect(errorRecord.taskIds).toEqual([firstTaskId, secondTaskId])
-    // The live feed keeps the published ERROR exactly once after the discard.
-    const liveRows = retained.filter((row) => row.runId === request.run.id)
-    expect(liveRows).toHaveLength(1)
-    expect(liveRows[0]).toMatchObject({ state: 'settled', verdict: 'ERROR', change: 'auth' })
+    // The host-owned retained feed keeps it in production (review-host.test.ts
+    // drives that route); this unit test owns only the durable half below.
     // The durable feed keeps it through a warm cache, an in-flight scan, and a
     // fresh scan after the cache expires.
     const definitions = [definition]
@@ -1825,6 +1797,104 @@ describe('review scheduler retries and publication', () => {
     expectOneError(await pending)
     clock += 5_000
     expectOneError(await cache.entriesFor(root, definitions))
+    scheduler.dispose()
+  })
+
+  it('holds a staged restore while the destination is unreadable, then lands it', async () => {
+    const { root } = await reviewWorkspace()
+    const specDigest = 'a'.repeat(64)
+    const firstTaskId = TASK_ID
+    const secondTaskId = 'abcdef0123456789'
+    const section: SectionReview = {
+      key: '1',
+      title: '1. Engine',
+      recordId: sectionRecordId('1'),
+      covered: [
+        { id: firstTaskId, number: '1.1', text: 'First task' },
+        { id: secondTaskId, number: '1.2', text: 'Second task' },
+      ],
+      unchecked: [],
+    }
+    const digest = sectionReviewDigest(section, specDigest, undefined)
+    const statuses: ReviewSettlementStatus[] = []
+    // A readable approval the section PASS replaces (its rule does not match):
+    // its bytes are what a failed publication has to put back.
+    const previous = `${JSON.stringify({
+      rule: 'another-rule',
+      change: 'auth',
+      scope: 'task',
+      taskId: firstTaskId,
+      digest: 'b'.repeat(64),
+      verdict: 'PASS',
+      findings: [],
+      target: { provider: 'codex-subagent' },
+      time: '2026-01-01T00:00:00.000Z',
+    })}\n`
+    const approvalPath = join(root, portableApprovalPath('auth', firstTaskId))
+    await mkdir(join(root, 'openspec', 'changes', 'auth', 'reviews'), { recursive: true })
+    await writeFile(approvalPath, previous, 'utf8')
+    let published: string | undefined
+    let portableWrites = 0
+    const scheduler = new ReviewScheduler(limitsFor({ maxAttempts: 1 }), {
+      persistRun: async (_workspace, run) => run,
+      discardSnapshot: async () => undefined,
+      // The rollback reads the replaced approval while it is a directory: that is
+      // the unreadable destination the pending restore has to survive.
+      onRecordedReview: (_workspace, result) => {
+        const record = result.record
+        if (
+          result.discarded === true ||
+          result.recordPath === undefined ||
+          record?.verdict !== 'ERROR'
+        ) {
+          return
+        }
+        published = readFileSync(approvalPath, 'utf8')
+        rmSync(approvalPath)
+        mkdirSync(approvalPath)
+      },
+      onSettled: (status) => statuses.push(status),
+    })
+    const request = taskRequestFor(root, specDigest, {
+      context: { workspace: root, values: { name: 'auth', taskId: section.recordId } },
+      prepared: { specDigest, section },
+      runner: {
+        run: async () => ({ childId: 'child-1', completed: true, text: fencedPASS(digest) }),
+      },
+      writePortable: async (workspace, record) => {
+        portableWrites += 1
+        if (portableWrites === 1) return writePortableApproval(workspace, record)
+        return { ok: false, error: 'the committed approval store is unavailable' }
+      },
+    })
+    await scheduler.enqueue({
+      workspace: root,
+      run: request.run,
+      request,
+      rule: 'task-review',
+      change: 'auth',
+      taskId: section.recordId,
+      digest,
+    })
+    await waitFor(async () => statuses.length === 1)
+    expect(statuses[0]).toMatchObject({ state: 'failed', verdict: 'ERROR' })
+    // The rollback could not read the destination: queue completion must keep
+    // the staged same-directory copy for the retry.
+    const stamp = (JSON.parse(published as string) as { time: string }).time.replace(
+      /[^0-9A-Za-z]/g,
+      '',
+    )
+    const staged = `${approvalPath}.${stamp}.orig`
+    expect(existsSync(staged)).toBe(true)
+    expect(() => readFileSync(approvalPath, 'utf8')).toThrow()
+    // Once the destination clears, the retry takes the approval lock and restores
+    // the previous bytes by rename.
+    rmSync(approvalPath, { recursive: true })
+    await waitFor(
+      async () => (await readFile(approvalPath, 'utf8').catch(() => undefined)) === previous,
+      10_000,
+    )
+    expect(existsSync(staged)).toBe(false)
     scheduler.dispose()
   })
 

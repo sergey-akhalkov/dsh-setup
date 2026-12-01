@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process'
-import { readFileSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { mkdir, mkdtemp, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -15,7 +15,7 @@ import { apply } from '../src/host/index.ts'
 import { issueAdoptionReceipt, readReceipt } from '../src/host/receipts.ts'
 import { definitionsRegistry } from '../src/host/registry.ts'
 import { currentReviewUnitDigests } from '../src/host/review.ts'
-import { ReviewScheduler } from '../src/host/review-scheduler.ts'
+import { ReviewScheduler, type ReviewSchedulerHost } from '../src/host/review-scheduler.ts'
 import { reviewInputTree } from '../src/host/review-snapshot.ts'
 import {
   createRun,
@@ -1598,6 +1598,89 @@ describe('section review publication through the host', () => {
       unregister()
     }
   })
+
+  it('keeps a fenced section ERROR exactly once in the live feed', async () => {
+    process.env.DSH_WORKFLOWS_HOST_KEY = KEY
+    const workspace = await sectionWorkspace()
+    const definition = reviewDefinition()
+    const unregister = definitionsRegistry.register({
+      source: 'workflows-test',
+      definitions: [definition],
+    })
+    const changeDir = join(workspace, 'openspec', 'changes', 'auth')
+    // The second covered approval's destination is a directory: the section PASS
+    // commits the first approval, then publishes a terminal ERROR.
+    await mkdir(join(changeDir, 'reviews', `${SECTION_IDS[1]}.json`), { recursive: true })
+    const host = delayedReviewHost(workspace, 'PASS')
+    let scheduler: ReviewScheduler | undefined
+    let resumeGate: (() => void) | undefined
+    const gate = new Promise<void>((resolve) => {
+      resumeGate = resolve
+    })
+    let entered: (() => void) | undefined
+    const paused = new Promise<void>((resolve) => {
+      entered = resolve
+    })
+    let armed = false
+    const realEnqueue = ReviewScheduler.prototype.enqueue
+    const enqueue = vi.spyOn(ReviewScheduler.prototype, 'enqueue')
+    try {
+      apply(host.ctx as never, { reviewers: { codex: { provider: 'codex-subagent' } } })
+      const { runId, recordPath } = await startSectionRun(workspace, definition)
+      enqueue.mockImplementation(function (this: ReviewScheduler, input) {
+        if (scheduler === undefined) {
+          scheduler = this
+          const hooks = (this as unknown as { host: ReviewSchedulerHost }).host
+          const persistAttempts = hooks.persistReviewAttempts
+          // Pause the final queue write of the terminal ERROR: the record is on
+          // disk and retained, and the production settlement callback has not
+          // run yet, so the fence lands exactly where the regression did.
+          hooks.persistReviewAttempts = async (
+            targetWorkspace,
+            targetRunId,
+            stepId,
+            attempts,
+            failureClass,
+          ) => {
+            await persistAttempts?.(targetWorkspace, targetRunId, stepId, attempts, failureClass)
+            if (armed || !existsSync(recordPath)) return
+            armed = true
+            entered?.()
+            await gate
+          }
+        }
+        return realEnqueue.call(this, input)
+      })
+      await host.emit('agent/turn-stopping', { agent: host.agent, turn: 1 })
+      await waitFor(() => host.digests.length === 1)
+      host.releases[0]?.()
+      await paused
+      if (scheduler === undefined) throw new Error('the review was never admitted')
+      // Durable source empty: only the host's retained feed can still show the
+      // published terminal ERROR after the fence discards the run.
+      await rm(recordPath, { force: true })
+      scheduler.fence(runId)
+      resumeGate?.()
+      await waitFor(() => Object.keys(scheduler?.attemptFacts(runId) ?? {}).length === 0)
+      const route = host.routes.find((entry) => entry.path === LIVE_REVIEWS_ROUTE)
+      if (route === undefined) throw new Error('the live review route is missing')
+      const response = await route.fetch(
+        new Request(`http://localhost${LIVE_REVIEWS_ROUTE}?session=session-1`),
+      )
+      const body = (await response.json()) as {
+        settled?: ReadonlyArray<{ runId?: string; verdict?: string }>
+      }
+      const rows = (body.settled ?? []).filter((row) => row.runId === runId)
+      expect(rows).toHaveLength(1)
+      expect(rows[0]).toMatchObject({ verdict: 'ERROR' })
+      // The one approval written before the failure was rolled back.
+      expect(existsSync(join(changeDir, 'reviews', `${SECTION_IDS[0]}.json`))).toBe(false)
+    } finally {
+      resumeGate?.()
+      enqueue.mockRestore()
+      unregister()
+    }
+  }, 120_000)
 })
 
 describe('review round settlement', () => {
