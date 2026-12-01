@@ -4,8 +4,10 @@ import { MAX_DISMISSED, parseDismissed } from './review-panel-view.ts'
  * The review panel's dismissal store: the persisted run-id+status signatures and
  * the live subscribers, so two mounted header controls stay in sync. Each
  * signature is its own storage entry, so a second tab's independent dismissal
- * cannot be overwritten by a read-modify-write of the whole list. Storage access
- * is guarded: a blocked or absent store keeps the in-memory value.
+ * cannot be overwritten by a read-modify-write of the whole list. The previous
+ * live form appended the attempt; those keys are upgraded to run id + status on
+ * read. Storage access is guarded: a blocked or absent store keeps the in-memory
+ * value.
  */
 
 export const REVIEW_DISMISSED_STORAGE_KEY = 'dsh-setup-workflows-reviews-dismissed'
