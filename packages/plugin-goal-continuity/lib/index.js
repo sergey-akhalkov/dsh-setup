@@ -2572,14 +2572,15 @@ function planHeadings(workspace, change) {
         // tagged read worker from it, so both gates must read the same mode.
         // Quoted prose and code spans are text, not metadata: an error message that
         // mentions `mode: read` must never make the lane read-only.
-        const plainTitle = title.replace(/"[^"]*"/gu, ' ').replace(/`[^`]*`/gu, ' ');
+        const stripQuoted = (value) => value.replace(/(`[^`]*`)|"[^"]*"|'(?=[^']*\s)[^']*'/gu, (_, code) => code ?? ' ');
+        const plainTitle = stripQuoted(title).replace(/`[^`]*`/gu, ' ');
         const unquotedMode = [...plainTitle.matchAll(/\(([^()]*)\)/gu)]
             .flatMap((group) => (group[1] ?? '').split(','))
             .map((entry) => /^mode:\s*(read|write)$/iu.exec(entry.trim())?.[1])
             .find((mode) => mode !== undefined) ??
             /(^|\s-\s)mode:\s*(read|write)(?=[\s,;)]|$)/iu.exec(plainTitle.replace(/\([^()]*\)/gu, ' '))?.[2] ??
             // A trailing declaration after a backticked token is metadata, not prose.
-            /`[^`]*`\s*[,;]\s*mode:\s*(read|write)(?=[\s,;)]|$)/iu.exec(title.replace(/"[^"]*"/gu, ' '))?.[1];
+            /`[^`]*`\s*[,;]\s*mode:\s*(read|write)(?=[\s,;)]|$)/iu.exec(stripQuoted(title))?.[1];
         let mode = unquotedMode?.toLowerCase() === 'read' ? 'read' : 'write';
         for (const match of title.matchAll(/`([^`]+)`/gu)) {
             const token = headingToken(match[1] ?? '');

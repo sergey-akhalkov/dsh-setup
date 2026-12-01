@@ -154,8 +154,11 @@ function unquotedLaneMeta(title: string): {
   readonly resources: readonly string[]
 } {
   // Quoted prose and code spans are text, not metadata: an error message that
-  // mentions `mode: read` must never make the lane read-only.
-  const plain = title.replace(/"[^"]*"/gu, ' ').replace(/`[^`]*`/gu, ' ')
+  // mentions `mode: read` must never make the lane read-only. Code spans are
+  // protected first, so a quote inside one cannot pair with a later quote.
+  const stripQuoted = (value: string): string =>
+    value.replace(/(`[^`]*`)|"[^"]*"|'(?=[^']*\s)[^']*'/gu, (_, code?: string) => code ?? ' ')
+  const plain = stripQuoted(title).replace(/`[^`]*`/gu, ' ')
   // A mode annotation sits at the heading start, after a dash, or anywhere in a
   // parenthesized metadata list (comma-separated).
   // A mode annotation is a whole metadata entry: inside parentheses the entry must
@@ -168,7 +171,7 @@ function unquotedLaneMeta(title: string): {
   const outside =
     /(^|\s-\s)mode:\s*(read|write)(?=[\s,;)]|$)/iu.exec(plain.replace(/\([^()]*\)/gu, ' '))?.[2] ??
     // A trailing declaration after a backticked token is metadata, not prose.
-    /`[^`]*`\s*[,;]\s*mode:\s*(read|write)(?=[\s,;)]|$)/iu.exec(title.replace(/"[^"]*"/gu, ' '))?.[1]
+    /`[^`]*`\s*[,;]\s*mode:\s*(read|write)(?=[\s,;)]|$)/iu.exec(stripQuoted(title))?.[1]
   const mode = grouped ?? outside
   const resources: string[] = []
   for (const match of plain.matchAll(
