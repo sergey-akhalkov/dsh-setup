@@ -54,4 +54,6 @@ Later task/spec rounds, filed for the fix pass:
   consumed before the keyword, so combined `mode:`+`resource:` metadata keeps the list while
   comma-bearing prose never hides the declaration (eb44e98). The recognized prefixes include
   `serial`, unquoted `mode:`/`resource:` tokens, and backticked forms, so a serial middle lane keeps
-  its owned file (64adfea, 1dbf56d, c49ee31).
+  its owned file (64adfea, 1dbf56d, c49ee31). A 23-case table covers every form and negative,
+  including `aria-owns`, quoted `owns`, and prose prefixes (dee418a); workspace-owned scopes in the
+  overlap refusal render relative (1460ac5).
