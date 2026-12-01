@@ -584,8 +584,9 @@ export class ReviewScheduler {
       }
       if (pending.remove === true) {
         // A held deletion retries only while the record still belongs to this
-        // attempt: a published terminal ERROR or another run's record is never
-        // this cleanup's to remove.
+        // attempt: a published terminal ERROR, a successor's PASS (same unit and
+        // even the same digest), or another run's record is never its to remove.
+        // The run id, not the digest, distinguishes two runs of one unit.
         if (current !== undefined) {
           try {
             const parsed = JSON.parse(current) as {
