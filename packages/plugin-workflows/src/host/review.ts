@@ -1081,13 +1081,15 @@ export function renderReviewPreview(input: ReviewPromptInput, attempt = 1): stri
     // The identifying id precedes the free text and the text is bounded on its
     // own, so a long task cannot push the id past the preview cap.
     lines.push(`Task id: ${input.task.id}`)
-    const text =
-      input.task.text.length > 500 ? `${input.task.text.slice(0, 500)}…` : input.task.text
-    lines.push(`Task: ${input.task.number ?? ''} ${text}`.trimEnd())
+    // Redact before the display cap: a credential cut mid-value no longer
+    // matches the sanitizer and would leak its prefix.
+    lines.push(
+      `Task: ${input.task.number ?? ''} ${sanitizeReviewText(input.task.text, 500)}`.trimEnd(),
+    )
   }
   if (input.section !== undefined) {
     const raw = input.section.title === '' ? '(untitled)' : input.section.title
-    const title = raw.length > 300 ? `${raw.slice(0, 300)}…` : raw
+    const title = sanitizeReviewText(raw, 300)
     lines.push(`Section: ${title} (key ${input.section.key})`)
     lines.push(`Covered tasks: ${String(input.section.covered.length)}`)
   }

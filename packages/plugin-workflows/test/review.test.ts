@@ -1911,6 +1911,31 @@ describe('review record store', () => {
     expect(long.length).toBeLessThanOrEqual(2_000)
     expect(long).toContain('Change: auth')
     expect(long).toContain(`Task id: ${'c'.repeat(16)}`)
+    // A quoted credential is redacted before either display cap.
+    const credentialTask = renderReviewPreview({
+      ...common,
+      scope: 'task',
+      task: {
+        id: 'd'.repeat(16),
+        number: '9.9',
+        text: `${'x'.repeat(420)} token="${'S'.repeat(120)}"`,
+      },
+    })
+    expect(credentialTask).toContain('[secret]')
+    expect(credentialTask).not.toContain('S'.repeat(8))
+    const credentialSection = renderReviewPreview({
+      ...common,
+      scope: 'task',
+      section: {
+        key: '1',
+        title: `${'y'.repeat(260)} password="${'P'.repeat(100)}"`,
+        recordId: 'e'.repeat(16),
+        covered: [],
+        unchecked: [],
+      },
+    })
+    expect(credentialSection).toContain('[secret]')
+    expect(credentialSection).not.toContain('P'.repeat(8))
   })
 
   it('keeps the same unit key across two rounds at different digests', async () => {

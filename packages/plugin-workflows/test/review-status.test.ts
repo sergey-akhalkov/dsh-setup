@@ -18,6 +18,7 @@ import {
   type ReviewLiveSource,
   type ReviewSettledEntry,
   reconcileDueReviews,
+  redactReviewLabel,
   retainDueReview,
   retainSettledReview,
   reviewStartCommand,
@@ -476,6 +477,13 @@ describe('live reviews', () => {
     )
     expect(sectionEntry?.label).toContain('[path]')
     expect(sectionEntry?.label).not.toContain(workspace)
+  })
+
+  it('redacts a credential before the label cap', () => {
+    const label = redactReviewLabel(`1. ${'x'.repeat(50)} token="${'S'.repeat(40)}"`, '/workspace')
+    expect(label).toContain('[secret]')
+    expect(label).not.toContain('S'.repeat(8))
+    expect((label ?? '').length).toBeLessThanOrEqual(80)
   })
 
   it('reports nothing when no run is pending', () => {

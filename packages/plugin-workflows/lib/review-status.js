@@ -312,7 +312,9 @@ export function redactReviewLabel(text, workspace) {
     safe = safe
         .replace(/\b[A-Za-z]:[\\/][^\s"'<>|]*/gu, '[path]')
         .replace(/\\\\[^\s"'<>|]+/gu, '[path]');
-    const bounded = safe.trim().slice(0, MAX_LABEL);
+    // The cap applies after redaction: a quoted credential cut mid-value would no
+    // longer match the sanitizer and would leak its prefix.
+    const bounded = sanitizeReviewText(safe.trim(), MAX_LABEL);
     return bounded === '' ? undefined : bounded;
 }
 /**
