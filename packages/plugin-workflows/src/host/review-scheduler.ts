@@ -475,12 +475,8 @@ export class ReviewScheduler {
     if (!onlyApprovals) {
       await removeIfOwned(`.dsh/workflows/records/${store}/${entry.change}/${suffix}`, true)
     }
-    // A replaced approval is restored byte-for-byte; only the approvals this
-    // publication created are removed, so a failed section never loses prior
-    // evidence.
-    // A replaced approval is never deleted: its previous bytes live in the
-    // staged copy, so cleanup restores it or leaves it for recovery.
-    const restored = new Set(restores.map((restore) => restore.path))
+    const replaced = new Set(restores.map((restore) => restore.path))
+    const restored = new Set<string>()
     for (const restore of restores) {
       if (!approvalPaths.includes(restore.path)) continue
       const target = await containedRecordTarget(entry.workspace, restore.path).catch(
@@ -547,7 +543,9 @@ export class ReviewScheduler {
       }
     }
     for (const relative of approvalPaths) {
-      if (restored.has(relative)) continue
+      // A replaced approval is never deleted: its restore may still succeed or
+      // its staged copy holds the previous bytes for recovery.
+      if (replaced.has(relative)) continue
       await removeIfOwned(relative, false, approvalTime)
     }
   }
