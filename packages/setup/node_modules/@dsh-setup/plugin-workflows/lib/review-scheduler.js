@@ -223,7 +223,7 @@ export class ReviewScheduler {
      * successor that publishes in between is never overwritten. The registry file
      * carries it across a plugin reload, when this instance's timers are gone.
      */
-    holdPendingRestore(workspace, restore, approvalTime, remove = false) {
+    holdPendingRestore(workspace, restore, approvalTime, remove = false, runId) {
         if (this.disposed)
             return;
         const key = restoreKey(workspace, restore.path);
@@ -236,6 +236,7 @@ export class ReviewScheduler {
             ...(restore.producingRunId === undefined ? {} : { producingRunId: restore.producingRunId }),
             ...(remove ? {} : { staged: stagedRestoreName(restore.path, approvalTime) }),
             ...(remove ? { remove: true } : {}),
+            ...(remove && runId !== undefined ? { runId } : {}),
             ...(pending?.timer === undefined ? {} : { timer: pending.timer }),
         });
         this.persistPendingRestores(workspace);
@@ -313,10 +314,18 @@ export class ReviewScheduler {
             }
             if (pending.remove === true) {
                 // A failed deletion retries while the file still belongs to this attempt.
-                if (current !== undefined && pending.approvalTime !== undefined) {
+                if (current !== undefined) {
                     try {
                         const parsed = JSON.parse(current);
-                        if (parsed.time !== pending.approvalTime) {
+                        if (parsed.verdict === 'ERROR') {
+                            this.pendingRestores.delete(key);
+                            return;
+                        }
+                        if (pending.runId !== undefined && parsed.runId !== pending.runId) {
+                            this.pendingRestores.delete(key);
+                            return;
+                        }
+                        if (pending.approvalTime !== undefined && parsed.time !== pending.approvalTime) {
                             this.forgetPendingRestore(pending);
                             return;
                         }

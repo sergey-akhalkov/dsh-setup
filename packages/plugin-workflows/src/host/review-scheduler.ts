@@ -283,6 +283,8 @@ interface PendingRestore {
   attempts?: number
   /** A failed deletion of an approval this attempt created. */
   remove?: boolean
+  /** The run that must still own the file when the deletion retries. */
+  runId?: string
 }
 
 /** The persisted form of one held rollback. */
@@ -493,6 +495,7 @@ export class ReviewScheduler {
     restore: { readonly path: string; readonly content: string; readonly producingRunId?: string },
     approvalTime: string | undefined,
     remove = false,
+    runId?: string,
   ): void {
     if (this.disposed) return
     const key = restoreKey(workspace, restore.path)
@@ -505,6 +508,7 @@ export class ReviewScheduler {
       ...(restore.producingRunId === undefined ? {} : { producingRunId: restore.producingRunId }),
       ...(remove ? {} : { staged: stagedRestoreName(restore.path, approvalTime) }),
       ...(remove ? { remove: true } : {}),
+      ...(remove && runId !== undefined ? { runId } : {}),
       ...(pending?.timer === undefined ? {} : { timer: pending.timer }),
     })
     this.persistPendingRestores(workspace)
@@ -580,10 +584,18 @@ export class ReviewScheduler {
       }
       if (pending.remove === true) {
         // A failed deletion retries while the file still belongs to this attempt.
-        if (current !== undefined && pending.approvalTime !== undefined) {
+        if (current !== undefined) {
           try {
-            const parsed = JSON.parse(current) as { time?: unknown }
-            if (parsed.time !== pending.approvalTime) {
+            const parsed = JSON.parse(current) as { time?: unknown; runId?: unknown; verdict?: unknown }
+            if (parsed.verdict === 'ERROR') {
+              this.pendingRestores.delete(key)
+              return
+            }
+            if (pending.runId !== undefined && parsed.runId !== pending.runId) {
+              this.pendingRestores.delete(key)
+              return
+            }
+            if (pending.approvalTime !== undefined && parsed.time !== pending.approvalTime) {
               this.forgetPendingRestore(pending)
               return
             }

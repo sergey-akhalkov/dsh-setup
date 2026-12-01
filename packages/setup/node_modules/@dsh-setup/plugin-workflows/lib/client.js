@@ -14542,7 +14542,10 @@ window.__ModuleLoader__.load({
       const activityId = (0, import_react9.useId)();
       const panelId = `${activityId}-panel`;
       const view = reviewTriggerView(props.entries, dismissed, t);
-      const rows = orderReviews(visibleReviews(props.entries, dismissed));
+      const rank = (entry) => entry.state === "settled" ? 2 : entry.state === "due" ? 1 : 0;
+      const rows = [...orderReviews(visibleReviews(props.entries, dismissed))].sort(
+        (a, b) => rank(a) - rank(b)
+      );
       const finished = rows.filter((entry) => entry.state === "settled");
       const changeOpen = (0, import_react9.useCallback)((next) => {
         if (!next) {

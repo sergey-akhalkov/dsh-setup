@@ -84,7 +84,12 @@ export function ReviewsControl(props: {
   const panelId = `${activityId}-panel`
 
   const view = reviewTriggerView(props.entries, dismissed, t)
-  const rows = orderReviews(visibleReviews(props.entries, dismissed))
+  // One header per group, like the background-jobs panel: live, due, finished.
+  const rank = (entry: (typeof props.entries)[number]): number =>
+    entry.state === 'settled' ? 2 : entry.state === 'due' ? 1 : 0
+  const rows = [...orderReviews(visibleReviews(props.entries, dismissed))].sort(
+    (a, b) => rank(a) - rank(b),
+  )
   const finished = rows.filter((entry) => entry.state === 'settled')
 
   const changeOpen = useCallback((next: boolean): void => {
