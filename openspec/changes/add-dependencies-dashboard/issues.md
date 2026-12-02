@@ -4,6 +4,11 @@ Fixed in `98e927f`: the validator reads only active `$ToolVersion`/`$ApiVersion`
 commented old pin no longer masks drift; two active values fail), the pnpm and OpenSpec CLI rows must
 read their source from the documented npm packages, and `=` is part of a documented command token.
 
+Fixed in `b8a8f24`: the row disclosure uses the same `followUpsFor` filter as the plan, so an
+expanded row with no target withholds every target-dependent step and cannot print an incomplete
+install command. Fixed in `14ff9f7`: the documented-command token keeps the hyphen, so a
+hyphenated sibling package does not pass as the documented one.
+
 Deferred P1s from the review rounds:
 
 - **Section 1 (validator).** Two installer-owned dependencies (`hindsight-api==$ApiVersion` and the
