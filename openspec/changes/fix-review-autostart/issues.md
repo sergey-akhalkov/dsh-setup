@@ -7,7 +7,10 @@
   digest (`liveReviewCovers`). The first fix (`8d28b8f`) binds both close paths to `scopeDigestFor`,
   but a whole-spec run stores only the ordinary digest and no `scopeDigest`, so an undefined binding
   is still read as coverage. The complete fix passes both digests through the same
-  `liveReviewCovers` rule; the scoped-integration probe already refuses correctly.
+  `liveReviewCovers` rule; the scoped-integration probe already refuses correctly. **Fixed in
+  `1e0555d`**: both close paths compare the live run's ordinary and scoped digests (liveness only
+  when the run carries neither), and the verifier also rejects a stale done record, an unamended
+  final answer for a lead_action, and a partial batch answer.
 - **Fixed P0 (`0b43dad`):** a custom turn-close integration review lost its due row and close refusal
   because completion retirement keyed on the phase instead of the built-in definition id.
 - **Deferred P1s (sections 1, 3, 4, 5):** intent admission bypasses `reviewAutostart`; batch claims
