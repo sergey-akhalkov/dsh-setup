@@ -341,7 +341,8 @@ function fakeHost(
               execute: (args: unknown, exec: { agent?: unknown; signal?: AbortSignal }) =>
                 execute(
                   args,
-                  exec.signal === undefined && (exec as { testSignalless?: boolean }).testSignalless !== true
+                  exec.signal === undefined &&
+                    (exec as { testSignalless?: boolean }).testSignalless !== true
                     ? { ...exec, signal: new AbortController().signal }
                     : exec,
                 ),
@@ -15601,7 +15602,12 @@ describe('public review start through the workflows tool', () => {
     await journalOpenTurn(dir, 7)
     ;(host.agent as { status?: string }).status = 'running'
     const tool = host.toolDefinitions.find((entry) => entry.name === 'workflows') as
-      | { execute: (args: unknown, exec: { agent: unknown; signal?: AbortSignal; testSignalless?: boolean }) => Promise<{ text: string }> }
+      | {
+          execute: (
+            args: unknown,
+            exec: { agent: unknown; signal?: AbortSignal; testSignalless?: boolean },
+          ) => Promise<{ text: string }>
+        }
       | undefined
     if (tool === undefined) throw new Error('the workflows tool is missing')
     let releaseWrite: () => void = () => undefined
@@ -15674,7 +15680,12 @@ describe('public review start through the workflows tool', () => {
       async () => ({ kind: 'continue' }),
     )
     const tool = host.toolDefinitions.find((entry) => entry.name === 'workflows') as
-      | { execute: (args: unknown, exec: { agent: unknown; signal?: AbortSignal; testSignalless?: boolean }) => Promise<{ text: string }> }
+      | {
+          execute: (
+            args: unknown,
+            exec: { agent: unknown; signal?: AbortSignal; testSignalless?: boolean },
+          ) => Promise<{ text: string }>
+        }
       | undefined
     if (tool === undefined) throw new Error('the workflows tool is missing')
     let releaseRead: () => void = () => undefined

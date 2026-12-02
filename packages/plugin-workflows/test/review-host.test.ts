@@ -1673,7 +1673,7 @@ describe('review round settlement', () => {
         | {
             execute: (
               args: Record<string, unknown>,
-              context: { agent: unknown },
+              context: { agent: unknown; signal?: AbortSignal },
             ) => Promise<{ text?: string }>
           }
         | undefined
@@ -1739,7 +1739,7 @@ describe('review round settlement', () => {
       ).digest
       const started = await tool?.execute(
         { action: 'start', definitionId: definition.id, change: 'auth' },
-        { agent: host.agent },
+        { agent: host.agent, signal: new AbortController().signal },
       )
       expect(started?.text).toContain('started')
       await waitFor(() => host.releases.length === 2)
@@ -2273,13 +2273,13 @@ describe('review round settlement', () => {
         | {
             execute: (
               args: Record<string, unknown>,
-              context: { agent: unknown },
+              context: { agent: unknown; signal?: AbortSignal },
             ) => Promise<{ text?: string }>
           }
         | undefined
       const started = await tool?.execute(
         { action: 'start', definitionId: definition.id, change: 'auth', section: SECTION.key },
-        { agent: host.agent },
+        { agent: host.agent, signal: new AbortController().signal },
       )
       expect(started?.text).toContain('started')
       // The reduced unit is not settled from the larger record: one reviewer runs.
@@ -2483,13 +2483,13 @@ describe('due review feed', () => {
         | {
             execute: (
               args: Record<string, unknown>,
-              context: { agent: unknown },
+              context: { agent: unknown; signal?: AbortSignal },
             ) => Promise<{ text?: string }>
           }
         | undefined
       const started = await tool?.execute(
         { action: 'start', definitionId: 'integration-review', change: 'auth' },
-        { agent: host.agent },
+        { agent: host.agent, signal: new AbortController().signal },
       )
       expect(started?.text).toContain('started')
       await waitFor(() => host.digests.length === 1)
@@ -2598,13 +2598,13 @@ describe('due review feed', () => {
         | {
             execute: (
               args: Record<string, unknown>,
-              context: { agent: unknown },
+              context: { agent: unknown; signal?: AbortSignal },
             ) => Promise<{ text?: string }>
           }
         | undefined
       const started = await tool?.execute(
         { action: 'start', definitionId: 'spec-review', change: 'auth' },
-        { agent: host.agent },
+        { agent: host.agent, signal: new AbortController().signal },
       )
       expect(started?.text).toContain('started')
       await waitFor(() => host.digests.length === 1)
@@ -3020,13 +3020,13 @@ describe('due review feed', () => {
         | {
             execute: (
               args: Record<string, unknown>,
-              context: { agent: unknown },
+              context: { agent: unknown; signal?: AbortSignal },
             ) => Promise<{ text?: string }>
           }
         | undefined
       await tool?.execute(
         { action: 'start', definitionId: 'integration-review', change: 'auth' },
-        { agent: host.agent },
+        { agent: host.agent, signal: new AbortController().signal },
       )
       await waitFor(() => host.digests.length === 1)
       // The reviewer stays pending; one poll must already show the live row and
