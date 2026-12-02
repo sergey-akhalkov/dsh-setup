@@ -1,5 +1,13 @@
 # Issues and deferred work
 
+- **Round-8 review findings (open, parked).** The unit is parked after eight review rounds; the last
+  round found three open items: (a) recovery and adoption resolve the *first* review step of a
+  definition, so a workflow with two review steps can strand the second one — resolve the owned
+  review from the run's pending step and persist its signed unit key; (b) a failed predecessor
+  cancellation lets the fresh review proceed — propagate the cleanup write failure and retry before
+  dispatch; (c) the journal turn lookup reads only the first 10,000 records — read the newest
+  boundary across all pages. Each has a concrete fix and needs a dedicated pass with the lock-seam
+  tests below.
 - **Resolved in `b574d8e`.** The two spec-review P1s — a failed cancellation releasing trigger keys,
   and a historical turn authorizing adoption — are fixed and covered: the key release is gated on a
   confirmed publication, and a tool result without a live execution signal leaves the attempt pending
