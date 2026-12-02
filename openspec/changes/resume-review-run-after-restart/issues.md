@@ -1,5 +1,10 @@
 # Issues and deferred work
 
+- **Start binding fixed (`1dd2002`).** A signal-less model or pre-execute start samples the live turn
+  before the journal lookup and defers when it changed, and every unbound start defers regardless of
+  the agent status; the fake host now mirrors the runtime's required execution signal. host-wiring
+  272/272 and the affected suites 118/118.
+
 - **Scheduled P1s from the final spec round.** (a) A run that recorded no rule/store is accepted only at the same definition version; a cross-version legacy run with only a captured key is not resumed (the spec now says so). (b) A store move across the record-before-run-file window leaves the run interrupted rather than reconciled at the original store; a manual resume recovers it. (c) An unbound signal-less start defers while the owner may be executing; an idle session keeps the previous external-edit start.)
 
 - **Resolved and merged (39cc5296, 9a9bf3ab).** The review-owner seam now binds every signal-less start (model tool and pre-execute) to the journaled open turn before admission and defers when no turn exists, captures the session generation at entry in the cancellation guard through the resume write and reviewer dispatch, defers a watcher event whose turn cannot be bound (edit journaled, unit due, trigger key unconsumed), compares the recorded rule/store in the resume matcher, and keeps the startup-recovery retry limited to failed ids. The full host-wiring and the six affected suites pass on the merged tree.
