@@ -163,7 +163,7 @@ function workspaceManifests(repo: RepoSource): WorkspaceManifest[] {
 /** A row keyed by the third-party package it describes. */
 /** True when the command appears as complete tokens, not inside a longer token. */
 function containsCommand(document: string, command: string): boolean {
-  const token = /[A-Za-z0-9_@./=~]/u
+  const token = /[A-Za-z0-9_@./=~-]/u
   let index = document.indexOf(command)
   while (index !== -1) {
     const before = index === 0 ? '' : (document[index - 1] ?? '')
