@@ -85,6 +85,8 @@ export interface RestartSupersedeInput {
     readonly change: string;
     readonly scope: 'whole' | 'task';
     readonly rule: string;
+    /** The record store this unit writes; the rule and the store are separate facts. */
+    readonly store: string;
     /** The loaded definition whose fresh round supersedes: the same store and rule. */
     readonly definitionId: string;
     readonly definitionVersion: number;

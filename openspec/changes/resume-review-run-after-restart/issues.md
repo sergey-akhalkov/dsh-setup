@@ -1,5 +1,21 @@
 # Issues and deferred work
 
+- **Round-10/11 review findings (open, parked).** Remaining P0s: (a) a watcher queued after a reload
+  has no cancellation — the naive deferral regressed the watcher-path tests, so the fix must record
+  the event, keep its trigger key, and gate only the review dispatch on a live turn; (b) the resume
+  matcher accepts a run whose signed rule/store differ from the selected step — compare the captured
+  values at resume and reconcile an existing publication against the run's original store; (c) one
+  failed startup write stops recovery for the remaining runs — continue the loop, retain the failed
+  ids for retry, and keep adoption eligible until they recover. P1: watcher edits before the first
+  owner turn must still journal and evaluate due work. Fixed in this round: the cross-version cleanup
+  compares the recorded rule/store (with a display-name-bump test), and the tool-result test covers
+  both the no-signal and the live-signal case.
+- **Recommended follow-up design.** Replace the heuristics with one review-owner module: a review run
+  records its rule, store, and signed unit key at start; recovery, adoption, and cleanup resolve the
+  owned unit from that record (never from the loaded definition's first review step); the watcher
+  start and every cleanup carry the originating turn's cancellation through the lock; and a fresh
+  review cannot dispatch until its predecessor's cancellation commits. That removes the version
+  guesses and the per-path guards this unit accumulated.
 - **Round-9 review findings (open, parked).** Two P0s remain: (a) a watcher queued after a reload has
   no cancellation state, so a stop during the run-lock wait can still persist a resumed run and its
   trigger key — bind the watcher start to the originating live turn or leave the review due until an

@@ -2310,11 +2310,19 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
           : dedupeKey
       const session = event.session ?? ''
       const entryGeneration = sessionGeneration(session)
+      const reviewStep = definition.steps.find((step) => step.executor === 'review')
       const runContext = {
         ...(event.name === undefined ? {} : { name: event.name }),
         ...extraContext,
+        // The run records the review identity it was created under, so cleanup
+        // can verify a predecessor across a definition-version bump.
+        ...(reviewStep === undefined
+          ? {}
+          : {
+              reviewRule: reviewIdentityOf(definition, reviewStep),
+              reviewStore: reviewStoreOf(definition, reviewStep),
+            }),
       }
-      const reviewStep = definition.steps.find((step) => step.executor === 'review')
       const capturedReviewKey =
         reviewStep === undefined ? undefined : reviewKeyOfContext(reviewStep, runContext)
       const run = createRun({
@@ -7082,6 +7090,7 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
               change,
               scope: spec.scope,
               rule: reviewRule,
+              store: reviewStoreOf(reviewDefinition, step),
               definitionId: reviewDefinition.id,
               definitionVersion: reviewDefinition.version,
               unitKey,
@@ -7725,15 +7734,23 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
     reserveStart(workspace)
     try {
       const reviewStep = definition.steps.find((step) => step.executor === 'review')
+      const signedContext =
+        reviewStep === undefined
+          ? context
+          : {
+              ...context,
+              reviewRule: reviewIdentityOf(definition, reviewStep),
+              reviewStore: reviewStoreOf(definition, reviewStep),
+            }
       const capturedReviewKey =
-        reviewStep === undefined ? undefined : reviewKeyOfContext(reviewStep, context)
+        reviewStep === undefined ? undefined : reviewKeyOfContext(reviewStep, signedContext)
       const run = createRun({
         definition: { id: definition.id, name: definition.name, version: definition.version },
 
         trigger: definition.trigger.kind,
         session: sessionId,
         workspace,
-        context,
+        context: signedContext,
         steps: definition.steps.map((step) => step.id),
         now: journal.time(),
         ...(dedupeKey === undefined ? {} : { dedupeKey }),

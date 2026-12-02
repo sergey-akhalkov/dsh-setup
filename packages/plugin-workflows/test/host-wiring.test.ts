@@ -14837,8 +14837,19 @@ describe('public review start through the workflows tool', () => {
       expect(
         (await seeded.runs.readAuthenticatedRun(dir, seeded.id, seeded.auth as never))?.status,
       ).toBe('interrupted')
-      // The next live owner event adopts the same run exactly once.
-      await ownerPreStep(host)
+      // A tool result carrying a live execution signal adopts the same run
+      // before any pre-step or close.
+      await host.emit(
+        'tools/result',
+        {
+          agent: host.agent,
+          callId: 'call-1',
+          name: 'read',
+          arguments: {},
+          signal: new AbortController().signal,
+        },
+        { isError: false, content: [{ type: 'text', text: 'ok' }] },
+      )
       await waitFor(async () =>
         stub.prompts.some((prompt) => prompt.includes('review:auth:section:1')),
       )

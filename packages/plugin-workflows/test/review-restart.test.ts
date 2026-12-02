@@ -50,6 +50,7 @@ function validRecord(): Record<string, unknown> {
   return {
     definition: 'task-review',
     rule: 'task-review',
+  store: 'task-review',
     change: 'auth',
     phase: 'task',
     scope: 'task',
@@ -199,6 +200,7 @@ const INPUT = {
   change: 'auth',
   scope: 'task' as const,
   rule: 'task-review',
+  store: 'task-review',
   definitionId: 'task-review',
   definitionVersion: 1,
   unitKey: `review:auth:task:${TASK_ID}`,
@@ -273,6 +275,20 @@ describe('restart supersede', () => {
     expect(state.writes[0]?.reason).toBe(RESTART_SUPERSEDE_REASON)
   })
 
+  it('cancels a same-rule predecessor across a definition version bump', async () => {
+    const base = interrupted()
+    const recorded = {
+      ...base,
+      definition: { ...base.definition, version: 2 },
+      context: { ...base.context, reviewRule: 'task-review', reviewStore: 'task-review' },
+      reviewKey: INPUT.unitKey,
+    }
+    const state = harness(recorded)
+    await supersedeInterruptedReviews(state.deps, { ...INPUT, definitionVersion: 2 })
+    expect(state.writes).toHaveLength(1)
+    expect(state.writes[0]?.status).toBe('cancelled')
+  })
+
   it('keeps a predecessor of another definition version resumable', async () => {
     const run = interrupted()
     const state = harness(run)
@@ -327,6 +343,7 @@ describe('restart supersede', () => {
       change: 'auth',
       scope: 'whole',
       rule: 'spec-review',
+      store: 'spec-review',
       definitionId: 'spec-review',
       definitionVersion: 2,
       unitKey: 'review:auth:whole:integration',
@@ -346,6 +363,7 @@ describe('restart supersede', () => {
       change: 'auth',
       scope: 'whole',
       rule: 'spec-review',
+      store: 'spec-review',
       definitionId: 'spec-review',
       definitionVersion: 2,
       unitKey: 'review:auth:whole:integration',
@@ -378,6 +396,7 @@ describe('restart supersede', () => {
       change: 'auth',
       scope: 'whole',
       rule: 'spec-review',
+      store: 'spec-review',
       definitionId: 'spec-review',
       definitionVersion: 1,
       unitKey: 'review:auth:whole:spec',

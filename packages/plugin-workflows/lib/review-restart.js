@@ -199,12 +199,23 @@ export async function supersedeInterruptedReviews(deps, input) {
     const sameUnit = (run, definition, step) => {
         if (run.definition.id !== input.definitionId)
             return false;
-        // A predecessor created by another definition version may have carried a
-        // different rule identity: destructive cleanup needs the same version.
-        if (run.definition.version !== input.definitionVersion)
-            return false;
-        if (reviewIdentityOf(definition, step) !== input.rule)
-            return false;
+        const recordedRule = typeof run.context.reviewRule === 'string' ? run.context.reviewRule : undefined;
+        const recordedStore = typeof run.context.reviewStore === 'string' ? run.context.reviewStore : undefined;
+        if (run.definition.version === input.definitionVersion) {
+            if (reviewIdentityOf(definition, step) !== input.rule)
+                return false;
+            if (reviewStoreOf(definition, step) !== input.store)
+                return false;
+        }
+        else {
+            // A version bump can change the rule and the store: only a run that
+            // recorded both can be verified across the bump; an unverifiable
+            // identity is preserved.
+            if (recordedRule === undefined || recordedRule !== input.rule)
+                return false;
+            if (recordedStore === undefined || recordedStore !== input.store)
+                return false;
+        }
         const key = reviewKeyOfRun(run, step, input.definitionVersion);
         // A verifiable key is the final decision: a task that moved to another unit
         // must not let that unit's round cancel the run its old unit still needs.
