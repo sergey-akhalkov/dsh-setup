@@ -1374,6 +1374,10 @@ export function createWorktreeRoutes(host: WorktreeRoutesHost): FetchRoute[] {
             lastAttempt.confirmation === undefined ||
             lastAttempt.confirmation.fingerprint !== fingerprint
           ) {
+            // A replacement confirmation must never be issued while a turn runs.
+            const liveNow = host.liveAgentCountNow?.(workspace)
+            const liveRefusal = liveNow === undefined ? undefined : liveTurnRefusal(liveNow)
+            if (liveRefusal !== undefined) return errorResponse(409, liveRefusal)
             return errorResponse(
               409,
               'The worktree changed after the confirmation; review the refreshed details.',
