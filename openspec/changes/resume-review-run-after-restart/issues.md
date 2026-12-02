@@ -1,5 +1,7 @@
 # Issues and deferred work
 
+- **Recovered-turn store (53beba3, fixed).** The watcher keeps a journal-recovered turn in its own map: tool and command starts use it for the cancellation binding, while pre-step and adoption still treat the turn as unobserved, so the progress-gate fingerprint capture is preserved.
+
 - **Live-map exclusion (4626f2d, fixed).** A journal-recovered watcher turn stays local to the event: writing it into the live map made the next root pre-step skip the implementation fingerprint and let a shell edit bypass the progress gate. The pre-step now also captures a baseline when the map has no entry for the turn.
 
 - **Adoption-test gap (P1).** The adoption test seeds the journal with an empty turn cache and sends
