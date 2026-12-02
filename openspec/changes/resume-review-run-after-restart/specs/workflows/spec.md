@@ -4,16 +4,31 @@
 
 ### Requirement: Load-time adoption of a stranded review
 
-On the first event after a host load, the host SHALL adopt each stranded review run that is
+On the first eligible event after a host load, the host SHALL adopt each stranded review run that is
 resumable, verdict-less, interrupted with the host-ended reason, and either an explicit round or an
-automatic round while `reviewAutostart` is enabled. It SHALL re-dispatch the run through the resume
-seam under the run lock, keep its run id, recheck the selection and live coverage, and MUST NOT
-create a second run for the unit.
+automatic round while `reviewAutostart` is enabled. An eligible event is one from the run's owning
+session that establishes a live turn and its cancellation state — a pre-step, a tool result while a
+live turn is known, or the turn close — and an event that cannot establish the live turn leaves the
+attempt available for the next one. Candidates are considered newest first, one unit gets one winner,
+a rejected newer candidate does not consume the unit, and a stranded run whose change is archived is
+settled cancelled once instead of adopted. It SHALL re-dispatch the run through the resume seam under
+the run lock, keep its run id, recheck the selection and live coverage, and MUST NOT create a second
+run for the unit.
 
 #### Scenario: A reloaded host adopts the stranded round
 
 - **WHEN** the host loads with an interrupted, verdict-less review run whose review step is pending
-- **THEN** its first event from the owning session re-dispatches that run once, and the gate sees a live review without a user start
+- **THEN** its first eligible event from the owning session re-dispatches that run once, and the gate sees a live review without a user start
+
+#### Scenario: A tool result before any live turn leaves the attempt
+
+- **WHEN** the first event after the load is a tool result and no pre-step has established the live owning turn
+- **THEN** the adoption waits for the next eligible event instead of resuming on an unverified turn
+
+#### Scenario: An archived change is settled, not adopted
+
+- **WHEN** a stranded run's change is archived
+- **THEN** the run is settled cancelled once with no reviewer activation
 
 #### Scenario: Excluded interruptions start nothing
 

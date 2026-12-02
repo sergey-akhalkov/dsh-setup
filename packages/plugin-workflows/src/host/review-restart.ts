@@ -1,6 +1,6 @@
 import type { Definition, Step } from './definitions.js'
 import { reviewIdentityOf, reviewStoreOf } from './definitions.js'
-import { MAX_REVIEW_RECORD_BYTES, readWorkspaceFile } from './evidence.js'
+import { MAX_REVIEW_RECORD_BYTES, readWorkspaceFile, workspaceFilePresence } from './evidence.js'
 import { localRecordError } from './projection.js'
 import { pendingStep } from './resume.js'
 import { localReviewRecordPath, reviewPhase, reviewUnitKey } from './review.js'
@@ -57,17 +57,19 @@ function reviewKeyOfRun(run: WorkflowRun, step: Step, loadedVersion: number): st
   return reviewKeyOfContext(step, run.context)
 }
 
-/** Whether the unit's authoritative record is absent, unreadable, or a valid record. */
+/** Whether the unit's authoritative record is absent, unreadable, foreign, or a valid record. */
 export type UnitReviewRecordState =
   | { readonly kind: 'absent' }
   | { readonly kind: 'unreadable' }
+  | { readonly kind: 'foreign' }
   | { readonly kind: 'record'; readonly record: Record<string, unknown> }
 
 /**
  * The unit's authoritative local record as a tri-state read. A missing file is
- * absent; an unreadable, oversized, malformed, or wrong-unit file is
- * unreadable, never absent, so a temporarily locked verdict cannot make its
- * publisher look verdict-less.
+ * absent; an unreadable, oversized, or malformed file is unreadable, never
+ * absent, so a temporarily locked verdict cannot make its publisher look
+ * verdict-less. A valid record written by another rule or unit is foreign: a
+ * fresh start for this rule may proceed, but its publisher is not this unit's.
  */
 export async function unitReviewRecordState(
   workspace: string,
@@ -98,21 +100,30 @@ export async function unitReviewRecordState(
   } catch {
     return { kind: 'unreadable' }
   }
-  if (read === undefined) return { kind: 'absent' }
+  if (read === undefined) {
+    // readWorkspaceFile folds a read error into undefined. Only a confirmed
+    // absent path is absence; a present or inaccessible record must defer.
+    const presence = await workspaceFilePresence(workspace, path)
+    return presence === 'absent' ? { kind: 'absent' } : { kind: 'unreadable' }
+  }
   try {
     const raw = JSON.parse(read.text) as unknown
     if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
       return { kind: 'unreadable' }
     }
     const record = raw as Record<string, unknown>
-    // A malformed or wrong-unit file is not publication proof: the shared
-    // record validator and the step's own identity must both accept it.
+    // A malformed file is not publication proof; a valid record of another
+    // rule or unit is foreign rather than unreadable.
     if (localRecordError(record) !== undefined) return { kind: 'unreadable' }
-    if (record.rule !== reviewIdentityOf(definition, step)) return { kind: 'unreadable' }
-    if (record.change !== change) return { kind: 'unreadable' }
-    if (record.scope !== spec.scope) return { kind: 'unreadable' }
-    if (record.phase !== reviewPhase(spec.scope, spec.phase)) return { kind: 'unreadable' }
-    if (spec.scope === 'task' && record.taskId !== recordId) return { kind: 'unreadable' }
+    if (
+      record.rule !== reviewIdentityOf(definition, step) ||
+      record.change !== change ||
+      record.scope !== spec.scope ||
+      record.phase !== reviewPhase(spec.scope, spec.phase) ||
+      (spec.scope === 'task' && record.taskId !== recordId)
+    ) {
+      return { kind: 'foreign' }
+    }
     return { kind: 'record', record }
   } catch {
     return { kind: 'unreadable' }
@@ -141,7 +152,8 @@ export async function publishedReviewState(
 ): Promise<{ readonly runId?: string; readonly unreadable: boolean }> {
   const state = await unitReviewRecordState(workspace, definition, step, change, recordId)
   if (state.kind === 'unreadable') return { unreadable: true }
-  if (state.kind === 'absent') return { unreadable: false }
+  // A foreign record is not this unit's publisher: a fresh start may proceed.
+  if (state.kind !== 'record') return { unreadable: false }
   return {
     unreadable: false,
     ...(typeof state.record.runId === 'string' ? { runId: state.record.runId } : {}),

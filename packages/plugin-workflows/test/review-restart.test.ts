@@ -385,6 +385,20 @@ describe('recovery record reader', () => {
     expect(
       (await unitReviewRecordState(workspace, reviewDefinition, step, 'auth', TASK_ID)).kind,
     ).toBe('unreadable')
+    // A present but non-file path is unreadable, not absent: only a confirmed
+    // missing path is absence.
+    await rm(path, { force: true })
+    await mkdir(path)
+    expect(
+      (await unitReviewRecordState(workspace, reviewDefinition, step, 'auth', TASK_ID)).kind,
+    ).toBe('unreadable')
+    await rm(path, { recursive: true, force: true })
+    // A valid record of another rule is foreign, not unreadable: a fresh start
+    // for this rule may proceed.
+    await writeFile(path, JSON.stringify({ ...validRecord(), rule: 'other-review' }), 'utf8')
+    expect(
+      (await unitReviewRecordState(workspace, reviewDefinition, step, 'auth', TASK_ID)).kind,
+    ).toBe('foreign')
   })
 
   it('reads a record up to the shared publisher bound and rejects one above it', async () => {

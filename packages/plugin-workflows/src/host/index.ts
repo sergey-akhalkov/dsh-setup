@@ -5023,7 +5023,7 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
         // event: the same bounded adoption pass runs here, not only at pre-step.
         const ownerTurn = turns.get(String(session.id))
         if (ownerTurn !== undefined) {
-          void adoptInterruptedReviews(workspace, String(session.id), agent, ownerTurn, undefined)
+          void adoptInterruptedReviews(workspace, String(session.id), agent, ownerTurn, exec.signal)
         }
       } catch (error) {
         // Observability never breaks tool dispatch; the failure is published.
@@ -6149,6 +6149,8 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
     )
     if (runs.length === 0) return
     const definitions = await definitionsFor(workspace)
+    const activeChanges = await activeChangeNames(workspace)
+    const archivedChanges = await archivedChangeNames(workspace)
     // One winner per unit: the newest resumable round carries the review; an
     // older interrupted round of the same unit is left for the queue.
     const adoptedUnits = new Set<string>()
@@ -6157,11 +6159,35 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
       if (adoptionAttempts.has(run.id)) continue
       if (run.status !== 'interrupted' || run.reason !== INTERRUPTED_REASON) continue
       if (run.session !== sessionId) continue
+      const changeName = typeof run.context.name === 'string' ? run.context.name : undefined
+      // The close's archived-change rule applies before adoption: a review of an
+      // archived change is settled cancelled once, never reopened for a failed
+      // attempt against artifacts that are gone.
+      if (
+        changeName !== undefined &&
+        !activeChanges.has(changeName) &&
+        archivedChanges.has(changeName)
+      ) {
+        adoptionAttempts.add(run.id)
+        await withRunLock(run.id, async () => {
+          const current = await readAuthenticatedRun(workspace, run.id, auth).catch(() => undefined)
+          if (current === undefined || current.status !== 'interrupted') return
+          const settled = setRunStatus(
+            current,
+            'cancelled',
+            journal.time(),
+            'the change was archived; the review no longer runs',
+          )
+          await writeCommit(workspace, settled, auth).catch(() => undefined)
+        }).catch(() => undefined)
+        continue
+      }
       const definition = definitions.find((entry) => entry.id === run.definition.id)
       const step = definition?.steps.find((entry) => entry.executor === 'review')
       if (definition === undefined || step === undefined) continue
       const unitKey = reviewKeyOfContext(step, run.context)
-      if (unitKey !== undefined && adoptedUnits.has(unitKey)) continue
+      const reservation = unitKey === undefined ? undefined : `${definition.id}\u0000${unitKey}`
+      if (reservation !== undefined && adoptedUnits.has(reservation)) continue
       if (!reviewStepPending(run, definition) || pendingStep(run) !== step.id) continue
       const explicit =
         run.context.explicitReview === true && run.context.explicitReviewConsumed !== true
@@ -6169,7 +6195,6 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
       // start nothing; only the explicit round may adopt without autostart.
       if (!explicit && !reviewAutostartAllows(false, config.reviewAutostart)) continue
       adoptionAttempts.add(run.id)
-      if (unitKey !== undefined) adoptedUnits.add(unitKey)
       const release = await acquireAdmission(workspace)
       try {
         if (signal?.aborted ?? false) break
@@ -6189,6 +6214,12 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
             throw new Error('a load-time adoption never creates a fresh run')
           },
         })
+        // Reserve the unit only after the locked decision confirmed a resumed
+        // run or a live winner: a rejected newer candidate must not suppress an
+        // eligible older run of the same unit.
+        if (started.kind === 'started' || started.kind === 'live') {
+          if (reservation !== undefined) adoptedUnits.add(reservation)
+        }
         if (started.kind !== 'started') continue
         reviewStarting.set(started.run.id, started.run)
         try {
@@ -7820,6 +7851,8 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
     readonly ids: readonly string[]
     /** A section request covers only its exact checked set; a task request is contained. */
     readonly section: boolean
+    /** The caller's session: a resume marker alone covers only for its owner. */
+    readonly session: string
   }): Promise<{ complete?: WorkflowRun; partial?: WorkflowRun }> => {
     const resumedHere = resumedReviewUnits.get(
       `${input.workspace}\u0000${input.definition.id}\u0000${input.reviewKey}`,
@@ -7831,7 +7864,9 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
         run.context.name === input.change &&
         (run.status === 'running' || run.status === 'blocked') &&
         reviewStepPending(run, input.definition) &&
-        (reviewLive(run) || reviewStarting.has(run.id) || resumedHere === run.id),
+        (reviewLive(run) ||
+          reviewStarting.has(run.id) ||
+          (resumedHere === run.id && run.session === input.session)),
     )
     const sameUnit = (run: WorkflowRun): boolean =>
       reviewKeyOfContext(input.step, run.context) === input.reviewKey
@@ -8157,6 +8192,7 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
         reviewKey: reviewKeyOfContext(step, context) ?? reviewKey,
         ids,
         section: context.section !== undefined,
+        session: input.sessionId,
       })
       if (coverage.complete !== undefined) return { kind: 'live', run: coverage.complete }
       if (coverage.partial !== undefined) {
@@ -8267,6 +8303,7 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
         reviewKey,
         ids: refreshed.ids,
         section: refreshed.context.section !== undefined,
+        session: input.sessionId,
       })
       if (coverage.complete !== undefined) {
         decision = { kind: 'live', run: coverage.complete }
@@ -8480,6 +8517,7 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
       reviewKey,
       ids: refreshed.ids,
       section: refreshed.context.section !== undefined,
+      session: input.sessionId,
     })
     if (coverage.complete !== undefined) return { kind: 'live', run: coverage.complete }
     if (coverage.partial !== undefined) {
@@ -8574,7 +8612,8 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
         // Capture the originating turn before any await: a later turn's
         // cancellation state must not decide this start.
         const entryTurn = turns.get(sessionId)
-        const cancelled = (): boolean => turnCancelled(sessionId, entryTurn)
+        const cancelled = (): boolean =>
+          exec.signal?.aborted === true || turnCancelled(sessionId, entryTurn)
         // Invocation order: a call that started before a checkpoint amendment
         // but returned after it must not count as a later remedy call.
         if (workspaceFor(services, agent.session) !== undefined) {
@@ -11070,6 +11109,7 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
     definitions: Definition[],
     sessionGenerationAtEntry: number,
     entryTurn: number | undefined,
+    entrySignal?: AbortSignal,
   ): WorkflowsToolHost => {
     const questions = questionsFor(agent)
     return {
@@ -11114,7 +11154,8 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
         const sessionId = String(agent.session.id)
         // The turn was captured at tool entry before authentication: a later
         // turn must not decide this call's cancellation state.
-        const cancelled = (): boolean => turnCancelled(sessionId, entryTurn)
+        const cancelled = (): boolean =>
+          entrySignal?.aborted === true || turnCancelled(sessionId, entryTurn)
         await recoverIfNeeded(workspace)
         const reviewStep = definition.steps.find((step) => step.executor === 'review')
         let context: Readonly<Record<string, unknown>> = {}
@@ -11469,7 +11510,7 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
               { type: 'text', text: String((value as { text?: unknown }).text ?? '') },
             ],
           },
-          execute: async (args: unknown, exec: { agent?: Agent }) => {
+          execute: async (args: unknown, exec: { agent?: Agent; signal?: AbortSignal }) => {
             const agent = exec.agent
             if (agent === undefined) throw new Error('workflows: the tool needs a live session')
             // Capture the session lifecycle and turn before any await: a
@@ -11495,6 +11536,7 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
                   definitions,
                   sessionGenerationAtEntry,
                   entryTurn,
+                  exec.signal,
                 ),
               ),
             }

@@ -14,20 +14,23 @@ export declare const RESTART_SUPERSEDE_REASON = "superseded by a fresh review ro
  * run only its phase. Every resume decision compares this one key.
  */
 export declare function reviewKeyOfContext(step: Step, context: Readonly<Record<string, unknown>>): string | undefined;
-/** Whether the unit's authoritative record is absent, unreadable, or a valid record. */
+/** Whether the unit's authoritative record is absent, unreadable, foreign, or a valid record. */
 export type UnitReviewRecordState = {
     readonly kind: 'absent';
 } | {
     readonly kind: 'unreadable';
+} | {
+    readonly kind: 'foreign';
 } | {
     readonly kind: 'record';
     readonly record: Record<string, unknown>;
 };
 /**
  * The unit's authoritative local record as a tri-state read. A missing file is
- * absent; an unreadable, oversized, malformed, or wrong-unit file is
- * unreadable, never absent, so a temporarily locked verdict cannot make its
- * publisher look verdict-less.
+ * absent; an unreadable, oversized, or malformed file is unreadable, never
+ * absent, so a temporarily locked verdict cannot make its publisher look
+ * verdict-less. A valid record written by another rule or unit is foreign: a
+ * fresh start for this rule may proceed, but its publisher is not this unit's.
  */
 export declare function unitReviewRecordState(workspace: string, definition: Definition, step: Step, change: string, recordId?: string): Promise<UnitReviewRecordState>;
 /** The unit's authoritative local record, read tolerantly; absent or malformed is undefined. */

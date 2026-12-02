@@ -4036,7 +4036,7 @@ export function apply(ctx, config = {}) {
             // event: the same bounded adoption pass runs here, not only at pre-step.
             const ownerTurn = turns.get(String(session.id));
             if (ownerTurn !== undefined) {
-                void adoptInterruptedReviews(workspace, String(session.id), agent, ownerTurn, undefined);
+                void adoptInterruptedReviews(workspace, String(session.id), agent, ownerTurn, exec.signal);
             }
         }
         catch (error) {
@@ -5033,6 +5033,8 @@ export function apply(ctx, config = {}) {
         if (runs.length === 0)
             return;
         const definitions = await definitionsFor(workspace);
+        const activeChanges = await activeChangeNames(workspace);
+        const archivedChanges = await archivedChangeNames(workspace);
         // One winner per unit: the newest resumable round carries the review; an
         // older interrupted round of the same unit is left for the queue.
         const adoptedUnits = new Set();
@@ -5045,12 +5047,30 @@ export function apply(ctx, config = {}) {
                 continue;
             if (run.session !== sessionId)
                 continue;
+            const changeName = typeof run.context.name === 'string' ? run.context.name : undefined;
+            // The close's archived-change rule applies before adoption: a review of an
+            // archived change is settled cancelled once, never reopened for a failed
+            // attempt against artifacts that are gone.
+            if (changeName !== undefined &&
+                !activeChanges.has(changeName) &&
+                archivedChanges.has(changeName)) {
+                adoptionAttempts.add(run.id);
+                await withRunLock(run.id, async () => {
+                    const current = await readAuthenticatedRun(workspace, run.id, auth).catch(() => undefined);
+                    if (current === undefined || current.status !== 'interrupted')
+                        return;
+                    const settled = setRunStatus(current, 'cancelled', journal.time(), 'the change was archived; the review no longer runs');
+                    await writeCommit(workspace, settled, auth).catch(() => undefined);
+                }).catch(() => undefined);
+                continue;
+            }
             const definition = definitions.find((entry) => entry.id === run.definition.id);
             const step = definition?.steps.find((entry) => entry.executor === 'review');
             if (definition === undefined || step === undefined)
                 continue;
             const unitKey = reviewKeyOfContext(step, run.context);
-            if (unitKey !== undefined && adoptedUnits.has(unitKey))
+            const reservation = unitKey === undefined ? undefined : `${definition.id}\u0000${unitKey}`;
+            if (reservation !== undefined && adoptedUnits.has(reservation))
                 continue;
             if (!reviewStepPending(run, definition) || pendingStep(run) !== step.id)
                 continue;
@@ -5060,8 +5080,6 @@ export function apply(ctx, config = {}) {
             if (!explicit && !reviewAutostartAllows(false, config.reviewAutostart))
                 continue;
             adoptionAttempts.add(run.id);
-            if (unitKey !== undefined)
-                adoptedUnits.add(unitKey);
             const release = await acquireAdmission(workspace);
             try {
                 if (signal?.aborted ?? false)
@@ -5082,6 +5100,13 @@ export function apply(ctx, config = {}) {
                         throw new Error('a load-time adoption never creates a fresh run');
                     },
                 });
+                // Reserve the unit only after the locked decision confirmed a resumed
+                // run or a live winner: a rejected newer candidate must not suppress an
+                // eligible older run of the same unit.
+                if (started.kind === 'started' || started.kind === 'live') {
+                    if (reservation !== undefined)
+                        adoptedUnits.add(reservation);
+                }
                 if (started.kind !== 'started')
                     continue;
                 reviewStarting.set(started.run.id, started.run);
@@ -6465,7 +6490,9 @@ export function apply(ctx, config = {}) {
             run.context.name === input.change &&
             (run.status === 'running' || run.status === 'blocked') &&
             reviewStepPending(run, input.definition) &&
-            (reviewLive(run) || reviewStarting.has(run.id) || resumedHere === run.id));
+            (reviewLive(run) ||
+                reviewStarting.has(run.id) ||
+                (resumedHere === run.id && run.session === input.session)));
         const sameUnit = (run) => reviewKeyOfContext(input.step, run.context) === input.reviewKey;
         if (input.step.review?.scope !== 'task') {
             const complete = live.find((run) => sameUnit(run));
@@ -6737,6 +6764,7 @@ export function apply(ctx, config = {}) {
                 reviewKey: reviewKeyOfContext(step, context) ?? reviewKey,
                 ids,
                 section: context.section !== undefined,
+                session: input.sessionId,
             });
             if (coverage.complete !== undefined)
                 return { kind: 'live', run: coverage.complete };
@@ -6846,6 +6874,7 @@ export function apply(ctx, config = {}) {
                 reviewKey,
                 ids: refreshed.ids,
                 section: refreshed.context.section !== undefined,
+                session: input.sessionId,
             });
             if (coverage.complete !== undefined) {
                 decision = { kind: 'live', run: coverage.complete };
@@ -7034,6 +7063,7 @@ export function apply(ctx, config = {}) {
             reviewKey,
             ids: refreshed.ids,
             section: refreshed.context.section !== undefined,
+            session: input.sessionId,
         });
         if (coverage.complete !== undefined)
             return { kind: 'live', run: coverage.complete };
@@ -7129,7 +7159,7 @@ export function apply(ctx, config = {}) {
             // Capture the originating turn before any await: a later turn's
             // cancellation state must not decide this start.
             const entryTurn = turns.get(sessionId);
-            const cancelled = () => turnCancelled(sessionId, entryTurn);
+            const cancelled = () => exec.signal?.aborted === true || turnCancelled(sessionId, entryTurn);
             // Invocation order: a call that started before a checkpoint amendment
             // but returned after it must not count as a later remedy call.
             if (workspaceFor(services, agent.session) !== undefined) {
@@ -9250,7 +9280,7 @@ export function apply(ctx, config = {}) {
         }
         return identity;
     };
-    const toolHostFor = (agent, workspace, auth, definitions, sessionGenerationAtEntry, entryTurn) => {
+    const toolHostFor = (agent, workspace, auth, definitions, sessionGenerationAtEntry, entryTurn, entrySignal) => {
         const questions = questionsFor(agent);
         return {
             workspace,
@@ -9294,7 +9324,7 @@ export function apply(ctx, config = {}) {
                 const sessionId = String(agent.session.id);
                 // The turn was captured at tool entry before authentication: a later
                 // turn must not decide this call's cancellation state.
-                const cancelled = () => turnCancelled(sessionId, entryTurn);
+                const cancelled = () => entrySignal?.aborted === true || turnCancelled(sessionId, entryTurn);
                 await recoverIfNeeded(workspace);
                 const reviewStep = definition.steps.find((step) => step.executor === 'review');
                 let context = {};
@@ -9628,7 +9658,7 @@ export function apply(ctx, config = {}) {
                     throw new Error('workflows: the host key is unavailable');
                 const definitions = await definitionsFor(workspace);
                 return {
-                    text: await executeWorkflowsTool(args, toolHostFor(agent, workspace, auth, definitions, sessionGenerationAtEntry, entryTurn)),
+                    text: await executeWorkflowsTool(args, toolHostFor(agent, workspace, auth, definitions, sessionGenerationAtEntry, entryTurn, exec.signal)),
                 };
             },
         }));

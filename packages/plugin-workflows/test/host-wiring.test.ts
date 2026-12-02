@@ -14724,6 +14724,80 @@ describe('public review start through the workflows tool', () => {
     }
   }, 120_000)
 
+  it('adopts an eligible older round when the newer one is ineligible', async () => {
+    process.env.DSH_WORKFLOWS_HOST_KEY = KEY
+    const dir = await sectionWorkspace('- [x] 1.1 Task\n')
+    const stub = reviewerStub()
+    const host = fakeHost(dir, { subagents: stub.runtime })
+    apply(host.ctx as never, { reviewers: { codex: { provider: 'codex-subagent' } } })
+    await new Promise((resolve) => setTimeout(resolve, 100))
+    const older = await seedStrandedReview(dir, { now: 1_000 })
+    const newer = await seedStrandedReview(dir, { now: 5_000 })
+    const auth = newer.auth as never
+    const newerRun = await newer.runs.readAuthenticatedRun(dir, newer.id, auth)
+    if (newerRun === undefined) throw new Error('the seeded run is missing')
+    // The newer round already carries verdict evidence, so the resume matcher
+    // rejects it; the older verdict-less run must still be adopted.
+    await newer.runs.writeRun(
+      dir,
+      {
+        ...newerRun,
+        steps: newerRun.steps.map((step) =>
+          step.id === 'review'
+            ? {
+                ...step,
+                evidence: {
+                  kind: 'record' as const,
+                  path: '.dsh/workflows/records/task-review/auth/tasks/replaced.json',
+                  digest: 'a'.repeat(64),
+                },
+              }
+            : step,
+        ),
+      },
+      auth,
+    )
+    try {
+      await ownerPreStep(host)
+      await waitFor(async () =>
+        stub.prompts.some((prompt) => prompt.includes('review:auth:section:1')),
+      )
+      expect(
+        stub.prompts.filter((prompt) => prompt.includes('review:auth:section:1')),
+      ).toHaveLength(1)
+      for (const release of stub.releases.splice(0)) release()
+      const newest = await newer.runs.readAuthenticatedRun(dir, newer.id, auth)
+      const oldest = await older.runs.readAuthenticatedRun(dir, older.id, auth)
+      expect(newest?.status).toBe('interrupted')
+      expect(oldest?.status === 'running' || oldest?.status === 'blocked').toBe(true)
+    } finally {
+      delete process.env.DSH_WORKFLOWS_HOST_KEY
+    }
+  }, 120_000)
+
+  it('settles a stranded review whose change was archived', async () => {
+    process.env.DSH_WORKFLOWS_HOST_KEY = KEY
+    const dir = await sectionWorkspace('- [x] 1.1 Task\n')
+    const stub = reviewerStub()
+    const host = fakeHost(dir, { subagents: stub.runtime })
+    apply(host.ctx as never, { reviewers: { codex: { provider: 'codex-subagent' } } })
+    await new Promise((resolve) => setTimeout(resolve, 100))
+    const seeded = await seedStrandedReview(dir)
+    // The change moved into the archive: the review must never reopen it.
+    const changes = join(dir, 'openspec', 'changes')
+    await mkdir(join(changes, 'archive'), { recursive: true })
+    await rename(join(changes, 'auth'), join(changes, 'archive', '2026-01-01-auth'))
+    try {
+      await ownerPreStep(host)
+      expect(stub.prompts).toHaveLength(0)
+      const stored = await seeded.runs.readAuthenticatedRun(dir, seeded.id, seeded.auth as never)
+      expect(stored?.status).toBe('cancelled')
+      expect(stored?.reason ?? '').toContain('archived')
+    } finally {
+      delete process.env.DSH_WORKFLOWS_HOST_KEY
+    }
+  }, 120_000)
+
   it('adopts a stranded review when the owner first event is the close', async () => {
     process.env.DSH_WORKFLOWS_HOST_KEY = KEY
     const dir = await sectionWorkspace('- [x] 1.1 Task\n')
