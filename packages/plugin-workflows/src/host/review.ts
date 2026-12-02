@@ -1077,6 +1077,8 @@ export function renderReviewPrompt(input: ReviewPromptInput): string {
   }
   lines.push(
     '',
+    "- Severity rubric. P0 (blocks) only with a reproducible test or a probe on the shipped code showing: lost or corrupted persisted state (run, approval, record), a gate or security bypass, a reviewer activation that contradicts a stop recorded in this process, or a crash on the main path. Anything else is at most P1 (limited blast radius, no data loss, no gate bypass). A theoretical interleaving without a reproduction is hardening, not a finding: mention it in prose. After a unit's third round only a new P0 with a reproduction blocks; report the remaining observations as P1.",
+    '',
     'Return exactly one fenced JSON block whose `digest` is the value above, `verdict` is `PASS` or `FINDINGS`, and `findings` lists only P0/P1 items with `class`, `title`, `evidence`, and `fix`. Prose outside that block is ignored.',
   )
   if (input.focused !== undefined) {

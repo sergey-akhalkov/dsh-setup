@@ -94,8 +94,9 @@ live worktree, restore snapshots or defer writes; a user stop wins over every ga
 and revokes its gate messages. Stop mid-task with a `workflows` `note`, not a tick; a code-changing
 turn without the record is refused ([docs/workflows.md](docs/workflows.md)).
 
-**Review threshold.** A change declares its supported envelope and severity in `design.md`; after a
-unit's third round only a new in-envelope P0 blocks, and the rest is deferred to `issues.md`.
+**Review threshold.** P0 blocks only with a reproduction of a rubric class
+([docs/workflows.md](docs/workflows.md#review-severity-rubric)); the rest is P1/hardening, and after
+a unit's third round only a new P0 blocks.
 
 **Review and gate ownership.** `workflows` owns every review and gate close; `goal-continuity` and
 `verification-gate` keep their rows and legacy sources, and a legacy behavior moves to `own` only

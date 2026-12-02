@@ -182,19 +182,25 @@ A change created before the row was installed is adopted with `/workflows adopt 
 
 A local `.dsh/delegation/**` record is left on disk unread. It cannot become an approval: no command copies it into `openspec/changes/<change>/reviews/<taskId>.json`, so the audit reports the task as missing. Start the native task review with `workflows(action: "start", definitionId: "task-review", change: "<change>", task: "<taskId>")`, which writes the committed record directly, then run `pnpm reviews:check --change <name>` before archiving (or `--all` before release).
 
-## Review threshold
+## Review severity rubric
 
 A change declares its supported envelope and severity contract in its `design.md`: the happy path,
 the acceptance scenario, and what the change does not claim (single workspace, single host process,
 plan and clock bounds, unique task text, and so on). Reviewers judge the change against that
-envelope.
+envelope with this rubric; the shipped review prompt carries the same text.
 
-- **P0** breaks the happy path, the acceptance scenario, or data safety inside the envelope, with a
-  concrete reproduction. It blocks the unit.
-- **P1** is a real in-envelope defect outside the happy path. It is scheduled and does not block.
-- An observation outside the envelope is informational, not a finding, unless it actually breaks the
-  happy path.
+- **P0 — blocks the unit.** Only with a reproducible test or a probe against the shipped code
+  showing one of: lost or corrupted persisted state (a run, approval, or record), a gate or security
+  bypass, a reviewer activation that contradicts a stop recorded in this same process, or a crash on
+  the main path.
+- **P1 — scheduled, does not block.** Incorrect behavior with a limited blast radius: no data loss,
+  no gate or security bypass, no contradiction of a recorded stop.
+- **P2 — hardening.** A theoretical interleaving without a reproduction (for example a reload at an
+  exact instant plus an external stop plus a lock wait) is not a P0/P1 finding. Mention it in prose,
+  file an issue, and do not spend a review round on it.
 
-A unit passes when it has no open in-envelope P0. After its third review round only a new
-in-envelope P0 blocks it; the remaining P1s are deferred to the change's `issues.md` by an owner
-decision, and a review round must not re-open a class recorded there.
+A unit passes when it has no open in-envelope P0. After its third review round only a new P0 with a
+reproduction blocks it; the remaining P1s are deferred to the change's `issues.md`, and a review
+round must not re-open a class recorded there. The working budget for any change is two review rounds
+(initial plus one fix round); after that the owner archives with the deferred issues or parks the
+change and moves on.

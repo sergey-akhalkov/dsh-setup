@@ -1,0 +1,16 @@
+{
+  "rule": "task-review",
+  "change": "add-setup-settings-page",
+  "scope": "task",
+  "taskId": "6c80450f286f1005",
+  "digest": "28c34493ffe36eff1b63bc9f5445f2157b60b386617561f87a12947889d65304",
+  "worktreeDigest": "497eb88133ec9ec0bc045e66a95a277082a5ae1dbf68f1970c7574157d40cd53",
+  "verdict": "PASS",
+  "findings": [],
+  "target": {
+    "provider": "codex-subagent",
+    "model": "gpt-6.2-astra",
+    "reasoningEffort": "xhigh"
+  },
+  "time": "2026-12-02T13:29:48.161Z"
+}
