@@ -2169,10 +2169,13 @@ describe('review round settlement', () => {
     try {
       apply(host.ctx as never, { reviewers: { codex: { provider: 'codex-subagent' } } })
       const auth = HostAuth.fromKey(Buffer.from(KEY, 'hex'))
+      // The predecessor is another session's run, so it is not resumable here:
+      // the fresh round supersedes it instead of resuming it.
       const predecessor = createRun({
         definition: 'spec-review',
+        definitionVersion: 1,
         trigger: 'turn.stopping',
-        session: 'session-1',
+        session: 'session-2',
         workspace,
         context: { name: 'auth' },
         steps: ['review'],

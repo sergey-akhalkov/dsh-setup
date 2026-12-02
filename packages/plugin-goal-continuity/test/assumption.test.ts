@@ -960,7 +960,9 @@ describe('restart re-review', () => {
 
   async function settle(harness: Harness): Promise<void> {
     await harness.flush()
-    await new Promise((resolve) => setTimeout(resolve, 5))
+    // The re-review writes its attempt and assumption through real file I/O;
+    // 50ms bounds that work under a loaded parallel suite instead of a fixed 5ms.
+    await new Promise((resolve) => setTimeout(resolve, 50))
     await harness.flush()
   }
 
