@@ -3441,9 +3441,10 @@ export function apply(ctx, config = {}) {
                 // A reload clears the in-memory turn map while a turn may still be
                 // open: recover its boundary from the durable journal so the queued
                 // start is bound to that turn's stop state.
+                // The recovered turn stays local to attribution and the queued start: it
+                // must not enter the live map, or the pre-step would mistake it for a
+                // turn it already saw and skip the implementation fingerprint.
                 const turn = turns.get(session) ?? (await journalTurnOf(workspace, session));
-                if (turn !== undefined && turns.get(session) === undefined)
-                    turns.set(session, turn);
                 const summary = `${event.change} ${event.path}`;
                 record(workspace, {
                     at: journal.time(),
@@ -3529,7 +3530,8 @@ export function apply(ctx, config = {}) {
                 const origin = session.header.origin === 'subagent' ? 'subagent' : 'root';
                 // A new root turn starts against the implementation state it inherited:
                 // comparing it at the close catches a shell edit no write was observed for.
-                if (previousTurn !== payload.turn) {
+                if (previousTurn !== payload.turn ||
+                    implementationBaseline.get(sessionId)?.turn !== payload.turn) {
                     if (origin === 'root') {
                         const fingerprint = await implementationFingerprint(activeWorkspace, defaultGit);
                         implementationBaseline.set(sessionId, {
