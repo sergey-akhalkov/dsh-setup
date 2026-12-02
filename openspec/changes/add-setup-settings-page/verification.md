@@ -18,9 +18,7 @@ and browser were stopped afterwards. Evidence (reports, screenshots, export dump
    while keeping the draft.
 4. Reset + secret: `Reset values` restored inherited values; the configured secret record survived
    and was never named by the reset write.
-5. Export → import: export was deterministic with the two fixture secrets excluded and counted
-   (`2 non-portable value(s) excluded`); re-import reported `unchanged: 4` and left the profile patch
-   byte-identical.
+5. Export → import: export was deterministic with the fixture secrets excluded and counted; re-import reported `unchanged: 4` and left the profile patch byte-identical. The download retained in this directory (`exported-settings.json`) is the three-row document from the earlier run — the four-row download was not retained with the lane's temporary evidence, so its `unchanged: 4` cannot be reproduced from the saved file alone; the retry run's report records the four-row result.
 6. Misspelled field: rejected only its row (`refused`), the real value intact.
 7. Sparse document: `unchanged: 1`; other rows untouched.
 8. Equal-to-inherited import: applied with effective values preserved. This Host kept the unnamed

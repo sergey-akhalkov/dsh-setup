@@ -1,5 +1,8 @@
 # Issues and deferred work
 
+- **Resolved and merged (39cc5296, 9a9bf3ab).** The review-owner seam now binds every signal-less start (model tool and pre-execute) to the journaled open turn before admission and defers when no turn exists, captures the session generation at entry in the cancellation guard through the resume write and reviewer dispatch, defers a watcher event whose turn cannot be bound (edit journaled, unit due, trigger key unconsumed), compares the recorded rule/store in the resume matcher, and keeps the startup-recovery retry limited to failed ids. The full host-wiring and the six affected suites pass on the merged tree.
+
+
 - **Integration review.** It restarts on the current tree after the tool-entry turn-precedence fix;
   the task section review is the other open gate.
 

@@ -15729,8 +15729,8 @@ describe('public review start through the workflows tool', () => {
     // The boot recovery write fails: the run stays running, which adoption
     // cannot see, and the failure must not consume the session's one scan.
     runStoreFaults.writeFile = 'EACCES'
-    const preStep = async (turn: number): Promise<void> =>
-      host.emit(
+    const preStep = async (turn: number): Promise<void> => {
+      await host.emit(
         'agent/pre-step',
         {
           agent: host.agent,
@@ -15742,6 +15742,7 @@ describe('public review start through the workflows tool', () => {
         },
         async () => ({ kind: 'continue' }),
       )
+    }
     try {
       apply(host.ctx as never, { reviewers: { codex: { provider: 'codex-subagent' } } })
       await new Promise((resolve) => setTimeout(resolve, 300))
