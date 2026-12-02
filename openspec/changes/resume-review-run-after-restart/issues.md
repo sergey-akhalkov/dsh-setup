@@ -1,5 +1,11 @@
 # Issues and deferred work
 
+- **Adoption-test gap (P1).** The adoption test seeds the journal with an empty turn cache and sends
+  both tool results; a regression that moved the execution-signal check back inside the cache-miss
+  branch would still pass it. Extend the test: deliver a watched edit that caches the journaled turn
+  without starting a review, assert the run stays interrupted with zero activations, then send a
+  live-signal result and assert one activation on the original run id.
+
 - **Current state.** The integration review is live on the current tree; the task section review is
   the remaining gate. The three P0s below are the parked blockers, and the change is not archived
   until the review-owner redesign closes the watcher stop race.
