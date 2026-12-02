@@ -4402,6 +4402,10 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
         // map, or the pre-step would mistake it for a turn it already saw and
         // skip the implementation fingerprint.
         const liveTurn = turns.get(session)
+        // Capture the owner's state when the edit arrives: a running-to-idle
+        // transition during the journal read must not turn a possibly-stopped
+        // turn into an ordinary idle auto-start.
+        const ownerWasRunning = services.agents.get(session)?.status === 'running'
         const turn = liveTurn ?? (await journalTurnOf(workspace, session))
         if (turn !== undefined && liveTurn === undefined) recoveredTurns.set(session, turn)
         const summary = `${event.change} ${event.path}`
@@ -4431,9 +4435,7 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
           // has no cancellation key to recheck, so leave its review start due
           // until an owner event supplies one. An idle session has no stop to
           // miss, so an external edit keeps its ordinary auto-start.
-          liveTurn === undefined &&
-            turn === undefined &&
-            services.agents.get(session)?.status === 'running',
+          liveTurn === undefined && turn === undefined && ownerWasRunning,
         )
       },
       onError: (error) => {
