@@ -109,6 +109,10 @@ export class ReportStore {
             this.storeFailure = 'the report store resolves inside a checkout, so nothing was written';
             return undefined;
         }
+        if (await this.insideAnyCheckout(rootReal)) {
+            this.storeFailure = 'the report store resolves inside a checkout, so nothing was written';
+            return undefined;
+        }
         if (create) {
             try {
                 await mkdir(target, { recursive: true });
@@ -133,6 +137,10 @@ export class ReportStore {
             this.storeFailure = 'the report store resolves inside a checkout, so nothing was written';
             return undefined;
         }
+        if (await this.insideAnyCheckout(targetReal)) {
+            this.storeFailure = 'the report store resolves inside a checkout, so nothing was written';
+            return undefined;
+        }
         // Each repository id must be a direct child of the canonical Host root; a
         // junction to a sibling id would otherwise share one physical store.
         if (relative(rootReal, targetReal) !== this.options.repositoryId) {
@@ -142,6 +150,27 @@ export class ReportStore {
         return targetReal;
     }
     /** Re-prove the enrolled repository identity supplied by the Host wiring. */
+    /**
+     * Whether any ancestor of the path is a Git checkout, enrolled or not. The
+     * enrolled-repository list cannot see a store placed inside another
+     * repository's checkout, so the filesystem itself is the boundary.
+     */
+    async insideAnyCheckout(path) {
+        let current = path;
+        for (;;) {
+            try {
+                await lstat(join(current, '.git'));
+                return true;
+            }
+            catch {
+                // No marker at this level; keep walking up.
+            }
+            const parent = resolve(current, '..');
+            if (parent === current)
+                return false;
+            current = parent;
+        }
+    }
     async identityHolds() {
         if (this.options.verify === undefined)
             return true;

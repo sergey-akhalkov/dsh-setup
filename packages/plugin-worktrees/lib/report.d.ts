@@ -81,6 +81,12 @@ export declare class ReportStore {
     /** The Host-owned directory for this repository; undefined when unproven. */
     private directory;
     /** Re-prove the enrolled repository identity supplied by the Host wiring. */
+    /**
+     * Whether any ancestor of the path is a Git checkout, enrolled or not. The
+     * enrolled-repository list cannot see a store placed inside another
+     * repository's checkout, so the filesystem itself is the boundary.
+     */
+    private insideAnyCheckout;
     private identityHolds;
     /** Write one report; returns false and records the failure instead of throwing. */
     write(report: SweepReport): Promise<boolean>;

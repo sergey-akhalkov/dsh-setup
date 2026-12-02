@@ -716,6 +716,23 @@ export function createWorktreeRoutes(host) {
                             file.differs !== settled.facts.flagged[index]?.differs)) {
                         return errorResponse(409, 'The worktree changed after the confirmation; review the refreshed details.', await refreshedDetail(guard, host, workspace));
                     }
+                    // The final read is authoritative: the permanent protections and the
+                    // confirmation fingerprint are recomputed from it, so a nested
+                    // checkout, an unavailable base, or a changed staged blob discovered
+                    // only by this read refuses the removal.
+                    const guardRow = planCandidate(guard.facts, guard.identity, host, 0);
+                    const guardAttempt = await confirmationAttempt(guardRow, guard.facts, guard.identity.baseCommit, host.git ?? {});
+                    if (guardAttempt.confirmation === undefined ||
+                        guardAttempt.confirmation.fingerprint !== fingerprint ||
+                        guard.identity.base !== fresh.identity.base ||
+                        guard.identity.baseCommit !== fresh.identity.baseCommit) {
+                        return errorResponse(409, 'The worktree changed after the confirmation; review the refreshed details.', {
+                            ...(guardAttempt.confirmation === undefined
+                                ? {}
+                                : { confirmation: guardAttempt.confirmation }),
+                            detail: await detailOf(guardRow, guard.facts, guard.identity.baseCommit),
+                        });
+                    }
                     // No await may follow this synchronous live count before the removal.
                     const afterHashAgents = host.liveAgentCountNow?.(workspace);
                     if (afterHashAgents === undefined) {
