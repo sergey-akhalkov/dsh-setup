@@ -19,6 +19,8 @@ import {
   reviewUnitSummary,
   reviewUnits,
   reviewUnitText,
+  sectionCommandFits,
+  sectionUnitIdentity,
   taskReviewEvidence,
   workerStartTag,
 } from '../src/host/engine-gates.ts'
@@ -1697,6 +1699,34 @@ describe('the review unit steer', () => {
     expect(text).toContain(
       `workflows(action: "start", definitionId: "task-review", change: "change-a", section: "id:${sectionRecordId('1')}")`,
     )
+  })
+
+  it("names an oversized section task's settlement instead of a rejected section start", async () => {
+    // The heading fits automatic dispatch but the explicit-start bound reserves
+    // extra context fields, so only the per-task start fits the explicit start.
+    const title = `1. ${'T'.repeat(3940)}`
+    const root = await workspace(`# Tasks\n\n## ${title}\n\n- [x] 1.1 Engine task\n`)
+    const unit = await firstUnit(root)
+    expect(sectionUnitIdentity('change-a', unit)).toBeDefined()
+    expect(sectionCommandFits('change-a', unit)).toBe(false)
+    const taskId = taskIdOf('Engine task')
+    const recordPath = `.dsh/workflows/records/task-review/change-a/tasks/${taskId}.json`
+    const text = await reviewRunSteer(
+      root,
+      'change-a',
+      { name: 'change-a', taskId },
+      {
+        settledOf: async () => ({
+          verdict: 'FINDINGS',
+          digest: 'd'.repeat(64),
+          recordPath,
+        }),
+      },
+    )
+    expect(text).toContain('settled on FINDINGS')
+    expect(text).toContain(`record ${recordPath}`)
+    expect(text).toContain(`task: "${taskId}"`)
+    expect(text).not.toContain('section: "id:')
   })
 
   it('points the completion steer at a pending section run instead of a new start', async () => {

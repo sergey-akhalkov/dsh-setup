@@ -16,7 +16,7 @@ import { issueAdoptionReceipt, readReceipt } from '../src/host/receipts.ts'
 import { definitionsRegistry } from '../src/host/registry.ts'
 import { currentReviewUnitDigests } from '../src/host/review.ts'
 import { ReviewScheduler } from '../src/host/review-scheduler.ts'
-import { reviewInputTree } from '../src/host/review-snapshot.ts'
+import { reviewInputTree, scopedReviewTree } from '../src/host/review-snapshot.ts'
 import {
   createRun,
   listAuthenticatedRuns,
@@ -25,7 +25,7 @@ import {
   settleStep,
   writeRun,
 } from '../src/host/runs.ts'
-import { sectionRecordId, sectionSelector, taskIdOf } from '../src/host/tasks.ts'
+import { reviewOwnedPaths, sectionRecordId, sectionSelector, taskIdOf } from '../src/host/tasks.ts'
 
 /**
  * Host-level regression for the native review executor: a frozen task snapshot
@@ -170,6 +170,11 @@ interface DelayedReviewHost {
   readonly toolDefinitions: Array<Record<string, unknown>>
   /** The Fetch routes the host registered (the live review feed included). */
   readonly routes: FetchRoute[]
+  /** The directory watches the change watcher attached, so a test can fire one. */
+  readonly watchTriggers: Array<{
+    readonly target: string
+    readonly changed: (error?: Error) => void
+  }>
   /** Resolves when a released activation is disposed, i.e. teardown is confirmed. */
   readonly disposed: Promise<void>
   emit(name: string, ...args: unknown[]): Promise<unknown>
@@ -213,6 +218,7 @@ function delayedReviewHost(
   const steers: string[] = []
   const toolDefinitions: Array<Record<string, unknown>> = []
   const routes: FetchRoute[] = []
+  const watchTriggers: Array<{ target: string; changed: (error?: Error) => void }> = []
   let confirmDispose: (() => void) | undefined
   const disposed = new Promise<void>((resolve) => {
     confirmDispose = resolve
@@ -234,7 +240,10 @@ function delayedReviewHost(
       if (name === 'fs') {
         return {
           resolve: async (path: string) => ({ targetKey: path }),
-          watch: async () => async () => {},
+          watch: async (target: { targetKey?: string }, changed: (error?: Error) => void) => {
+            watchTriggers.push({ target: target.targetKey ?? '', changed })
+            return async () => {}
+          },
         }
       }
       if (name === 'connection') {
@@ -331,7 +340,18 @@ function delayedReviewHost(
     for (const listener of listeners.get(name) ?? []) result = await listener(...args)
     return result
   }
-  return { ctx, agent, digests, releases, steers, toolDefinitions, routes, disposed, emit }
+  return {
+    ctx,
+    agent,
+    digests,
+    releases,
+    steers,
+    toolDefinitions,
+    routes,
+    watchTriggers,
+    disposed,
+    emit,
+  }
 }
 
 /**
@@ -348,6 +368,84 @@ async function recordInvolvement(
   await writeFile(
     join(directory, `${session}.json`),
     `${JSON.stringify({ changes: [change], at: Date.now() }, null, 2)}\n`,
+    'utf8',
+  )
+}
+
+/** A complete change whose one lane owns `src/**`, with a tracked code file. */
+async function ownedWorkspace(): Promise<string> {
+  const workspace = await gitWorkspace()
+  await writeFile(
+    join(workspace, 'openspec/changes/auth/tasks.md'),
+    '# Tasks\n\n## 1. Engine (lane 1, owns `src/**`)\n\n- [x] 1.1 Task\n',
+    'utf8',
+  )
+  await mkdir(join(workspace, 'src'), { recursive: true })
+  await writeFile(join(workspace, 'src', 'engine.ts'), 'export const engine = 1\n', 'utf8')
+  const git = (...args: string[]): void => {
+    execFileSync('git', args, { cwd: workspace, stdio: 'ignore' })
+  }
+  git('add', '-A')
+  git('commit', '-m', 'owned lane')
+  return workspace
+}
+
+/** The full reviewed tree digest a whole-worktree review at the current tree would record. */
+async function currentFullWholeDigest(workspace: string): Promise<string> {
+  const specDigest = await currentSpecDigest(workspace, 'auth')
+  if (specDigest === undefined) throw new Error('the change digest is missing')
+  const tree = await reviewInputTree(
+    workspace,
+    { dir: join(workspace, 'openspec', 'changes', 'auth') },
+    defaultGit,
+    AbortSignal.timeout(30_000),
+  )
+  return reviewDigest({ scope: 'whole', specDigest, tree })
+}
+
+/** The gate's scoped worktree digest: the identity an integration row binds. */
+async function currentScopedWholeDigest(workspace: string): Promise<string> {
+  const specDigest = await currentSpecDigest(workspace, 'auth')
+  if (specDigest === undefined) throw new Error('the change digest is missing')
+  const changeDir = join(workspace, 'openspec', 'changes', 'auth')
+  const plan = await readFile(join(changeDir, 'tasks.md'), 'utf8')
+  const owned = reviewOwnedPaths(plan, {})
+  const tree = await scopedReviewTree(
+    workspace,
+    changeDir,
+    owned,
+    defaultGit,
+    AbortSignal.timeout(30_000),
+  )
+  if (tree === undefined) throw new Error('the scoped review tree is missing')
+  return reviewDigest({ scope: 'whole', specDigest, tree })
+}
+
+/** A current whole-scope PASS record at the given bindings. */
+async function seedWholePass(
+  workspace: string,
+  definition: 'spec-review' | 'integration-review',
+  phase: 'spec' | 'integration',
+  digest: string,
+  scopeDigest?: string,
+): Promise<void> {
+  const directory = join(workspace, '.dsh', 'workflows', 'records', definition, 'auth')
+  await mkdir(directory, { recursive: true })
+  await writeFile(
+    join(directory, `${phase}.json`),
+    `${JSON.stringify({
+      definition,
+      rule: definition,
+      change: 'auth',
+      phase,
+      scope: 'whole',
+      digest,
+      ...(scopeDigest === undefined ? {} : { scopeDigest }),
+      verdict: 'PASS',
+      findings: [],
+      target: { provider: 'codex-subagent' },
+      time: '2026-01-01T00:00:00.000Z',
+    })}\n`,
     'utf8',
   )
 }
@@ -2990,6 +3088,67 @@ describe('due review feed', () => {
     }
   }, 120_000)
 
+  it('leaves a watcher-dispatched lane due without a reviewer when autostart is off', async () => {
+    process.env.DSH_WORKFLOWS_HOST_KEY = KEY
+    const workspace = await gitWorkspace()
+    await recordInvolvement(workspace, 'session-1', 'auth')
+    const host = delayedReviewHost(workspace, 'PASS')
+    try {
+      apply(host.ctx as never, {
+        reviewers: { codex: { provider: 'codex-subagent' } },
+        reviewAutostart: false,
+      })
+      // A live turn is what lets a watcher observation bind its cancellation.
+      await host.emit(
+        'agent/pre-step',
+        {
+          agent: host.agent,
+          turn: 1,
+          step: 1,
+          messages: [],
+          signal: new AbortController().signal,
+          modelSelection: { provider: 'p', model: 'm' },
+        },
+        async () => ({ kind: 'continue' }),
+      )
+      const isAuthWatch = (target: string): boolean =>
+        target.replaceAll('\\', '/').endsWith('openspec/changes/auth')
+      await waitFor(() => host.watchTriggers.some((trigger) => isAuthWatch(trigger.target)))
+      // A real change event for a newly checked task, delivered by the watcher.
+      await writeFile(join(workspace, 'openspec/changes/auth/tasks.md'), '- [x] 1.1 Task\n', 'utf8')
+      for (const trigger of host.watchTriggers.filter((entry) => isAuthWatch(entry.target))) {
+        trigger.changed()
+      }
+      const route = host.routes.find((entry) => entry.path === LIVE_REVIEWS_ROUTE)
+      if (route === undefined) throw new Error('the live review route is missing')
+      const readDue = async (): Promise<ReadonlyArray<Record<string, unknown>>> => {
+        const feed = (await (
+          await route.fetch(new Request(`http://localhost${LIVE_REVIEWS_ROUTE}?sessions=session-1`))
+        ).json()) as { due?: ReadonlyArray<Record<string, unknown>> }
+        return feed.due ?? []
+      }
+      await waitFor(async () => (await readDue()).some((entry) => entry.unit === 'tasks'), 20_000)
+      // The disabled watcher dispatch persisted the obligation and started no
+      // reviewer; the explicit start is the one that runs.
+      expect(host.digests).toHaveLength(0)
+      const tool = host.toolDefinitions.find((entry) => entry.name === 'workflows') as
+        | {
+            execute: (
+              args: Record<string, unknown>,
+              context: { agent: unknown; signal?: AbortSignal },
+            ) => Promise<{ text?: string }>
+          }
+        | undefined
+      await tool?.execute(
+        { action: 'start', definitionId: 'task-review', change: 'auth', task: taskIdOf('Task') },
+        { agent: host.agent, signal: new AbortController().signal },
+      )
+      await waitFor(() => host.digests.length === 1)
+    } finally {
+      for (const release of host.releases) release()
+    }
+  }, 120_000)
+
   it('reports the live row on the next poll without another lifecycle event', async () => {
     process.env.DSH_WORKFLOWS_HOST_KEY = KEY
     const workspace = await gitWorkspace()
@@ -3034,6 +3193,146 @@ describe('due review feed', () => {
       const feed = await read()
       expect(feed.live.filter((entry) => entry.unit === 'integration')).toHaveLength(1)
       expect((feed.due ?? []).filter((entry) => entry.unit === 'integration')).toHaveLength(0)
+    } finally {
+      for (const release of host.releases) release()
+    }
+  }, 120_000)
+
+  it('keeps a scoped integration obligation due while an earlier round reviews another worktree', async () => {
+    process.env.DSH_WORKFLOWS_HOST_KEY = KEY
+    const workspace = await ownedWorkspace()
+    const specDigest = await currentSpecDigest(workspace, 'auth')
+    if (specDigest === undefined) throw new Error('the change digest is missing')
+    await seedWholePass(workspace, 'spec-review', 'spec', specDigest)
+    await recordInvolvement(workspace, 'session-1', 'auth')
+    const host = delayedReviewHost(workspace, 'PASS')
+    try {
+      apply(host.ctx as never, {
+        reviewers: { codex: { provider: 'codex-subagent' } },
+        reviewAutostart: false,
+      })
+      const route = host.routes.find((entry) => entry.path === LIVE_REVIEWS_ROUTE)
+      if (route === undefined) throw new Error('the live review route is missing')
+      interface FeedBody {
+        readonly live: ReadonlyArray<Record<string, unknown>>
+        readonly settled: ReadonlyArray<Record<string, unknown>>
+        readonly due?: ReadonlyArray<Record<string, unknown>>
+      }
+      const readFeed = async (): Promise<FeedBody> =>
+        (await (
+          await route.fetch(new Request(`http://localhost${LIVE_REVIEWS_ROUTE}?sessions=session-1`))
+        ).json()) as FeedBody
+      const dueIntegration = (feed: FeedBody): Record<string, unknown> | undefined =>
+        feed.due?.find((entry) => entry.definition === 'integration-review')
+      // The first close records the integration obligation at its gate digest.
+      await host.emit('agent/turn-stopping', { agent: host.agent, turn: 1 })
+      await waitFor(async () => dueIntegration(await readFeed()) !== undefined)
+      const firstDigest = await currentScopedWholeDigest(workspace)
+      expect(dueIntegration(await readFeed())?.digest).toBe(firstDigest)
+      const tool = host.toolDefinitions.find((entry) => entry.name === 'workflows') as
+        | {
+            execute: (
+              args: Record<string, unknown>,
+              context: { agent: unknown; signal?: AbortSignal },
+            ) => Promise<{ text?: string }>
+          }
+        | undefined
+      await tool?.execute(
+        { action: 'start', definitionId: 'integration-review', change: 'auth' },
+        { agent: host.agent, signal: new AbortController().signal },
+      )
+      await waitFor(() => host.digests.length === 1)
+      // The owned code moves while that round is live: the new obligation is a
+      // different scoped identity, so the old row is not its coverage.
+      await writeFile(join(workspace, 'src', 'engine.ts'), 'export const engine = 2\n', 'utf8')
+      const movedDigest = await currentScopedWholeDigest(workspace)
+      expect(movedDigest).not.toBe(firstDigest)
+      await host.emit('agent/turn-stopping', { agent: host.agent, turn: 2 })
+      await waitFor(async () => {
+        const feed = await readFeed()
+        return (
+          feed.live.some((entry) => entry.unit === 'integration') &&
+          dueIntegration(feed)?.digest === movedDigest
+        )
+      })
+      // The old round settles PASS at its own worktree; the moved obligation is
+      // still due and still names its explicit start.
+      host.releases[0]?.()
+      const recordPath = join(
+        workspace,
+        '.dsh',
+        'workflows',
+        'records',
+        'integration-review',
+        'auth',
+        'integration.json',
+      )
+      await waitFor(
+        async () => (await readFile(recordPath, 'utf8').catch(() => undefined)) !== undefined,
+      )
+      await waitFor(async () =>
+        (await readFeed()).settled.some(
+          (entry) => entry.unit === 'integration' && entry.verdict === 'PASS',
+        ),
+      )
+      const after = await readFeed()
+      expect(dueIntegration(after)?.digest).toBe(movedDigest)
+      expect(String(dueIntegration(after)?.command)).toContain('definitionId: "integration-review"')
+    } finally {
+      for (const release of host.releases) release()
+    }
+  }, 120_000)
+
+  it('serves no spurious scoped integration row after a restart', async () => {
+    process.env.DSH_WORKFLOWS_HOST_KEY = KEY
+    const workspace = await ownedWorkspace()
+    const specDigest = await currentSpecDigest(workspace, 'auth')
+    if (specDigest === undefined) throw new Error('the change digest is missing')
+    await seedWholePass(workspace, 'spec-review', 'spec', specDigest)
+    await recordInvolvement(workspace, 'session-1', 'auth')
+    const host = delayedReviewHost(workspace, 'PASS')
+    const readDue = async (
+      target: DelayedReviewHost,
+    ): Promise<ReadonlyArray<Record<string, unknown>>> => {
+      const route = target.routes.find((entry) => entry.path === LIVE_REVIEWS_ROUTE)
+      if (route === undefined) throw new Error('the live review route is missing')
+      const feed = (await (
+        await route.fetch(new Request(`http://localhost${LIVE_REVIEWS_ROUTE}?sessions=session-1`))
+      ).json()) as { due?: ReadonlyArray<Record<string, unknown>> }
+      return feed.due ?? []
+    }
+    try {
+      apply(host.ctx as never, {
+        reviewers: { codex: { provider: 'codex-subagent' } },
+        reviewAutostart: false,
+      })
+      await host.emit('agent/turn-stopping', { agent: host.agent, turn: 1 })
+      await waitFor(async () =>
+        (await readDue(host)).some((entry) => entry.definition === 'integration-review'),
+      )
+      // A file outside the lane's owned paths moves only the full worktree; the
+      // review then binds the unchanged scoped digest.
+      await writeFile(join(workspace, 'README.md'), 'unrelated notes\n', 'utf8')
+      const full = await currentFullWholeDigest(workspace)
+      const scoped = await currentScopedWholeDigest(workspace)
+      await seedWholePass(workspace, 'integration-review', 'integration', full, scoped)
+      // The due rows are durable before the restart; wait for their write.
+      const duePath = join(workspace, '.dsh', 'workflows', 'due.json')
+      await waitFor(async () => {
+        const text = await readFile(duePath, 'utf8').catch(() => undefined)
+        return text?.includes('integration-review')
+      })
+      const restarted = delayedReviewHost(workspace, 'PASS')
+      try {
+        apply(restarted.ctx as never, {
+          reviewers: { codex: { provider: 'codex-subagent' } },
+          reviewAutostart: false,
+        })
+        const restored = await readDue(restarted)
+        expect(restored.find((entry) => entry.definition === 'integration-review')).toBeUndefined()
+      } finally {
+        for (const release of restarted.releases) release()
+      }
     } finally {
       for (const release of host.releases) release()
     }

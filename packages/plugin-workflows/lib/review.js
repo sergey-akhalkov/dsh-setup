@@ -1296,7 +1296,14 @@ async function settleFromRecord(input, record, recordPath, now) {
             ...(input.prepared.section === undefined
                 ? {}
                 : { covered: input.prepared.section.covered.map((entry) => entry.id) }),
-            ...(input.step.review?.scope === 'task' ? {} : { digests: [record.digest] }),
+            ...(input.step.review?.scope === 'task'
+                ? {}
+                : {
+                    digests: [record.digest],
+                    ...(input.prepared.scopeDigest === undefined
+                        ? {}
+                        : { scopeDigests: [input.prepared.scopeDigest] }),
+                }),
         }).catch(() => undefined);
         if (replacement !== undefined && replacement.verdict !== 'PASS') {
             return {
@@ -1425,7 +1432,8 @@ async function publishingRoundEvidence(workspace, runId, stepId) {
 /**
  * The settled round of one review unit, read from the record at the path the
  * unit publishes to. It is well-formed and belongs to the unit. A whole-scope
- * verdict binds the digest the unit would prepare now (`digests`), because only
+ * verdict binds the digest the unit would prepare now (`digests`, or the scoped
+ * worktree digest in `scopeDigests` when the record carries one), because only
  * a changed plan or worktree makes it due again. A task or section verdict is
  * historical: it stays settled after later writes, and its coverage must equal
  * the unit's checked-task set exactly. The publishing run must still carry the
@@ -1511,7 +1519,13 @@ export async function readSettledReviewRound(input) {
         if (input.digests === undefined)
             return undefined;
         const digests = typeof input.digests === 'function' ? await input.digests() : input.digests;
-        if (!digests.includes(record.digest))
+        const scopeDigests = input.scopeDigests === undefined
+            ? []
+            : typeof input.scopeDigests === 'function'
+                ? await input.scopeDigests()
+                : input.scopeDigests;
+        const scoped = typeof record.scopeDigest === 'string' && scopeDigests.includes(record.scopeDigest);
+        if (!digests.includes(record.digest) && !scoped)
             return undefined;
     }
     return {
@@ -1570,7 +1584,14 @@ export async function settleStoredReviewRound(input) {
             change: settled.record.change,
             ...(settled.record.taskId === undefined ? {} : { recordId: settled.record.taskId }),
             ...(settled.record.taskIds === undefined ? {} : { covered: settled.record.taskIds }),
-            ...(step.review?.scope === 'task' ? {} : { digests: [settled.digest] }),
+            ...(step.review?.scope === 'task'
+                ? {}
+                : {
+                    digests: [settled.digest],
+                    ...(settled.record.scopeDigest === undefined
+                        ? {}
+                        : { scopeDigests: [settled.record.scopeDigest] }),
+                }),
         }).catch(() => undefined);
         if (replacement !== undefined && replacement.verdict !== 'PASS') {
             return settleStoredReviewRound({ ...input, settled: replacement });

@@ -551,7 +551,8 @@ export declare function reviewFreshRoundCommand(input: {
 /**
  * The settled round of one review unit, read from the record at the path the
  * unit publishes to. It is well-formed and belongs to the unit. A whole-scope
- * verdict binds the digest the unit would prepare now (`digests`), because only
+ * verdict binds the digest the unit would prepare now (`digests`, or the scoped
+ * worktree digest in `scopeDigests` when the record carries one), because only
  * a changed plan or worktree makes it due again. A task or section verdict is
  * historical: it stays settled after later writes, and its coverage must equal
  * the unit's checked-task set exactly. The publishing run must still carry the
@@ -570,6 +571,12 @@ export declare function readSettledReviewRound(input: {
     readonly recordId?: string;
     /** Every digest a whole-scope unit's current round would record. */
     readonly digests?: readonly string[] | (() => Promise<readonly string[]>);
+    /**
+     * Every scoped-worktree digest a whole-scope unit's record would carry; a
+     * record with a `scopeDigest` is current when that binding matches, even when
+     * an unrelated file moved its full worktree digest.
+     */
+    readonly scopeDigests?: readonly string[] | (() => Promise<readonly string[]>);
     /** The run being settled; its own record must carry the recorded round digest. */
     readonly settlingRunId?: string;
     /** The task/section round digest the settling run recorded on its step. */

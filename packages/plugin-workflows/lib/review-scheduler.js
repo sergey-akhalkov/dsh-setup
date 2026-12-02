@@ -118,6 +118,8 @@ export class ReviewScheduler {
     previews = new Map();
     /** The reviewed-inputs digest each live attempt bound, for coverage identity. */
     digests = new Map();
+    /** The scoped worktree digest each live attempt bound, for whole-scope identity. */
+    scopeDigests = new Map();
     /** Live reviews by complete identity, so the host admits before a snapshot. */
     liveRuns = new Map();
     liveKeys = new Map();
@@ -759,6 +761,10 @@ export class ReviewScheduler {
     digestFor(runId) {
         return this.digests.get(runId);
     }
+    /** The scoped worktree digest the current attempt bound, for whole-scope identity. */
+    scopeDigestFor(runId) {
+        return this.scopeDigests.get(runId);
+    }
     /** The run already covering this review, before any snapshot is prepared. */
     liveRun(input) {
         const exact = this.liveRuns.get(liveIdentity(input));
@@ -913,6 +919,7 @@ export class ReviewScheduler {
                 }
                 this.previews.delete(entry.run.id);
                 this.digests.delete(entry.run.id);
+                this.scopeDigests.delete(entry.run.id);
                 this.lastSettled.delete(entry.run.id);
                 if (!this.disposed) {
                     this.host.onSettled?.({
@@ -922,6 +929,9 @@ export class ReviewScheduler {
                         attempt: Math.max(1, entry.file.attempts ?? 1),
                         stepId: entry.request.step.id,
                         digest: entry.digest,
+                        ...(entry.request.prepared.scopeDigest === undefined
+                            ? {}
+                            : { scopeDigest: entry.request.prepared.scopeDigest }),
                         settledAt: settled?.settledAt === undefined ? Date.now() : Date.parse(settled.settledAt),
                         findings: fenced ? 0 : (settled?.findings ?? 0),
                         classes: fenced ? [] : (settled?.classes ?? []),
@@ -985,6 +995,9 @@ export class ReviewScheduler {
             return;
         }
         this.digests.set(entry.run.id, entry.digest);
+        if (entry.request.prepared.scopeDigest !== undefined) {
+            this.scopeDigests.set(entry.run.id, entry.request.prepared.scopeDigest);
+        }
         if (attempt.promptPreview !== undefined) {
             this.previews.set(entry.run.id, attempt.promptPreview);
         }
@@ -1058,8 +1071,17 @@ export class ReviewScheduler {
             ...(request.prepared.section === undefined
                 ? {}
                 : { covered: request.prepared.section.covered.map((task) => task.id) }),
-            // A whole-scope record is due only at its prepared digest.
-            ...(request.step.review.scope === 'task' ? {} : { digests: [digest] }),
+            // A whole-scope record is due only at its prepared digest or its scoped
+            // worktree binding: an unrelated file moving the full tree leaves a
+            // scoped record current.
+            ...(request.step.review.scope === 'task'
+                ? {}
+                : {
+                    digests: [digest],
+                    ...(request.prepared.scopeDigest === undefined
+                        ? {}
+                        : { scopeDigests: [request.prepared.scopeDigest] }),
+                }),
         }).catch(() => undefined);
         if (settled === undefined)
             return undefined;
@@ -1128,7 +1150,14 @@ export class ReviewScheduler {
                         : {
                             covered: entry.request.prepared.section.covered.map((task) => task.id),
                         }),
-                    ...(entry.request.step.review?.scope === 'task' ? {} : { digests: [settled.digest] }),
+                    ...(entry.request.step.review?.scope === 'task'
+                        ? {}
+                        : {
+                            digests: [settled.digest],
+                            ...(settled.record.scopeDigest === undefined
+                                ? {}
+                                : { scopeDigests: [settled.record.scopeDigest] }),
+                        }),
                 }).catch(() => undefined);
             const winnerVerdict = winner?.verdict ?? step?.settlement?.verdict;
             this.lastSettled.set(entry.run.id, {
@@ -1246,6 +1275,10 @@ export class ReviewScheduler {
             prepared: outcome.prepared,
             ...(outcome.task === undefined ? {} : { task: outcome.task }),
         };
+        if (outcome.prepared.scopeDigest === undefined)
+            this.scopeDigests.delete(entry.run.id);
+        else
+            this.scopeDigests.set(entry.run.id, outcome.prepared.scopeDigest);
         this.rememberLive(entry, outcome.liveDigest);
     }
     /** Settle a finished attempt: retry (publishing nothing) or publish once. */
@@ -1786,6 +1819,9 @@ export class ReviewScheduler {
         // The starting row carries its reviewed-input identity immediately, before
         // the asynchronous preparation publishes the attempt.
         this.digests.set(entry.run.id, entry.digest);
+        if (entry.request.prepared.scopeDigest !== undefined) {
+            this.scopeDigests.set(entry.run.id, entry.request.prepared.scopeDigest);
+        }
         // Reserve the coverage before awaiting the queue: a section and a task that
         // it covers must not both admit when two sessions advance at once.
         const overlapping = this.coveringEntry(entry);

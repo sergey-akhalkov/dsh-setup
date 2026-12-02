@@ -91,9 +91,11 @@ export function liveReviewCovers(entry, row) {
     if (entry.unit !== row.unit)
         return false;
     // A whole-scope row is covered only by a review of the same reviewed inputs;
-    // a missing digest is not identity.
-    if (row.unit !== 'tasks')
-        return row.digest !== undefined && entry.digest === row.digest;
+    // a missing digest is not identity. A scoped worktree review carries its
+    // binding in `scopeDigest`, the identity its gate compares.
+    if (row.unit !== 'tasks') {
+        return (row.digest !== undefined && (entry.digest === row.digest || entry.scopeDigest === row.digest));
+    }
     // A section row is covered only at its current checked set: a run of A and B
     // no longer covers the section after B is unchecked. An individual task row
     // stays covered by any live coverage that contains it.
@@ -443,6 +445,10 @@ export function live(workspace, source) {
                 const digest = source.digestFor?.(run.id);
                 return digest === undefined ? {} : { digest };
             })(),
+            ...(() => {
+                const scopeDigest = source.scopeDigestFor?.(run.id);
+                return scopeDigest === undefined ? {} : { scopeDigest };
+            })(),
             ...(preview === undefined ? {} : { prompt: sanitizeReviewText(preview) }),
             state: starting ? 'starting' : liveness.state,
             attempt: stored.attempts ?? liveness.attempt ?? 1,
@@ -491,6 +497,7 @@ export function settled(workspace, facts, definitions) {
         title: definition.name,
         ...(covered.length === 0 ? {} : { covered }),
         ...(facts.digest === undefined ? {} : { digest: facts.digest }),
+        ...(facts.scopeDigest === undefined ? {} : { scopeDigest: facts.scopeDigest }),
         ...(facts.failureClass === undefined ? {} : { failureClass: facts.failureClass }),
         state: 'settled',
         attempt: Math.max(1, facts.attempt),

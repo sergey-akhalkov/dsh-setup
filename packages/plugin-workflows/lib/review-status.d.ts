@@ -181,6 +181,8 @@ export interface ReviewSettlementFacts {
     readonly stepId?: string;
     /** The reviewed-inputs digest the settled attempt bound, when known. */
     readonly digest?: string;
+    /** The scoped worktree digest the attempt bound, when its record carries one. */
+    readonly scopeDigest?: string;
     /** The engine's failure class on an ERROR settlement. */
     readonly failureClass?: string;
     /** Epoch milliseconds when the settlement was observed. */
@@ -203,6 +205,8 @@ export interface ReviewLiveSource {
     previewFor?(runId: string): string | undefined;
     /** The reviewed-inputs digest the current attempt bound, for coverage identity. */
     digestFor?(runId: string): string | undefined;
+    /** The scoped worktree digest the current attempt bound, for whole-scope identity. */
+    scopeDigestFor?(runId: string): string | undefined;
 }
 /** The host service a feature plugin reads as `workflowsReviewStatus`. */
 export interface WorkflowsReviewStatusService {

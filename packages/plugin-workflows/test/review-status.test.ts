@@ -404,6 +404,21 @@ describe('live reviews', () => {
     })
   })
 
+  it('carries the bound digests its attempt recorded', () => {
+    const run = reviewRun({ definition: 'integration-review' })
+    const entries = live('/workspace', {
+      candidatesFor: () => [candidate(run, { state: 'live', attempt: 1 })],
+      definitionsFor: () => shipped,
+      digestFor: () => 'a'.repeat(64),
+      scopeDigestFor: () => 'b'.repeat(64),
+    })
+    expect(entries[0]).toMatchObject({
+      unit: 'integration',
+      digest: 'a'.repeat(64),
+      scopeDigest: 'b'.repeat(64),
+    })
+  })
+
   it('carries a distinct durable run id for each section review of one change', () => {
     // Two task-section reviews of one change share change, definition, and
     // unit; only the run id tells their settlements apart.
@@ -556,6 +571,8 @@ describe('settled reviews', () => {
           { class: 'api-contract', count: 1 },
         ],
         attempt: 2,
+        digest: 'a'.repeat(64),
+        scopeDigest: 'b'.repeat(64),
         settledAt: 1_762_500_100_000,
       },
       shipped,
@@ -571,6 +588,8 @@ describe('settled reviews', () => {
       verdict: 'FINDINGS',
       findings: 2,
       attempt: 2,
+      digest: 'a'.repeat(64),
+      scopeDigest: 'b'.repeat(64),
       since: new Date(1_762_500_000_000).toISOString(),
       settledAt: new Date(1_762_500_100_000).toISOString(),
     })
@@ -1663,6 +1682,11 @@ describe('due review units', () => {
     // A live review without the bound digest cannot cover the row.
     expect(uncoveredDueReviews([due], [live], [])).toEqual([due])
     expect(uncoveredDueReviews([due], [{ ...live, digest: 'd'.repeat(64) }], [])).toEqual([])
+    // The scoped worktree binding is the whole-scope identity when present.
+    expect(uncoveredDueReviews([due], [{ ...live, scopeDigest: 'd'.repeat(64) }], [])).toEqual([])
+    expect(uncoveredDueReviews([due], [{ ...live, scopeDigest: 'e'.repeat(64) }], [])).toEqual([
+      due,
+    ])
     const settled: ReviewSettledEntry = {
       ...live,
       title: 'Integration review',

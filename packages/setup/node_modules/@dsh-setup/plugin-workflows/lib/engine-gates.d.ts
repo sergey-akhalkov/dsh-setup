@@ -63,6 +63,17 @@ export declare function taskReviewEvidence(workspace: string, change: string, ta
  */
 export declare function reviewUnits(workspace: string, change: string, settledOf?: ReviewUnitSettlementResolver): Promise<ReviewUnit[] | undefined>;
 /**
+ * The recorded identity of a unit that dispatches as one section run, or
+ * undefined for a per-task unit and for an oversized section that falls back to
+ * its per-task starts. Shared by the dispatch and every refusal so all agree.
+ */
+export declare function sectionUnitIdentity(change: string, unit: ReviewUnit): Readonly<Record<string, unknown>> | undefined;
+/**
+ * Whether a section's one-run identity also fits the explicit-start bound, so a
+ * panel command can name the section instead of its per-task starts.
+ */
+export declare function sectionCommandFits(change: string, unit: ReviewUnit): boolean;
+/**
  * The one-line lane unit: the section key with its covered and missing task
  * numbers (or the single task), the live runs that already cover it, and the
  * start action that covers the rest. Lane-first: only a PASS clears a unit, so

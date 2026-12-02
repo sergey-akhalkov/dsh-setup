@@ -59,6 +59,8 @@ import {
   reviewUnitSummary,
   reviewUnits,
   reviewUnitText,
+  sectionCommandFits,
+  sectionUnitIdentity,
   startTagsOf,
   taskTicksOf,
 } from './engine-gates.js'
@@ -990,47 +992,6 @@ function coveredTaskIds(context: Readonly<Record<string, unknown>>): string[] {
 }
 
 /**
- * The recorded identity of a unit that dispatches as one section run, or
- * undefined for a per-task unit and for an oversized section that falls back to
- * its per-task starts. Shared by the dispatch and the close so both agree.
- */
-function sectionUnitIdentity(
-  change: string,
-  unit: ReviewUnit,
-): Readonly<Record<string, unknown>> | undefined {
-  const section = unit.section
-  if (section === undefined) return undefined
-  const identity = {
-    name: change,
-    taskId: sectionRecordId(section.key),
-    section: section.key,
-    sectionTitle: section.title,
-    taskIds: unit.covered.map((task) => task.id),
-  }
-  // Automatic dispatch is sized by the fields the run stores: a section that
-  // fits the automatic bound stays one run even when only its per-task starts
-  // fit the explicit-start bound.
-  return reviewContextWithinBound(identity) ? identity : undefined
-}
-
-/**
- * Whether a section's one-run identity also fits the explicit-start bound, so a
- * panel command can name the section instead of its per-task starts.
- */
-function sectionCommandFits(change: string, unit: ReviewUnit): boolean {
-  const section = unit.section
-  if (section === undefined) return false
-  return reviewContextWithinBound({
-    name: change,
-    taskId: sectionRecordId(section.key),
-    section: section.key,
-    sectionTitle: section.title,
-    taskIds: unit.covered.map((task) => task.id),
-    explicitReview: true,
-  })
-}
-
-/**
  * The due rows one change's evaluated lane units report, in the row shape the
  * close advertises: a section row only when its explicit command fits, otherwise
  * one row per missing task.
@@ -1245,14 +1206,22 @@ async function settledWholeScopeOf(
     ).catch(() => undefined)
     return tree === undefined ? [] : [reviewDigest({ scope: 'whole', specDigest, tree })]
   }
-  return readSettledReviewRound({ workspace, definition, step, change, digests })
+  // A scoped worktree record is current at its own `scopeDigest`: an unrelated
+  // file moving the full tree must not make the unit due again.
+  const scopeDigests = async (): Promise<readonly string[]> => {
+    if (!bindsWorktree) return []
+    const digest = await currentWholeScopeDigest(workspace, step, change, timeoutMs)
+    return digest === undefined ? [] : [digest]
+  }
+  return readSettledReviewRound({ workspace, definition, step, change, digests, scopeDigests })
 }
 
 /**
  * The reviewed-inputs digest a whole-scope unit binds now, with the same rule the
- * settlement gate uses: the change artifacts alone, or the artifacts plus the
- * reviewed tree when the definition's evidence binds the current worktree. Due
- * rows, live rows and settlements all compare this one identity.
+ * settlement gate uses: the change artifacts alone, the artifacts plus the
+ * change's owned paths when the plan declares them (the record's `scopeDigest`),
+ * or the full reviewed tree when it does not. Due rows, live rows and
+ * settlements all compare this one identity.
  */
 async function currentWholeScopeDigest(
   workspace: string,
@@ -1265,12 +1234,18 @@ async function currentWholeScopeDigest(
   const bindsWorktree =
     step.evidence?.kind === 'record' && step.evidence.digest === 'current-worktree'
   if (!bindsWorktree) return specDigest
-  const tree = await reviewInputTree(
-    workspace,
-    { dir: join(workspace, 'openspec', 'changes', change) },
-    defaultGit,
-    AbortSignal.timeout(timeoutMs),
-  ).catch(() => undefined)
+  const changeDir = join(workspace, 'openspec', 'changes', change)
+  const signal = AbortSignal.timeout(timeoutMs)
+  const plan = await readTasksPlan(workspace, change).catch(() => undefined)
+  const owned = plan === undefined ? [] : reviewOwnedPaths(plan, {})
+  const tree =
+    owned.length === 0
+      ? await reviewInputTree(workspace, { dir: changeDir }, defaultGit, signal).catch(
+          () => undefined,
+        )
+      : await scopedReviewTree(workspace, changeDir, owned, defaultGit, signal).catch(
+          () => undefined,
+        )
   return tree === undefined ? undefined : reviewDigest({ scope: 'whole', specDigest, tree })
 }
 
@@ -4069,19 +4044,11 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
                       const startedOverlap = coveredIds.some((id) => startedCovered.has(id))
                       const covering = startedOverlap
                         ? undefined
-                        : liveRuns.find((run) => {
-                            const taskIds = run.context.taskIds
-                            const runIds = Array.isArray(taskIds)
-                              ? taskIds.filter((id): id is string => typeof id === 'string')
-                              : []
-                            if (
-                              typeof run.context.taskId === 'string' &&
-                              !runIds.includes(run.context.taskId)
-                            ) {
-                              runIds.push(run.context.taskId)
-                            }
-                            return coveredIds.every((id) => runIds.includes(id))
-                          })
+                        : liveRuns.find((run) =>
+                            // A section run's taskId is its record id, not covered
+                            // work: its coverage is the task ids alone.
+                            coveredIds.every((id) => coveredTaskIds(run.context).includes(id)),
+                          )
                       if (startedOverlap || covering !== undefined) {
                         suppressed ??= {
                           ok: false,
@@ -6045,6 +6012,7 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
       settledAt: status.settledAt,
       stepId: status.stepId,
       ...(status.digest === undefined ? {} : { digest: status.digest }),
+      ...(status.scopeDigest === undefined ? {} : { scopeDigest: status.scopeDigest }),
     })
   }
   /**
@@ -6077,6 +6045,7 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
       // A whole-scope record binds the reviewed inputs; a task record's digest
       // is the unit digest and its coverage carries the identity instead.
       ...(record.scope === 'task' || record.digest === '' ? {} : { digest: record.digest }),
+      ...(record.scopeDigest === undefined ? {} : { scopeDigest: record.scopeDigest }),
       ...(record.failureClass === undefined ? {} : { failureClass: record.failureClass }),
       // The published record's own time keeps memory and disk on one order.
       settledAt:
@@ -6719,6 +6688,7 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
       definitionsFor: () => definitions,
       previewFor: (runId) => reviewScheduler.previewFor(runId),
       digestFor: (runId) => reviewScheduler.digestFor(runId),
+      scopeDigestFor: (runId) => reviewScheduler.scopeDigestFor(runId),
     })
     const durable = await durableReviewsFor(workspace, definitions)
     const settled = mergeSettledReviews(
@@ -6945,6 +6915,13 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
             }),
           ]
         }
+        // A scoped worktree record is current at its own `scopeDigest` even when
+        // an unrelated file moved the full tree.
+        const wholeScopeDigests = async (): Promise<readonly string[]> => {
+          if (!bindsWorktree) return []
+          const digest = await currentWholeScopeDigest(workspace, step, change, reviewTimeoutMs())
+          return digest === undefined ? [] : [digest]
+        }
         const storedRound = await readSettledReviewRound({
           workspace,
           definition: reviewDefinition,
@@ -6956,7 +6933,7 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
                 settlingRunId: reviewRun.id,
                 ...(recordedRoundDigest === undefined ? {} : { roundDigest: recordedRoundDigest }),
               }
-            : { digests: wholeDigests }),
+            : { digests: wholeDigests, scopeDigests: wholeScopeDigests }),
           ...(sectionValue === undefined
             ? {}
             : { covered: sectionValue.covered.map((entry) => entry.id) }),
@@ -8567,6 +8544,18 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
                       ...(tree === undefined ? {} : { tree }),
                     }),
                   ]
+                },
+                scopeDigests: async () => {
+                  const bindsWorktree =
+                    step.evidence?.kind === 'record' && step.evidence.digest === 'current-worktree'
+                  if (!bindsWorktree) return []
+                  const digest = await currentWholeScopeDigest(
+                    input.workspace,
+                    step,
+                    change,
+                    reviewTimeoutMs(),
+                  )
+                  return digest === undefined ? [] : [digest]
                 },
               })
         if (settledRound?.verdict === 'PASS') {
@@ -10826,6 +10815,9 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
             typeof current.context.name === 'string'
               ? await reviewRunSteer(workspace, current.context.name, current.context, {
                   openRuns: reviewOpenRuns,
+                  ...(reviewStep === undefined
+                    ? {}
+                    : { settledOf: taskUnitSettlementOf(workspace, definition, reviewStep) }),
                 }).then((text) =>
                   text === undefined
                     ? undefined

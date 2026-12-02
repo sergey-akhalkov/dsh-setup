@@ -261,8 +261,13 @@ export function liveReviewCovers(entry: ReviewLiveEntry, row: ReviewDueEntry): b
   if (entry.definition !== row.definition && entry.store !== row.definition) return false
   if (entry.unit !== row.unit) return false
   // A whole-scope row is covered only by a review of the same reviewed inputs;
-  // a missing digest is not identity.
-  if (row.unit !== 'tasks') return row.digest !== undefined && entry.digest === row.digest
+  // a missing digest is not identity. A scoped worktree review carries its
+  // binding in `scopeDigest`, the identity its gate compares.
+  if (row.unit !== 'tasks') {
+    return (
+      row.digest !== undefined && (entry.digest === row.digest || entry.scopeDigest === row.digest)
+    )
+  }
   // A section row is covered only at its current checked set: a run of A and B
   // no longer covers the section after B is unchecked. An individual task row
   // stays covered by any live coverage that contains it.
@@ -335,6 +340,8 @@ export interface ReviewSettlementFacts {
   readonly stepId?: string
   /** The reviewed-inputs digest the settled attempt bound, when known. */
   readonly digest?: string
+  /** The scoped worktree digest the attempt bound, when its record carries one. */
+  readonly scopeDigest?: string
   /** The engine's failure class on an ERROR settlement. */
   readonly failureClass?: string
   /** Epoch milliseconds when the settlement was observed. */
@@ -359,6 +366,8 @@ export interface ReviewLiveSource {
   previewFor?(runId: string): string | undefined
   /** The reviewed-inputs digest the current attempt bound, for coverage identity. */
   digestFor?(runId: string): string | undefined
+  /** The scoped worktree digest the current attempt bound, for whole-scope identity. */
+  scopeDigestFor?(runId: string): string | undefined
 }
 
 /** The host service a feature plugin reads as `workflowsReviewStatus`. */
@@ -697,6 +706,10 @@ export function live(workspace: string, source: ReviewLiveSource): ReviewLiveEnt
         const digest = source.digestFor?.(run.id)
         return digest === undefined ? {} : { digest }
       })(),
+      ...(() => {
+        const scopeDigest = source.scopeDigestFor?.(run.id)
+        return scopeDigest === undefined ? {} : { scopeDigest }
+      })(),
       ...(preview === undefined ? {} : { prompt: sanitizeReviewText(preview) }),
       state: starting ? 'starting' : liveness.state,
       attempt: stored.attempts ?? liveness.attempt ?? 1,
@@ -747,6 +760,7 @@ export function settled(
     title: definition.name,
     ...(covered.length === 0 ? {} : { covered }),
     ...(facts.digest === undefined ? {} : { digest: facts.digest }),
+    ...(facts.scopeDigest === undefined ? {} : { scopeDigest: facts.scopeDigest }),
     ...(facts.failureClass === undefined ? {} : { failureClass: facts.failureClass }),
     state: 'settled',
     attempt: Math.max(1, facts.attempt),

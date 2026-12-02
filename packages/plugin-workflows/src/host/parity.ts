@@ -825,6 +825,11 @@ export interface ReviewUnitTextOptions {
   readonly rule?: string
   /** Open task-review runs; a run covering the unit is pointed at instead of a start. */
   readonly openRuns?: readonly ReviewUnitRun[]
+  /** Resolve a unit's stored non-PASS verdict; a per-task refusal names its settlement. */
+  readonly settledOf?: (
+    change: string,
+    unit: ReviewUnit,
+  ) => Promise<ReviewUnitSettlement | undefined>
 }
 
 /** One task number list bounded so the steer's action never falls off the end. */

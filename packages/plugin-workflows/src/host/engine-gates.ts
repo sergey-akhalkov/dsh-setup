@@ -29,11 +29,13 @@ import {
   taskReviewCoverage,
 } from './parity.js'
 import { concentratedClassText } from './review.js'
+import { reviewContextWithinBound } from './runs.js'
 import {
   checkedTaskIds,
   heldSerialTail,
   type NumberedTaskLine,
   numberedTasks,
+  sectionRecordId,
   sectionSelectable,
   sectionSelector,
   type TaskLaneView,
@@ -375,6 +377,47 @@ export async function reviewUnits(
   return units
 }
 
+/**
+ * The recorded identity of a unit that dispatches as one section run, or
+ * undefined for a per-task unit and for an oversized section that falls back to
+ * its per-task starts. Shared by the dispatch and every refusal so all agree.
+ */
+export function sectionUnitIdentity(
+  change: string,
+  unit: ReviewUnit,
+): Readonly<Record<string, unknown>> | undefined {
+  const section = unit.section
+  if (section === undefined) return undefined
+  const identity = {
+    name: change,
+    taskId: sectionRecordId(section.key),
+    section: section.key,
+    sectionTitle: section.title,
+    taskIds: unit.covered.map((task) => task.id),
+  }
+  // Automatic dispatch is sized by the fields the run stores: a section that
+  // fits the automatic bound stays one run even when only its per-task starts
+  // fit the explicit-start bound.
+  return reviewContextWithinBound(identity) ? identity : undefined
+}
+
+/**
+ * Whether a section's one-run identity also fits the explicit-start bound, so a
+ * panel command can name the section instead of its per-task starts.
+ */
+export function sectionCommandFits(change: string, unit: ReviewUnit): boolean {
+  const section = unit.section
+  if (section === undefined) return false
+  return reviewContextWithinBound({
+    name: change,
+    taskId: sectionRecordId(section.key),
+    section: section.key,
+    sectionTitle: section.title,
+    taskIds: unit.covered.map((task) => task.id),
+    explicitReview: true,
+  })
+}
+
 /** The most task numbers one unit line names before it summarizes the rest. */
 const MAX_UNIT_NUMBERS = 20
 /** The unit-text bound: the steer note and the status both deliver it. */
@@ -561,7 +604,24 @@ export async function reviewRunSteer(
     sectionKey === undefined
       ? units.find((entry) => entry.missing.some((task) => task.id === taskId))
       : units.find((entry) => entry.section?.key === sectionKey)
-  return unit === undefined ? undefined : reviewUnitText(change, unit, options)
+  if (unit === undefined) return undefined
+  // An oversized section has no explicit-start command: the active run's refusal
+  // expands to the per-task starts that do fit, and a per-task run names its own
+  // task's settlement instead of the section's aggregate.
+  if (unit.section !== undefined && !sectionCommandFits(change, unit)) {
+    const tasks =
+      sectionKey === undefined ? unit.missing.filter((task) => task.id === taskId) : unit.missing
+    const texts: string[] = []
+    for (const task of tasks) {
+      const perTask: ReviewUnit = { covered: unit.covered, missing: [task] }
+      const settled = await options.settledOf?.(change, perTask)
+      texts.push(
+        reviewUnitText(change, settled === undefined ? perTask : { ...perTask, settled }, options),
+      )
+    }
+    if (texts.length > 0) return texts.join('; ')
+  }
+  return reviewUnitText(change, unit, options)
 }
 
 export interface ProgressGateInput extends GateEvidence {

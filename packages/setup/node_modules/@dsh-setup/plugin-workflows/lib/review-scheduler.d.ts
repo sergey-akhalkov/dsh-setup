@@ -75,6 +75,8 @@ export interface ReviewSettlementStatus {
     readonly stepId: string;
     /** The reviewed-inputs digest the settled attempt bound, for coverage identity. */
     readonly digest?: string;
+    /** The scoped worktree digest the attempt bound, for whole-scope coverage. */
+    readonly scopeDigest?: string;
     /** Epoch milliseconds when the settlement was observed. */
     readonly settledAt: number;
     /** The verdict record's finding count; zero for a missing or ERROR record. */
@@ -104,6 +106,8 @@ export declare class ReviewScheduler {
     private readonly previews;
     /** The reviewed-inputs digest each live attempt bound, for coverage identity. */
     private readonly digests;
+    /** The scoped worktree digest each live attempt bound, for whole-scope identity. */
+    private readonly scopeDigests;
     /** Live reviews by complete identity, so the host admits before a snapshot. */
     private readonly liveRuns;
     private readonly liveKeys;
@@ -169,6 +173,8 @@ export declare class ReviewScheduler {
     previewFor(runId: string): string | undefined;
     /** The reviewed-inputs digest the current attempt bound, for coverage identity. */
     digestFor(runId: string): string | undefined;
+    /** The scoped worktree digest the current attempt bound, for whole-scope identity. */
+    scopeDigestFor(runId: string): string | undefined;
     /** The run already covering this review, before any snapshot is prepared. */
     liveRun(input: {
         workspace: string;
