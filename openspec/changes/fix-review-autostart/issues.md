@@ -4,9 +4,10 @@
 
 - **Open P0 (filed: https://github.com/sergey-akhalkov/dsh-studio/issues/36): a live integration review at an older digest lets the turn close.** The close status and
   the final refusal accept run-ID liveness as coverage; the feed already compares the whole-scope
-  digest (`liveReviewCovers`). A correct fix binds all three paths to one digest comparison without
-  treating a missing digest binding as coverage; a naive attempt broke legitimate admission cases and
-  was reverted.
+  digest (`liveReviewCovers`). The first fix (`8d28b8f`) binds both close paths to `scopeDigestFor`,
+  but a whole-spec run stores only the ordinary digest and no `scopeDigest`, so an undefined binding
+  is still read as coverage. The complete fix passes both digests through the same
+  `liveReviewCovers` rule; the scoped-integration probe already refuses correctly.
 - **Fixed P0 (`0b43dad`):** a custom turn-close integration review lost its due row and close refusal
   because completion retirement keyed on the phase instead of the built-in definition id.
 - **Deferred P1s (sections 1, 3, 4, 5):** intent admission bypasses `reviewAutostart`; batch claims
