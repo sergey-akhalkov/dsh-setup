@@ -1,5 +1,10 @@
 # Issues and deferred work
 
+- **Resolved in `b574d8e`.** The two spec-review P1s — a failed cancellation releasing trigger keys,
+  and a historical turn authorizing adoption — are fixed and covered: the key release is gated on a
+  confirmed publication, and a tool result without a live execution signal leaves the attempt pending
+  until the next live owner event. The review threshold keeps only a new in-envelope P0 blocking.
+
 - **Parked after six review rounds.** The start/resume/cleanup seam has taken six rounds; every new
   round found another in-envelope P0 (cross-rule and moved-task cleanup, adoption ownership and
   ordering, stop safety, unreadable publications, archived changes). The last fixes are committed;

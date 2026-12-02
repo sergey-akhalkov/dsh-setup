@@ -286,6 +286,18 @@ start-path resume and its fallback are unchanged.
   Every remaining P1 is deferred to `issues.md` with its evidence — the lock-wait race tests and the
   throwaway-`DSH_HOME` acceptance are recorded there.
 
+## Round-7 resolution
+
+The last review rounds settled the remaining seam rules. Turn liveness for adoption is proven only by
+turn-boundary journal records (`agent/pre-step` and `agent/turn-stopping`); an observational record
+such as a filesystem change, or a journaled turn after its close, never authorizes adoption, and a
+tool result without a live execution signal leaves the attempt pending for the next owner event. The
+restart cleanup is limited to a predecessor recorded by the same definition version, takes the
+originating turn's cancellation into its lock wait, keeps the prior interrupted state and the run's
+accepted trigger identities when the guarded commit is rejected or a stop races the rename, and
+releases those identities only after a confirmed cancellation. A failed settlement keeps the session
+adoption-eligible for the next owner event. These are the final semantics the code and tests bind.
+
 ## Migration Plan
 
 Additive and backward compatible: no config or data migration. Ship with the code commit, the rebuilt
