@@ -1,5 +1,13 @@
 # Issues and deferred work
 
+- **Watcher/reload seam: parked for the review-owner redesign.** Two incremental deferral attempts
+  (the journal-only dispatch deferral and the live-map turn recovery) were reverted (`a8b200df`,
+  `a9b8aae4`): each fixed the reported stop race but broke a neighbouring path (dropping the watcher
+  event and its due reconciliation, or losing cancellation for a signal-less start). The remaining P0
+  is the watcher resume after a stop when only the journal identifies the turn; it needs the single
+  review-owner module below (persist the rule, store, unit key and originating turn at start, and
+  resolve recovery/adoption/cleanup from that record) rather than another per-path guard.
+
 - **Gate-state summary.** The watcher-cancellation P0 is fixed (`a43cf88`); the task section review
   on that fix is the remaining close gate. Two further P0s stay parked with their own follow-up, and
   the change is not archived until both are fixed: (a) `resumeCandidateMatches` checks the unit key
