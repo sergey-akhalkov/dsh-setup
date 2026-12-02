@@ -277,9 +277,10 @@ describe('restart supersede', () => {
 
   it('cancels a same-rule predecessor across a definition version bump', async () => {
     const base = interrupted()
+    // The predecessor stays at version 1; only the loaded definition and the
+    // fresh round are version 2, so the cross-version branch is exercised.
     const recorded = {
       ...base,
-      definition: { ...base.definition, version: 2 },
       context: { ...base.context, reviewRule: 'task-review', reviewStore: 'task-review' },
       reviewKey: INPUT.unitKey,
     }

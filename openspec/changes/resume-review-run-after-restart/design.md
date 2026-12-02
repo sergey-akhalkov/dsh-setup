@@ -292,7 +292,7 @@ The last review rounds settled the remaining seam rules. Turn liveness for adopt
 turn-boundary journal records (`agent/pre-step` and `agent/turn-stopping`); an observational record
 such as a filesystem change, or a journaled turn after its close, never authorizes adoption, and a
 tool result without a live execution signal leaves the attempt pending for the next owner event. The
-restart cleanup is limited to a predecessor recorded by the same definition version, takes the
+restart cleanup cancels a predecessor recorded under the same or another definition version when its recorded rule and store match the fresh round (an unverifiable identity is preserved), takes the
 originating turn's cancellation into its lock wait, keeps the prior interrupted state and the run's
 accepted trigger identities when the guarded commit is rejected or a stop races the rename, and
 releases those identities only after a confirmed cancellation. A failed settlement keeps the session
