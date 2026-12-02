@@ -1217,8 +1217,8 @@ Three rows expose live fields:
   `checkpoint.laneStaleCheckpoints` (read per ask answer and checkpoint request). `checkpoint.maxBlocks`
   stays file-only: the shipped composition sets `checkpoint.automation: false`, so the active close
   is the workflows retro, whose `settings.maxBlocks` owns the refusal budget.
-- workflows: `reviewQueue.maxAttempts`, `baseDelayMs`, `maxDelayMs`, `timeouts.review` (read per
-  admission, retry, and review attempt).
+- workflows: `reviewQueue.maxAttempts`, `reviewQueue.baseDelayMs`, `reviewQueue.maxDelayMs`,
+  `timeouts.review` (read per admission, retry, and review attempt).
 
 Everything else stays in the profile file, and the page lists every such row the mirror exposes with
 a `Profile file` chip and a one-line reason, then names the categories: the question timeout
