@@ -9,6 +9,7 @@ import {
   type RestartSupersedeDeps,
   readUnitReviewRecord,
   supersedeInterruptedReviews,
+  unitReviewRecordState,
 } from '../src/host/review-restart.ts'
 import { createRun, setRunStatus, settleStep, type WorkflowRun } from '../src/host/runs.ts'
 import { sectionRecordId } from '../src/host/tasks.ts'
@@ -334,6 +335,20 @@ describe('restart supersede', () => {
     expect(state.current.status).toBe('interrupted')
   })
 
+  it('keeps the old section run when one of its tasks moved to another section', async () => {
+    // The predecessor's captured key names section 3; the fresh round is
+    // section 4 and only overlaps by one moved task. The verifiable key is
+    // final, so section 3's run must stay resumable for its remaining task.
+    const state = harness(sectionInterrupted())
+    await supersedeInterruptedReviews(state.deps, {
+      ...INPUT,
+      unitKey: 'review:auth:section:4',
+      taskIds: ['bbbbbbbbbbbbbbbb'],
+    })
+    expect(state.writes).toEqual([])
+    expect(state.current.status).toBe('interrupted')
+  })
+
   it('cancels a same-version whole predecessor', async () => {
     const state = harness(wholeInterrupted('review:auth:whole:spec', 'spec'), 'review', false, [
       wholeDefinition('spec', 1),
@@ -357,6 +372,20 @@ describe('recovery record reader', () => {
   const reviewDefinition = definition('review')
   const step = reviewDefinition.steps[0]
   if (step === undefined) throw new Error('test step missing')
+
+  it('distinguishes an absent record from an unreadable one', async () => {
+    const workspace = await tempWorkspace()
+    const path = join(workspace, recordPath())
+    await mkdir(join(path, '..'), { recursive: true })
+    expect(
+      (await unitReviewRecordState(workspace, reviewDefinition, step, 'auth', TASK_ID)).kind,
+    ).toBe('absent')
+    // A malformed file is not proof of an absent publisher: it must defer.
+    await writeFile(path, '{ not json', 'utf8')
+    expect(
+      (await unitReviewRecordState(workspace, reviewDefinition, step, 'auth', TASK_ID)).kind,
+    ).toBe('unreadable')
+  })
 
   it('reads a record up to the shared publisher bound and rejects one above it', async () => {
     const workspace = await tempWorkspace()

@@ -287,13 +287,18 @@ NOT change.
 
 #### Scenario: Thread entry survives settlement
 
-- **WHEN** a review attempt settles
+- **WHEN** a review attempt settles and its settlement baseline is known
 - **THEN** its unit's thread entry is merged into the durable map before the snapshot is discarded
 
 #### Scenario: Live fallback merges its entry
 
-- **WHEN** snapshot creation fails and the live review publishes
+- **WHEN** snapshot creation fails, the settlement baseline is known, and the live review publishes
 - **THEN** the unit entry from the attempt's actual working directory is merged into the durable map
+
+#### Scenario: Unknown baseline keeps the verdict and the map
+
+- **WHEN** the durable review-thread map cannot be read during preparation and the live review publishes
+- **THEN** the verdict is published with an unknown settlement baseline and the existing durable entry is not overwritten
 
 ### Requirement: Review thread cleanup ordering
 

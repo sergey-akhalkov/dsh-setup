@@ -1,0 +1,21 @@
+# Issues and deferred work
+
+- **Lock-wait race tests.** Two review findings ask for race tests that need a controllable
+  per-run lock seam the fake host does not expose: hold the interrupted candidate's run lock, move
+  a checked task with a live per-task review into its section, and assert the refusal names the live
+  run with the candidate still interrupted; and hold the adoption run lock until the owner stops,
+  then assert zero resume writes and activations. The behavior is implemented (coverage is refreshed
+  under the lock, and cancellation is rechecked after the lock and before the write and dispatch) and
+  covered indirectly by the pre-step stop test and the coverage-refresh test.
+- **Watcher replay across a restart.** A test that drives the registered watcher callback through a
+  resume into a second host load, replays both accepted trigger identities with zero starts, then
+  cancels and verifies the second identity becomes eligible without a reload. The watcher harness
+  builds one host per test and exposes no second-load seed path; persistence is covered by the
+  trigger tests and the queue's release tests.
+- **Live host-restart acceptance (task 3.9).** A throwaway `DSH_HOME` run that starts a task review
+  on a fake change, kills the live reviewer, restarts the host, and records the original and resumed
+  run ids, the thread entry, the activation count, the published verdict, and the predecessor state.
+  The automated restart simulation (`host-wiring`: stranded run, owner's first live event, adoption
+  and dispatch) covers the same seam; the throwaway-profile script is deferred because booting and
+  killing the packaged host from this session would touch the live profile and no scripted
+  acceptance harness exists for it.

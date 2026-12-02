@@ -1326,9 +1326,13 @@ export class ReviewScheduler {
      * settlement must not be rejected as stale by an unrelated newer thread.
      */
     async refreshThreadBaseline(entry) {
-        const sequence = entry.request.prepared.threadSequence ?? 0;
+        const sequence = entry.request.prepared.threadSequence;
         const durable = await readReviewThreadSequenceStrict(entry.workspace, entry.snapshotKey).catch(() => undefined);
-        if (durable === undefined || durable <= sequence)
+        if (durable === undefined)
+            return;
+        // An unknown baseline is not zero: a readable durable sequence, including
+        // zero, is stored so the successful attempt can preserve its thread.
+        if (sequence !== undefined && durable <= sequence)
             return;
         entry.request = {
             ...entry.request,

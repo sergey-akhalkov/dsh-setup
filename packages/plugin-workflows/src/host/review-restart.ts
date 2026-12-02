@@ -12,7 +12,7 @@ import { setRunStatus, settleStep, type WorkflowRun } from './runs.js'
  * them cancelled with a bounded reason and publishes no review record. The
  * module takes its store and lock through deps so the capture-then-lock ordering
  * is testable without the host.
- *//** The bounded reason a fresh round records when it supersedes a restart. */
+ */ /** The bounded reason a fresh round records when it supersedes a restart. */
 export const RESTART_SUPERSEDE_REASON = 'superseded by a fresh review round after a host restart'
 
 /** A workflow whose only purpose is a review gate; a gated flow is preserved. */
@@ -57,16 +57,27 @@ function reviewKeyOfRun(run: WorkflowRun, step: Step, loadedVersion: number): st
   return reviewKeyOfContext(step, run.context)
 }
 
-/** The unit's authoritative local record, read tolerantly; absent or malformed is undefined. */
-export async function readUnitReviewRecord(
+/** Whether the unit's authoritative record is absent, unreadable, or a valid record. */
+export type UnitReviewRecordState =
+  | { readonly kind: 'absent' }
+  | { readonly kind: 'unreadable' }
+  | { readonly kind: 'record'; readonly record: Record<string, unknown> }
+
+/**
+ * The unit's authoritative local record as a tri-state read. A missing file is
+ * absent; an unreadable, oversized, malformed, or wrong-unit file is
+ * unreadable, never absent, so a temporarily locked verdict cannot make its
+ * publisher look verdict-less.
+ */
+export async function unitReviewRecordState(
   workspace: string,
   definition: Definition,
   step: Step,
   change: string,
   recordId?: string,
-): Promise<Record<string, unknown> | undefined> {
+): Promise<UnitReviewRecordState> {
   const spec = step.review
-  if (spec === undefined) return undefined
+  if (spec === undefined) return { kind: 'absent' }
   let path: string
   try {
     path = localReviewRecordPath({
@@ -77,27 +88,63 @@ export async function readUnitReviewRecord(
       ...(recordId === undefined ? {} : { taskId: recordId }),
     })
   } catch {
-    return undefined
+    return { kind: 'unreadable' }
   }
+  let read: Awaited<ReturnType<typeof readWorkspaceFile>>
   try {
     // The publisher's own bound: a record it accepted, however large, is still
     // publication proof for recovery and resume.
-    const read = await readWorkspaceFile(workspace, path, MAX_REVIEW_RECORD_BYTES)
-    if (read === undefined) return undefined
+    read = await readWorkspaceFile(workspace, path, MAX_REVIEW_RECORD_BYTES)
+  } catch {
+    return { kind: 'unreadable' }
+  }
+  if (read === undefined) return { kind: 'absent' }
+  try {
     const raw = JSON.parse(read.text) as unknown
-    if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return undefined
+    if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
+      return { kind: 'unreadable' }
+    }
     const record = raw as Record<string, unknown>
     // A malformed or wrong-unit file is not publication proof: the shared
     // record validator and the step's own identity must both accept it.
-    if (localRecordError(record) !== undefined) return undefined
-    if (record.rule !== reviewIdentityOf(definition, step)) return undefined
-    if (record.change !== change) return undefined
-    if (record.scope !== spec.scope) return undefined
-    if (record.phase !== reviewPhase(spec.scope, spec.phase)) return undefined
-    if (spec.scope === 'task' && record.taskId !== recordId) return undefined
-    return record
+    if (localRecordError(record) !== undefined) return { kind: 'unreadable' }
+    if (record.rule !== reviewIdentityOf(definition, step)) return { kind: 'unreadable' }
+    if (record.change !== change) return { kind: 'unreadable' }
+    if (record.scope !== spec.scope) return { kind: 'unreadable' }
+    if (record.phase !== reviewPhase(spec.scope, spec.phase)) return { kind: 'unreadable' }
+    if (spec.scope === 'task' && record.taskId !== recordId) return { kind: 'unreadable' }
+    return { kind: 'record', record }
   } catch {
-    return undefined
+    return { kind: 'unreadable' }
+  }
+}
+
+/** The unit's authoritative local record, read tolerantly; absent or malformed is undefined. */
+export async function readUnitReviewRecord(
+  workspace: string,
+  definition: Definition,
+  step: Step,
+  change: string,
+  recordId?: string,
+): Promise<Record<string, unknown> | undefined> {
+  const state = await unitReviewRecordState(workspace, definition, step, change, recordId)
+  return state.kind === 'record' ? state.record : undefined
+}
+
+/** The publication state: the publisher's run id, or an unreadable record to defer on. */
+export async function publishedReviewState(
+  workspace: string,
+  definition: Definition,
+  step: Step,
+  change: string,
+  recordId?: string,
+): Promise<{ readonly runId?: string; readonly unreadable: boolean }> {
+  const state = await unitReviewRecordState(workspace, definition, step, change, recordId)
+  if (state.kind === 'unreadable') return { unreadable: true }
+  if (state.kind === 'absent') return { unreadable: false }
+  return {
+    unreadable: false,
+    ...(typeof state.record.runId === 'string' ? { runId: state.record.runId } : {}),
   }
 }
 
@@ -109,8 +156,7 @@ export async function publishedReviewRunId(
   change: string,
   recordId?: string,
 ): Promise<string | undefined> {
-  const record = await readUnitReviewRecord(workspace, definition, step, change, recordId)
-  return typeof record?.runId === 'string' ? record.runId : undefined
+  return (await publishedReviewState(workspace, definition, step, change, recordId)).runId
 }
 
 /**
@@ -213,11 +259,13 @@ export async function supersedeInterruptedReviews(
   const sameUnit = (run: WorkflowRun, definition: Definition, step: Step): boolean => {
     if (run.definition.id !== input.definitionId) return false
     if (reviewIdentityOf(definition, step) !== input.rule) return false
-    if (reviewKeyOfRun(run, step, input.definitionVersion) === input.unitKey) return true
+    const key = reviewKeyOfRun(run, step, input.definitionVersion)
+    // A verifiable key is the final decision: a task that moved to another unit
+    // must not let that unit's round cancel the run its old unit still needs.
+    if (key !== undefined) return key === input.unitKey
     if (input.scope === 'whole') return false
-    // The stable unit key covers a same-section predecessor whose stored
-    // covered tasks are disjoint from the fresh selection; coverage
-    // intersection remains the fallback for a run without a recomputable key.
+    // Coverage intersection remains the fallback for a run whose key cannot be
+    // recomputed (a legacy run recorded by another definition version).
     return coveredOf(run).some((id) => input.taskIds.includes(id))
   }
   const candidates = (await deps.listRuns()).filter((run) => {

@@ -35,7 +35,7 @@ import { cancelRun, INTERRUPTED_REASON, pendingStep, recoverRuns, resumeRun } fr
 import { forgetRetiredRoot, rememberRetiredRoot, retiredRootOf } from './retired-roots.js';
 import { concentratedClassSuffix, concentratedClassText, concentratedFindingClasses, consumeReviewRequest, currentReviewUnitDigests, DEFAULT_REVIEW_QUEUE, DEFAULT_REVIEW_TIMEOUT_MS, InputMutationError, isTerminalReviewError, localReviewRecordPath, ProviderStartError, preparedReviewDigest, provisionalReviewSteps, REVIEW_QUEUE_LIMITS, REVIEW_TIMEOUT_LIMITS, readSettledReviewRound, recordReviewFailure, resolveReviewer, resolveReviewers, resolveReviewQueue, resolveReviewTimeoutSource, reviewDigest, reviewFreshRoundCommand, reviewPhase, reviewUnitDigests, reviewUnitKey, sectionReviewDigest, settleDuplicateReviewAttempt, settleStoredReviewRound, TASK_ID_PATTERN, } from './review.js';
 import { resolveReviewDisplay, startReviewDisplay } from './review-notice.js';
-import { publishedReviewRunId, readUnitReviewRecord, resumeCandidateFor, resumeCandidateMatches, reviewKeyOfContext, supersedeInterruptedReviews, } from './review-restart.js';
+import { publishedReviewRunId, publishedReviewState, readUnitReviewRecord, resumeCandidateFor, resumeCandidateMatches, reviewKeyOfContext, supersedeInterruptedReviews, } from './review-restart.js';
 import { ReviewScheduler, } from './review-scheduler.js';
 import { changedInputPaths, createReviewSnapshot, discardReviewSnapshot, mergeReviewThread, readReviewThreadSequenceStrict, reviewedInputs, reviewInputTree, scopedReviewTree, signatureHash, specInputs, } from './review-snapshot.js';
 import { createSettledReviewCache, discardSettledReview, MAX_RETAINED_REVIEWS, mergeSettledReviews, reconcileDueReviews, retainDueReview, retainSettledReview, reviewStartCommand, live as reviewStatusLive, settled as reviewStatusSettled, summaries as reviewStatusSummaries, settledFromRecords, settledReviewCovers, uncoveredDueReviews, } from './review-status.js';
@@ -4032,6 +4032,12 @@ export function apply(ctx, config = {}) {
                 bytes,
                 truncated: bytes > MAX_RECORD_BYTES,
             }, { kind: 'tool.result', subject: exec.name, tool: exec.name }).catch((error) => publishListenerError(workspace, error));
+            // A mid-turn reload can make this tool result the owner's first live
+            // event: the same bounded adoption pass runs here, not only at pre-step.
+            const ownerTurn = turns.get(String(session.id));
+            if (ownerTurn !== undefined) {
+                void adoptInterruptedReviews(workspace, String(session.id), agent, ownerTurn, undefined);
+            }
         }
         catch (error) {
             // Observability never breaks tool dispatch; the failure is published.
@@ -5012,22 +5018,27 @@ export function apply(ctx, config = {}) {
      * moved selection ends the attempt without creating a fresh run.
      */
     const adoptInterruptedReviews = async (workspace, sessionId, agent, turn, signal) => {
-        if (signal?.aborted === true)
+        const aborted = () => signal?.aborted === true;
+        if (aborted())
             return;
         const scanKey = `${workspace}\u0000${sessionId}`;
         if (adoptionScannedSessions.has(scanKey))
             return;
-        adoptionScannedSessions.add(scanKey);
         const auth = storedAuth;
         if (auth === undefined)
             return;
-        const runs = await listAuthenticatedRuns(workspace, auth).catch(() => []);
+        // Newest first: the round that carries the review is the newest resumable
+        // one, matching the resume matcher's order.
+        const runs = (await listAuthenticatedRuns(workspace, auth).catch(() => [])).sort((left, right) => right.createdAt - left.createdAt || right.id.localeCompare(left.id));
         if (runs.length === 0)
             return;
         const definitions = await definitionsFor(workspace);
+        // One winner per unit: the newest resumable round carries the review; an
+        // older interrupted round of the same unit is left for the queue.
+        const adoptedUnits = new Set();
         for (const run of runs) {
             if (signal?.aborted ?? false)
-                return;
+                break;
             if (adoptionAttempts.has(run.id))
                 continue;
             if (run.status !== 'interrupted' || run.reason !== INTERRUPTED_REASON)
@@ -5038,6 +5049,9 @@ export function apply(ctx, config = {}) {
             const step = definition?.steps.find((entry) => entry.executor === 'review');
             if (definition === undefined || step === undefined)
                 continue;
+            const unitKey = reviewKeyOfContext(step, run.context);
+            if (unitKey !== undefined && adoptedUnits.has(unitKey))
+                continue;
             if (!reviewStepPending(run, definition) || pendingStep(run) !== step.id)
                 continue;
             const explicit = run.context.explicitReview === true && run.context.explicitReviewConsumed !== true;
@@ -5046,10 +5060,12 @@ export function apply(ctx, config = {}) {
             if (!explicit && !reviewAutostartAllows(false, config.reviewAutostart))
                 continue;
             adoptionAttempts.add(run.id);
+            if (unitKey !== undefined)
+                adoptedUnits.add(unitKey);
             const release = await acquireAdmission(workspace);
             try {
                 if (signal?.aborted ?? false)
-                    return;
+                    break;
                 const started = await startOrResumeReview({
                     workspace,
                     sessionId,
@@ -5084,6 +5100,10 @@ export function apply(ctx, config = {}) {
                 release();
             }
         }
+        // Mark the session scanned only after every candidate was considered: a
+        // stop mid-scan leaves the untouched runs for the next live owner event.
+        if (!aborted())
+            adoptionScannedSessions.add(scanKey);
     };
     /**
      * The read-time review-step liveness for the status surface: live while the
@@ -6689,7 +6709,13 @@ export function apply(ctx, config = {}) {
         catch {
             return createFresh(input.context);
         }
-        const publishedRunId = await publishedReviewRunId(input.workspace, input.definition, step, change, recordId);
+        const publication = await publishedReviewState(input.workspace, input.definition, step, change, recordId);
+        // A record that cannot be read now is not proof of an absent publisher:
+        // defer both resume and fresh creation until it is readable again, so a
+        // round that already published never starts a second reviewer.
+        if (publication.unreadable)
+            return { kind: 'skipped' };
+        const publishedRunId = publication.runId;
         const candidate = resumeCandidateFor({
             runs,
             definition: input.definition,
@@ -6742,6 +6768,7 @@ export function apply(ctx, config = {}) {
             return createReviewed(refreshed.context, refreshed.ids);
         }
         let decision;
+        let publicationUnreadable = false;
         await withRunLock(candidate.id, async () => {
             if (stoppedNow()) {
                 decision = { kind: 'stopped' };
@@ -6769,7 +6796,14 @@ export function apply(ctx, config = {}) {
                     return;
             }
             const currentRecordId = typeof current.context.taskId === 'string' ? current.context.taskId : undefined;
-            const stillPublished = await publishedReviewRunId(input.workspace, input.definition, step, change, currentRecordId);
+            const publication = await publishedReviewState(input.workspace, input.definition, step, change, currentRecordId);
+            // An unreadable record under the lock defers the whole start: the run
+            // cannot be proven verdict-less while its publication is unreadable.
+            if (publication.unreadable) {
+                publicationUnreadable = true;
+                return;
+            }
+            const stillPublished = publication.runId;
             // The authenticated read goes through the same predicate as discovery:
             // the captured key and the legacy definition-version guard still apply.
             const resumable = resumeCandidateMatches({
@@ -6966,6 +7000,9 @@ export function apply(ctx, config = {}) {
         });
         if (decision !== undefined)
             return decision;
+        // The publication could not be read under the lock: defer, never create.
+        if (publicationUnreadable)
+            return { kind: 'skipped' };
         // A load-time adoption binds to the scanned run: when it moved or could not
         // resume, the attempt ends without creating a fresh run.
         if (input.adoption === true)
@@ -8243,6 +8280,9 @@ export function apply(ctx, config = {}) {
                                 return true;
                             const key = reviewKeyOfContext(taskReviewStep, run.context);
                             return (key !== undefined &&
+                                // Only the owner's close may treat its resumed run as covered:
+                                // another session's close must not dispatch that run.
+                                run.session === sessionId &&
                                 resumedReviewUnits.get(`${workspace}\u0000${run.definition.id}\u0000${key}`) ===
                                     run.id);
                         });
@@ -8580,6 +8620,10 @@ export function apply(ctx, config = {}) {
                 await refreshPromptRuns(workspace);
                 return;
             }
+            // The owner's first live event after a reload may be this close: adopt a
+            // stranded host-ended review here, after ordinary same-unit starts had
+            // their precedence in the dispatch above.
+            await adoptInterruptedReviews(workspace, sessionId, payload.agent, payload.turn, stopSignal);
             // Advance every run first: an owned tool step (the review start) must
             // dispatch for every newly checked task before one close is refused.
             const advanced = new Map();
@@ -9340,6 +9384,9 @@ export function apply(ctx, config = {}) {
                                 return true;
                             const candidateKey = reviewKeyOfContext(reviewStep, candidate.context);
                             return (candidateKey !== undefined &&
+                                // Only the owning session may claim a resumed run that has no
+                                // active reviewer: another session's agent must not dispatch it.
+                                candidate.session === sessionId &&
                                 resumedReviewUnits.get(`${workspace}\u0000${candidate.definition.id}\u0000${candidateKey}`) === candidate.id);
                         });
                         const covered = (candidate) => idsOf(candidate.context);

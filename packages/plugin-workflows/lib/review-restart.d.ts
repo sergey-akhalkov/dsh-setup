@@ -14,8 +14,29 @@ export declare const RESTART_SUPERSEDE_REASON = "superseded by a fresh review ro
  * run only its phase. Every resume decision compares this one key.
  */
 export declare function reviewKeyOfContext(step: Step, context: Readonly<Record<string, unknown>>): string | undefined;
+/** Whether the unit's authoritative record is absent, unreadable, or a valid record. */
+export type UnitReviewRecordState = {
+    readonly kind: 'absent';
+} | {
+    readonly kind: 'unreadable';
+} | {
+    readonly kind: 'record';
+    readonly record: Record<string, unknown>;
+};
+/**
+ * The unit's authoritative local record as a tri-state read. A missing file is
+ * absent; an unreadable, oversized, malformed, or wrong-unit file is
+ * unreadable, never absent, so a temporarily locked verdict cannot make its
+ * publisher look verdict-less.
+ */
+export declare function unitReviewRecordState(workspace: string, definition: Definition, step: Step, change: string, recordId?: string): Promise<UnitReviewRecordState>;
 /** The unit's authoritative local record, read tolerantly; absent or malformed is undefined. */
 export declare function readUnitReviewRecord(workspace: string, definition: Definition, step: Step, change: string, recordId?: string): Promise<Record<string, unknown> | undefined>;
+/** The publication state: the publisher's run id, or an unreadable record to defer on. */
+export declare function publishedReviewState(workspace: string, definition: Definition, step: Step, change: string, recordId?: string): Promise<{
+    readonly runId?: string;
+    readonly unreadable: boolean;
+}>;
 /** The run id the unit's authoritative record names as publisher, if readable. */
 export declare function publishedReviewRunId(workspace: string, definition: Definition, step: Step, change: string, recordId?: string): Promise<string | undefined>;
 /**

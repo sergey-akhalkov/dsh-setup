@@ -14596,7 +14596,7 @@ describe('public review start through the workflows tool', () => {
 
   async function seedStrandedReview(
     dir: string,
-    options: { readonly session?: string; readonly explicit?: boolean } = {},
+    options: { readonly session?: string; readonly explicit?: boolean; readonly now?: number } = {},
   ): Promise<{ id: string; auth: unknown; runs: typeof import('../src/host/runs.ts') }> {
     const runs = await import('../src/host/runs.ts')
     const { reviewUnitKey } = await import('../src/host/review.ts')
@@ -14622,7 +14622,7 @@ describe('public review start through the workflows tool', () => {
         },
         reviewKey: reviewUnitKey({ change: 'auth', scope: 'task', section: { key: '1' } }),
         steps: ['review', 'complete-review'],
-        now: 1_000,
+        now: options.now ?? 1_000,
       }),
       'interrupted',
       2_000,
@@ -14646,6 +14646,139 @@ describe('public review start through the workflows tool', () => {
       async () => ({ kind: 'continue' }),
     )
   }
+
+  it('lets only the owning session adopt a stranded review', async () => {
+    process.env.DSH_WORKFLOWS_HOST_KEY = KEY
+    const dir = await sectionWorkspace('- [x] 1.1 Task\n')
+    const stub = reviewerStub()
+    const host = fakeHost(dir, { subagents: stub.runtime })
+    apply(host.ctx as never, { reviewers: { codex: { provider: 'codex-subagent' } } })
+    await new Promise((resolve) => setTimeout(resolve, 100))
+    const seeded = await seedStrandedReview(dir)
+    try {
+      // Another session's event never consumes the attempt.
+      const otherAgent = {
+        ...host.agent,
+        session: {
+          ...host.agent.session,
+          id: 'session-other',
+          header: { origin: 'root', cwd: dir },
+        },
+      }
+      await host.emit(
+        'agent/pre-step',
+        {
+          agent: otherAgent as never,
+          turn: 1,
+          step: 1,
+          messages: [],
+          signal: new AbortController().signal,
+          modelSelection: { provider: 'p', model: 'm' },
+        },
+        async () => ({ kind: 'continue' }),
+      )
+      expect(stub.prompts).toHaveLength(0)
+      expect(
+        (await seeded.runs.readAuthenticatedRun(dir, seeded.id, seeded.auth as never))?.status,
+      ).toBe('interrupted')
+      // The owner's own event still adopts the same run exactly once.
+      await ownerPreStep(host)
+      await waitFor(async () =>
+        stub.prompts.some((prompt) => prompt.includes('review:auth:section:1')),
+      )
+      expect(
+        stub.prompts.filter((prompt) => prompt.includes('review:auth:section:1')),
+      ).toHaveLength(1)
+      for (const release of stub.releases.splice(0)) release()
+      const stored = await seeded.runs.readAuthenticatedRun(dir, seeded.id, seeded.auth as never)
+      expect(stored?.status === 'running' || stored?.status === 'blocked').toBe(true)
+    } finally {
+      delete process.env.DSH_WORKFLOWS_HOST_KEY
+    }
+  }, 120_000)
+
+  it('adopts the newest stranded round for a unit and leaves the older one', async () => {
+    process.env.DSH_WORKFLOWS_HOST_KEY = KEY
+    const dir = await sectionWorkspace('- [x] 1.1 Task\n')
+    const stub = reviewerStub()
+    const host = fakeHost(dir, { subagents: stub.runtime })
+    apply(host.ctx as never, { reviewers: { codex: { provider: 'codex-subagent' } } })
+    await new Promise((resolve) => setTimeout(resolve, 100))
+    const older = await seedStrandedReview(dir, { now: 1_000 })
+    const newer = await seedStrandedReview(dir, { now: 5_000 })
+    try {
+      await ownerPreStep(host)
+      await waitFor(async () =>
+        stub.prompts.some((prompt) => prompt.includes('review:auth:section:1')),
+      )
+      expect(
+        stub.prompts.filter((prompt) => prompt.includes('review:auth:section:1')),
+      ).toHaveLength(1)
+      for (const release of stub.releases.splice(0)) release()
+      const newest = await newer.runs.readAuthenticatedRun(dir, newer.id, newer.auth as never)
+      const oldest = await older.runs.readAuthenticatedRun(dir, older.id, older.auth as never)
+      expect(newest?.status === 'running' || newest?.status === 'blocked').toBe(true)
+      expect(oldest?.status).toBe('interrupted')
+    } finally {
+      delete process.env.DSH_WORKFLOWS_HOST_KEY
+    }
+  }, 120_000)
+
+  it('adopts a stranded review when the owner first event is the close', async () => {
+    process.env.DSH_WORKFLOWS_HOST_KEY = KEY
+    const dir = await sectionWorkspace('- [x] 1.1 Task\n')
+    const stub = reviewerStub()
+    const host = fakeHost(dir, { subagents: stub.runtime })
+    apply(host.ctx as never, { reviewers: { codex: { provider: 'codex-subagent' } } })
+    await new Promise((resolve) => setTimeout(resolve, 100))
+    const seeded = await seedStrandedReview(dir)
+    try {
+      await host.emit('agent/turn-stopping', { agent: host.agent, turn: 1 })
+      await waitFor(async () =>
+        stub.prompts.some((prompt) => prompt.includes('review:auth:section:1')),
+      )
+      expect(
+        stub.prompts.filter((prompt) => prompt.includes('review:auth:section:1')),
+      ).toHaveLength(1)
+      for (const release of stub.releases.splice(0)) release()
+      const stored = await seeded.runs.readAuthenticatedRun(dir, seeded.id, seeded.auth as never)
+      expect(stored?.status === 'running' || stored?.status === 'blocked').toBe(true)
+    } finally {
+      delete process.env.DSH_WORKFLOWS_HOST_KEY
+    }
+  }, 120_000)
+
+  it('defers a stranded review while its verdict record is unreadable', async () => {
+    process.env.DSH_WORKFLOWS_HOST_KEY = KEY
+    const dir = await sectionWorkspace('- [x] 1.1 Task\n')
+    const stub = reviewerStub()
+    const host = fakeHost(dir, { subagents: stub.runtime })
+    apply(host.ctx as never, { reviewers: { codex: { provider: 'codex-subagent' } } })
+    await new Promise((resolve) => setTimeout(resolve, 100))
+    const seeded = await seedStrandedReview(dir)
+    const { sectionRecordId } = await import('../src/host/tasks.ts')
+    const recordPath = join(
+      dir,
+      '.dsh',
+      'workflows',
+      'records',
+      'task-review',
+      'auth',
+      'tasks',
+      `${sectionRecordId('1')}.json`,
+    )
+    await mkdir(join(recordPath, '..'), { recursive: true })
+    await writeFile(recordPath, '{ not json', 'utf8')
+    try {
+      await ownerPreStep(host)
+      expect(stub.prompts).toHaveLength(0)
+      expect(
+        (await seeded.runs.readAuthenticatedRun(dir, seeded.id, seeded.auth as never))?.status,
+      ).toBe('interrupted')
+    } finally {
+      delete process.env.DSH_WORKFLOWS_HOST_KEY
+    }
+  }, 120_000)
 
   it("does not adopt another session's stranded review", async () => {
     process.env.DSH_WORKFLOWS_HOST_KEY = KEY
