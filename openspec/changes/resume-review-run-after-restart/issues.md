@@ -1,5 +1,9 @@
 # Issues and deferred work
 
+- **Tool-result adoption signal (`a6a5ed9`, fixed).** A tool result now needs its own present,
+  non-aborted execution signal before it may adopt, even when a watcher cached a journal-recovered
+  turn in the live map; the no-signal and live-signal tests cover both branches.
+
 - **Watcher/reload seam: parked for the review-owner redesign.** Two incremental deferral attempts
   (the journal-only dispatch deferral and the live-map turn recovery) were reverted (`a8b200df`,
   `a9b8aae4`): each fixed the reported stop race but broke a neighbouring path (dropping the watcher
