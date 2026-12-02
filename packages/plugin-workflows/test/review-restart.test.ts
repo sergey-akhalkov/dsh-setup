@@ -293,6 +293,10 @@ describe('restart supersede', () => {
     const changed = harness({ ...recorded, reviewRule: 'other-review' })
     await supersedeInterruptedReviews(changed.deps, { ...INPUT, definitionVersion: 2 })
     expect(changed.writes).toEqual([])
+    // A changed store alone is unverifiable too.
+    const stored = harness({ ...recorded, reviewStore: 'release-review' })
+    await supersedeInterruptedReviews(stored.deps, { ...INPUT, definitionVersion: 2 })
+    expect(stored.writes).toEqual([])
     // The earlier build wrote the same identity inside the signed context: an
     // upgraded host still recognizes the predecessor.
     const priorFormat = harness({
