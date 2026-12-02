@@ -3320,7 +3320,7 @@ describe('due review feed', () => {
       const duePath = join(workspace, '.dsh', 'workflows', 'due.json')
       await waitFor(async () => {
         const text = await readFile(duePath, 'utf8').catch(() => undefined)
-        return text?.includes('integration-review')
+        return text?.includes('integration-review') === true
       })
       const restarted = delayedReviewHost(workspace, 'PASS')
       try {
