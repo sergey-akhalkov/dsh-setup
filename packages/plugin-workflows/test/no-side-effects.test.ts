@@ -227,14 +227,21 @@ describe('read-only safety', () => {
     expect(host.registered).not.toContain('tools/execute')
     const paths = await walk(workspace)
     expect(paths.length).toBeGreaterThan(0)
-    expect(paths.every((path) => path.startsWith('.dsh/workflows/'))).toBe(true)
     const allowed = resolve(workspace, '.dsh', 'workflows')
     const inside = (target: string): boolean => {
-      const rel = relative(allowed, resolve(target))
+      const rel = relative(allowed, resolve(workspace, target))
       return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel))
     }
+    // The lane guard keeps its shared reservation store under the workspace .dsh;
+    // it is the one documented write outside the plugin's own journal.
+    const laneRootStore = (target: string): boolean => {
+      const rel = relative(workspace, resolve(workspace, target))
+      return rel === '.dsh' || /^\.dsh[\\/]lane-roots\.(?:json|lock)(?:[.\\/].*)?$/u.test(rel)
+    }
+    const permitted = (target: string): boolean => inside(target) || laneRootStore(target)
+    expect(paths.every(permitted)).toBe(true)
     expect(mutation.paths.length).toBeGreaterThan(0)
-    expect(mutation.paths.every(inside)).toBe(true)
+    expect(mutation.paths.every(permitted)).toBe(true)
     expect(inside(join(workspace, '.dsh', 'workflows-escaped-probe'))).toBe(false)
     expect(inside(join(workspace, '.dsh', 'workflows', '..', '.escaped-probe'))).toBe(false)
     host.dispose()

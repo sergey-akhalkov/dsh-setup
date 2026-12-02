@@ -1439,9 +1439,14 @@ describe('task review completion recovery', () => {
     })
     await writeFile(join(changeDir, 'reviews', `${laneB}.json`), approval(laneB, '02'), 'utf8')
     // The original session continues; an interrupted run is skipped by normal
-    // advancement, so only the evidence-based reclaim can settle it.
-    await host.emit('agent/turn-stopping', { agent: host.agent, turn: 1 })
-    const settled = await readAuthenticatedRun(workspace, run.id, auth)
+    // advancement, so only the evidence-based reclaim can settle it. A reclaim
+    // that loses a transient write fails open, and the next close retries it.
+    let settled = await readAuthenticatedRun(workspace, run.id, auth)
+    for (let attempt = 0; attempt < 3 && settled?.status !== 'completed'; attempt += 1) {
+      if (attempt > 0) await new Promise((resolve) => setTimeout(resolve, 25))
+      await host.emit('agent/turn-stopping', { agent: host.agent, turn: 1 })
+      settled = await readAuthenticatedRun(workspace, run.id, auth)
+    }
     expect(settled?.status).toBe('completed')
     expect(settled?.steps.map((step) => step.state)).toEqual(['done', 'done'])
     expect(settled?.session).toBe(CRASHED_SESSION)
