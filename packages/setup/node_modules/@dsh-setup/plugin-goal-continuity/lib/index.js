@@ -3700,8 +3700,8 @@ function resumeEventCommitted(agent, goalId, revision) {
     }
     return false;
 }
-/** The first event after the current goal's creation, or 0 without one. */
-function goalLifetimeStart(agent, goalId) {
+/** The first event after the goal's own creation, or undefined without a boundary. */
+function establishedGoalLifetimeStart(agent, goalId) {
     const events = sessionEvents(agent);
     for (let index = events.length - 1; index >= 0; index -= 1) {
         const event = events[index];
@@ -3711,7 +3711,11 @@ function goalLifetimeStart(agent, goalId) {
         if (created === goalId)
             return index + 1;
     }
-    return 0;
+    return undefined;
+}
+/** The first event after the current goal's creation, or 0 without one. */
+function goalLifetimeStart(agent, goalId) {
+    return establishedGoalLifetimeStart(agent, goalId) ?? 0;
 }
 /** Whether a successful checkpoint call happened after one event index. */
 function checkpointCallAfter(agent, start) {
@@ -5335,7 +5339,11 @@ function resolveDecisionAsk(agent, goal, value) {
         return { callId: value, arguments: exact.arguments };
     if (goal === undefined)
         return undefined;
-    const alias = dispatchedAskForQuestion(agent, value, goalLifetimeStart(agent, goal.id));
+    // An alias without a recorded creation boundary cannot prove it belongs to this goal.
+    const lifetime = establishedGoalLifetimeStart(agent, goal.id);
+    if (lifetime === undefined)
+        return undefined;
+    const alias = dispatchedAskForQuestion(agent, value, lifetime);
     return alias === undefined ? undefined : { callId: alias.callId, arguments: alias.arguments };
 }
 const MAX_DECISION_ACKS = 8;
@@ -5378,13 +5386,28 @@ function readDecisionAcks(workspace, sessionId) {
     }
     return acks;
 }
-/** Upsert one acknowledgment, keeping only the newest bounded entries. */
-function writeDecisionAck(workspace, sessionId, ack) {
+/**
+ * Upsert one acknowledgment into the bounded ledger. Retirable coverage (an
+ * ended goal, a superseded answer, or a later checkpoint decision) is dropped
+ * before coverage that can still become outstanding; only when nothing is
+ * retirable does the count bound drop the oldest entry.
+ */
+function writeDecisionAck(workspace, sessionId, ack, retirable) {
     const kept = readDecisionAcks(workspace, sessionId).filter((existing) => existing.goalId !== ack.goalId || existing.askCallId !== ack.askCallId);
     kept.push(ack);
+    let bounded = kept;
+    if (kept.length > MAX_DECISION_ACKS) {
+        const excess = kept.length - MAX_DECISION_ACKS;
+        // The coverage being written now is never what the trim sacrifices.
+        const droppable = kept.filter((candidate) => candidate !== ack && retirable?.(candidate) === true);
+        const dropped = new Set(droppable.slice(0, excess));
+        bounded = kept.filter((candidate) => !dropped.has(candidate));
+        if (bounded.length > MAX_DECISION_ACKS)
+            bounded = bounded.slice(-MAX_DECISION_ACKS);
+    }
     return writeStateRecord(decisionAckPath(workspace, sessionId), {
         version: 1,
-        acks: kept.slice(-MAX_DECISION_ACKS),
+        acks: bounded,
     });
 }
 /** Whether the owner `/goal resume` command run resumed this exact goal. */
@@ -5402,7 +5425,11 @@ function ownerResumeEvidence(agent, goalId, commandId, afterIndex) {
                 continue;
             if (data.name !== 'goal' || data.source?.kind !== 'user')
                 continue;
-            if (typeof data.args === 'string' && data.args.trim().split(/\s+/u)[0] !== 'resume')
+            // Only the explicit `resume` subcommand is an owner resume; a missing
+            // argument is not evidence of one.
+            if (typeof data.args !== 'string')
+                continue;
+            if (data.args.trim().split(/\s+/u)[0] !== 'resume')
                 continue;
             run = index;
         }
@@ -5454,6 +5481,156 @@ function verifiedDecisionAcks(agent, workspace, sessionId, goalId) {
             return false;
         return ownerResumeEvidence(agent, goalId, ack.commandId, observation.index);
     });
+}
+/** Whether one acknowledgment names the decision a persisted hold points at. */
+function acknowledgementNamesHold(withholding, ack) {
+    if (withholding.subjectKey !== undefined) {
+        return (stateSubjectKey(ack.askCallId) === withholding.subjectKey ||
+            ack.questionKeys.includes(withholding.subjectKey));
+    }
+    if (withholding.subject === undefined)
+        return false;
+    return (withholding.subject === ack.askCallId ||
+        withholding.subject === bound(ack.askCallId, MAX_STATE_SUBJECT_CHARS));
+}
+/** The dispatched ask call id a persisted withholding subject names, if any. */
+function heldAskCallId(agent, withholding) {
+    const key = withholding.subjectKey;
+    const display = withholding.subject;
+    if (key === undefined && display === undefined)
+        return undefined;
+    const events = sessionEvents(agent);
+    for (let index = events.length - 1; index >= 0; index -= 1) {
+        const event = events[index];
+        if (event?.type !== 'tool/call' || event.data.name !== ASK_USER_QUESTION_TOOL)
+            continue;
+        const callId = String(event.data.callId);
+        if (key !== undefined) {
+            if (stateSubjectKey(callId) === key)
+                return callId;
+            continue;
+        }
+        if (display === callId || display === bound(callId, MAX_STATE_SUBJECT_CHARS))
+            return callId;
+    }
+    return undefined;
+}
+/** Whether a later authenticated checkpoint already recorded this ask's decision. */
+function checkpointCoversAnswer(agent, workspace, askCallId, questionId, afterIndex) {
+    const events = sessionEvents(agent);
+    const turns = new Map();
+    for (const event of events) {
+        if (event.type === 'tool/call' && event.data.name === CHECKPOINT_TOOL) {
+            turns.set(String(event.data.callId), typeof event.data.turn === 'number' ? event.data.turn : 0);
+        }
+    }
+    for (let index = afterIndex + 1; index < events.length; index += 1) {
+        const event = events[index];
+        if (event?.type !== 'tool/result' || event.data.message.isError === true)
+            continue;
+        const callId = String(event.data.message.toolCallId);
+        const turn = turns.get(callId);
+        if (turn === undefined)
+            continue;
+        const receipt = verifiedCheckpointReceipt(agent, workspace, callId, turn);
+        if (receipt === undefined)
+            continue;
+        if (receipt.decisions.some((decision) => decision.askCallId === askCallId && decision.id === questionId)) {
+            return true;
+        }
+    }
+    return false;
+}
+/**
+ * Whether the ledger may retire this coverage: its goal is gone, its answer was
+ * superseded, or every covered question has a later authenticated checkpoint.
+ */
+function acknowledgementRetirable(agent, goal, workspace, ack) {
+    if (goal === undefined || goal.id !== ack.goalId)
+        return true;
+    const observation = observedAnswerFor(agent, ack.askCallId);
+    if (observation === undefined)
+        return true;
+    if (observation.seq !== ack.answerSeq || observation.digest !== ack.answerDigest)
+        return true;
+    const questions = askQuestionIdsForCall(agent, ack.askCallId);
+    return ack.questionKeys.every((key) => {
+        const id = questions.find((questionId) => decisionIdentity(questionId) === key);
+        return (id === undefined ||
+            checkpointCoversAnswer(agent, workspace, ack.askCallId, id, observation.index));
+    });
+}
+/** The latest explicit owner resume command for this goal, at or after one event. */
+function ownerResumeCommandAfter(agent, goalId, afterIndex, notBefore) {
+    for (const event of sessionEvents(agent)) {
+        // Command events are a plugin-mergeable session vocabulary; read them
+        // structurally so this build needs no new package dependency.
+        const type = event.type;
+        if (type !== 'command/run')
+            continue;
+        const data = event.data;
+        if (data.name !== 'goal' || data.source?.kind !== 'user')
+            continue;
+        if (typeof data.args !== 'string')
+            continue;
+        if (data.args.trim().split(/\s+/u)[0] !== 'resume')
+            continue;
+        if ((typeof event.time === 'number' ? event.time : 0) < notBefore)
+            continue;
+        const commandId = String(data.commandId);
+        if (ownerResumeEvidence(agent, goalId, commandId, afterIndex))
+            return commandId;
+    }
+    return undefined;
+}
+/**
+ * Rebuild one evicted acknowledgment from the session log: the persisted hold
+ * names the ask, its answer is the latest one recorded, and a successful owner
+ * resume of the same goal ran after the hold was written. Nothing is
+ * reconstructed once the hold's answer has a later entry.
+ */
+function reconstructHeldAck(agent, goal, withholding) {
+    if (withholding.reason !== 'user_decision')
+        return undefined;
+    if (withholding.goalId !== undefined && withholding.goalId !== goal.id)
+        return undefined;
+    const askCallId = heldAskCallId(agent, withholding);
+    if (askCallId === undefined)
+        return undefined;
+    const ask = dispatchedAskAt(agent, askCallId);
+    const questions = ask === undefined ? undefined : askedQuestions(ask.arguments);
+    const observation = observedAnswerFor(agent, askCallId);
+    if (ask === undefined || questions === undefined || observation === undefined)
+        return undefined;
+    const lifetime = establishedGoalLifetimeStart(agent, goal.id);
+    if (lifetime !== undefined && ask.index < lifetime)
+        return undefined;
+    const questionKeys = [
+        ...new Set(observation.answers
+            .map((answer) => answer.id)
+            .filter((id) => questions.has(id))
+            .map((id) => decisionIdentity(id))),
+    ];
+    if (questionKeys.length === 0)
+        return undefined;
+    // shortcut: the pre-command hold is proven by its wall-clock timestamp; a hold
+    // without one is not reconstructed. Upgrade when the ledger keeps a durable
+    // command-time pointer per hold.
+    const holdAt = Date.parse(withholding.at);
+    if (!Number.isFinite(holdAt))
+        return undefined;
+    const commandId = ownerResumeCommandAfter(agent, goal.id, observation.index, holdAt);
+    if (commandId === undefined)
+        return undefined;
+    return {
+        goalId: goal.id,
+        askCallId,
+        questionKeys,
+        answerSeq: observation.seq,
+        answerDigest: observation.digest,
+        commandId,
+        at: new Date().toISOString(),
+    };
 }
 /** The question's declared default: the first option marked Recommended. */
 function declaredDefaultOf(question) {
@@ -9190,25 +9367,53 @@ export function apply(ctx, config) {
             ...(plan.bottleneckId === undefined ? {} : { subject: plan.bottleneckId }),
         };
     }
-    /** The one answered ask an explicit resume could acknowledge, pinned to its answer. */
-    function resumeAckCandidate(agent, turn) {
-        const unamended = unsettledAsks(agent, turn, 'session').filter((wait) => wait.kind === 'unamended');
-        if (unamended.length !== 1)
+    /** The answered ask the persisted hold names, pinned to its observed answer. */
+    function resumeAckCandidate(agent, goal) {
+        const withholding = readWithholding(stateWorkspaceFor(ctx, agent), agent.session.id);
+        if (withholding?.reason !== 'user_decision')
             return undefined;
-        const wait = unamended[0];
-        const observation = observedAnswerFor(agent, wait.askCallId);
+        if (withholding.goalId !== undefined && withholding.goalId !== goal.id)
+            return undefined;
+        const askCallId = heldAskCallId(agent, withholding);
+        if (askCallId === undefined)
+            return undefined;
+        const observation = observedAnswerFor(agent, askCallId);
         if (observation === undefined)
             return undefined;
-        const questionIds = observation.answers
-            .map((answer) => answer.id)
-            .filter((id) => wait.questions.includes(id));
+        const questions = askQuestionIdsForCall(agent, askCallId);
+        const questionIds = [
+            ...new Set(observation.answers.map((answer) => answer.id).filter((id) => questions.includes(id))),
+        ];
         if (questionIds.length === 0)
             return undefined;
         return {
-            askCallId: wait.askCallId,
-            questionIds: [...new Set(questionIds)],
+            askCallId,
+            questionIds,
             answerSeq: observation.seq,
             answerDigest: observation.digest,
+        };
+    }
+    /** The persisted decision hold whose subject names no ask with a current answer. */
+    function unmatchedDecisionHold(agent, goal) {
+        const withholding = readWithholding(stateWorkspaceFor(ctx, agent), agent.session.id);
+        if (withholding?.reason !== 'user_decision')
+            return undefined;
+        if (withholding.goalId !== undefined && withholding.goalId !== goal.id)
+            return undefined;
+        const askCallId = heldAskCallId(agent, withholding);
+        if (askCallId !== undefined && observedAnswerFor(agent, askCallId) !== undefined)
+            return undefined;
+        return withholding;
+    }
+    /** A decision hold that cannot be matched to a current answer keeps the goal held. */
+    function unmatchedHoldWait(withholding) {
+        return {
+            cause: 'checkpoint-user-decision',
+            reason: 'user_decision',
+            detail: withholding.subject === undefined
+                ? 'a recorded decision hold has no matching current answer'
+                : `the recorded decision hold "${bound(withholding.subject, 80)}" has no matching current answer`,
+            ...(withholding.subject === undefined ? {} : { subject: withholding.subject }),
         };
     }
     /**
@@ -9257,21 +9462,28 @@ export function apply(ctx, config) {
     function handleOwnerResume(agent, state, commandId, goalId, revision) {
         if (state.ownerResumeClaim !== undefined)
             return;
+        const goal = readGoal(agent);
+        // Only the goal the owner resumed may be acknowledged; a stale transition is not.
+        if (goal === undefined || goal.phase !== 'active' || goal.id !== goalId)
+            return;
         const turn = state.turn ?? settledTurnOf(agent) ?? 0;
-        const candidate = resumeAckCandidate(agent, turn);
+        const candidate = resumeAckCandidate(agent, goal);
         const wait = remainingWait(agent, turn, candidate === undefined
             ? undefined
             : { askCallId: candidate.askCallId, questionIds: candidate.questionIds });
-        if (wait !== undefined) {
-            holdForWait(agent, state, goalId, revision, wait);
-            return;
-        }
-        state.ownerResumeClaim = {
+        const unmatched = candidate === undefined ? unmatchedDecisionHold(agent, goal) : undefined;
+        const held = wait ?? (unmatched === undefined ? undefined : unmatchedHoldWait(unmatched));
+        const claim = {
             commandId,
             goalId,
             revision,
             ...(candidate === undefined ? {} : { candidate }),
         };
+        // Disarm synchronously, before the resumed transition can admit a round; the
+        // acknowledgment is still only written when the owner command settles successfully.
+        if (held !== undefined)
+            holdForWait(agent, state, goalId, revision, held);
+        state.ownerResumeClaim = claim;
     }
     /** Re-verify the claim, then persist the acknowledgment before releasing its hold. */
     function settleOwnerAck(agent, state, claim) {
@@ -9280,72 +9492,103 @@ export function apply(ctx, config) {
             return;
         const workspace = stateWorkspaceFor(ctx, agent);
         const sessionId = agent.session.id;
-        const candidate = claim.candidate;
-        if (candidate === undefined) {
-            // Nothing waits any more; a stale decision hold cannot outlive its evidence.
-            const current = readWithholding(workspace, sessionId);
-            if (current?.reason === 'user_decision' &&
-                (current.goalId === undefined || current.goalId === claim.goalId)) {
-                clearWithholding(workspace, sessionId, ['user_decision']);
-            }
-            return;
-        }
         const turn = state.turn ?? settledTurnOf(agent) ?? 0;
-        const observation = observedAnswerFor(agent, candidate.askCallId);
-        const wait = observation === undefined ||
-            observation.seq !== candidate.answerSeq ||
-            observation.digest !== candidate.answerDigest
-            ? {
-                cause: 'checkpoint-user-decision',
-                reason: 'user_decision',
-                detail: 'a newer answer superseded the answer your resume acknowledged',
-                subject: candidate.askCallId,
+        const retirable = (existing) => acknowledgementRetirable(agent, goal, workspace, existing);
+        const candidate = claim.candidate;
+        if (candidate !== undefined) {
+            const observation = observedAnswerFor(agent, candidate.askCallId);
+            if (observation === undefined ||
+                observation.seq !== candidate.answerSeq ||
+                observation.digest !== candidate.answerDigest) {
+                holdForWait(agent, state, claim.goalId, claim.revision, {
+                    cause: 'checkpoint-user-decision',
+                    reason: 'user_decision',
+                    detail: 'a newer answer superseded the answer your resume acknowledged',
+                    subject: candidate.askCallId,
+                });
+                return;
             }
-            : remainingWait(agent, turn, {
+            const ack = {
+                goalId: claim.goalId,
+                askCallId: candidate.askCallId,
+                questionKeys: candidate.questionIds.map((id) => decisionIdentity(id)),
+                answerSeq: candidate.answerSeq,
+                answerDigest: candidate.answerDigest,
+                commandId: claim.commandId,
+                at: new Date().toISOString(),
+            };
+            if (!writeDecisionAck(workspace, sessionId, ack, retirable)) {
+                holdForWait(agent, state, claim.goalId, claim.revision, {
+                    cause: 'checkpoint-user-decision',
+                    reason: 'user_decision',
+                    detail: 'the resume acknowledgment could not be recorded',
+                    subject: candidate.askCallId,
+                });
+                return;
+            }
+            // Commit order: the replayable acknowledgment is durable before the acknowledged
+            // hold goes; a crash in between leaves both, and the restart table replays them.
+            clearWithholding(workspace, sessionId, ['user_decision', 'pending-decision'], candidate.askCallId);
+            for (const id of candidate.questionIds) {
+                clearWithholding(workspace, sessionId, ['user_decision', 'pending-decision'], id);
+            }
+            appendStatus(workspace, sessionId, 'resume', `acknowledged the answered decision for ask ${bound(candidate.askCallId, 80)}`);
+            // Another wait still holds: keep the goal disarmed and name the next wait.
+            const wait = remainingWait(agent, turn, {
                 askCallId: candidate.askCallId,
                 questionIds: candidate.questionIds,
             });
+            if (wait !== undefined) {
+                holdForWait(agent, state, claim.goalId, claim.revision, wait);
+                return;
+            }
+            const suppression = state.suppression;
+            if (suppression !== null &&
+                (suppression.cause === 'pending-decision' ||
+                    suppression.cause === 'checkpoint-user-decision') &&
+                (suppression.subject === undefined ||
+                    suppression.subject === candidate.askCallId ||
+                    candidate.questionIds.includes(suppression.subject))) {
+                state.suppression = null;
+            }
+            queueMicrotask(() => {
+                deliverNotice(agent, bound(`Goal continuity accepted your explicit resume: the answered question ${bound(candidate.questionIds.join(', '), 120)} (ask ${bound(candidate.askCallId, 80)}) is acknowledged, so the next close does not re-hold it. A newer answer or another outstanding question still holds.`, NOTICE_TEXT_MAX_CHARS), 'goal-continuity: resume acknowledged');
+            });
+            return;
+        }
+        // Nothing was acknowledged at command time. Only a user_decision hold whose own
+        // subject still carries a current answer may be released; an unrelated answered
+        // ask or a bottleneck without an answer keeps the hold.
+        const current = readWithholding(workspace, sessionId);
+        if (current?.reason !== 'user_decision')
+            return;
+        if (current.goalId !== undefined && current.goalId !== claim.goalId)
+            return;
+        const askCallId = heldAskCallId(agent, current);
+        const observation = askCallId === undefined ? undefined : observedAnswerFor(agent, askCallId);
+        const questions = askCallId === undefined ? [] : askQuestionIdsForCall(agent, askCallId);
+        const questionIds = [
+            ...new Set(observation === undefined
+                ? []
+                : observation.answers.map((answer) => answer.id).filter((id) => questions.includes(id))),
+        ];
+        const wait = askCallId === undefined || observation === undefined || questionIds.length === 0
+            ? unmatchedHoldWait(current)
+            : remainingWait(agent, turn, { askCallId, questionIds });
         if (wait !== undefined) {
             holdForWait(agent, state, claim.goalId, claim.revision, wait);
             return;
         }
-        const ack = {
-            goalId: claim.goalId,
-            askCallId: candidate.askCallId,
-            questionKeys: candidate.questionIds.map((id) => decisionIdentity(id)),
-            answerSeq: candidate.answerSeq,
-            answerDigest: candidate.answerDigest,
-            commandId: claim.commandId,
-            at: new Date().toISOString(),
-        };
-        if (!writeDecisionAck(workspace, sessionId, ack)) {
-            holdForWait(agent, state, claim.goalId, claim.revision, {
-                cause: 'checkpoint-user-decision',
-                reason: 'user_decision',
-                detail: 'the resume acknowledgment could not be recorded',
-                subject: candidate.askCallId,
-            });
+        const cleared = clearWithholding(workspace, sessionId, ['user_decision'], askCallId) ||
+            (current.subjectKey !== undefined &&
+                clearWithholdingByKey(workspace, sessionId, ['user_decision'], current.subjectKey));
+        if (!cleared)
             return;
-        }
-        // Commit order: the replayable acknowledgment is durable before the old hold goes;
-        // a crash in between leaves both, and the restart table releases them together.
-        clearWithholding(workspace, sessionId, ['user_decision', 'pending-decision'], candidate.askCallId);
-        for (const id of candidate.questionIds) {
-            clearWithholding(workspace, sessionId, ['user_decision', 'pending-decision'], id);
-        }
         const suppression = state.suppression;
         if (suppression !== null &&
-            (suppression.cause === 'pending-decision' ||
-                suppression.cause === 'checkpoint-user-decision') &&
-            (suppression.subject === undefined ||
-                suppression.subject === candidate.askCallId ||
-                candidate.questionIds.includes(suppression.subject))) {
+            (suppression.cause === 'pending-decision' || suppression.cause === 'checkpoint-user-decision')) {
             state.suppression = null;
         }
-        appendStatus(workspace, sessionId, 'resume', `acknowledged the answered decision for ask ${bound(candidate.askCallId, 80)}`);
-        queueMicrotask(() => {
-            deliverNotice(agent, bound(`Goal continuity accepted your explicit resume: the answered question ${bound(candidate.questionIds.join(', '), 120)} (ask ${bound(candidate.askCallId, 80)}) is acknowledged, so the next close does not re-hold it. A newer answer or another outstanding question still holds.`, NOTICE_TEXT_MAX_CHARS), 'goal-continuity: resume acknowledged');
-        });
     }
     /** Release one old answered-decision hold a valid replayable acknowledgment covers. */
     function releaseAckedHold(agent, state, goal, withholding) {
@@ -9355,16 +9598,20 @@ export function apply(ctx, config) {
             return false;
         const workspace = stateWorkspaceFor(ctx, agent);
         const sessionId = agent.session.id;
-        const ack = verifiedDecisionAcks(agent, workspace, sessionId, goal.id).find((candidate) => {
-            if (withholding.subjectKey !== undefined) {
-                return (stateSubjectKey(candidate.askCallId) === withholding.subjectKey ||
-                    candidate.questionKeys.includes(withholding.subjectKey));
+        const verified = verifiedDecisionAcks(agent, workspace, sessionId, goal.id);
+        let ack = verified.find((candidate) => acknowledgementNamesHold(withholding, candidate));
+        if (ack === undefined) {
+            // An evicted ledger entry is reconstructed only when no record for this hold
+            // exists; a fabricated or edited record is refused, never replaced by history.
+            const recorded = readDecisionAcks(workspace, sessionId).some((candidate) => candidate.goalId === goal.id && acknowledgementNamesHold(withholding, candidate));
+            if (!recorded) {
+                const reconstructed = reconstructHeldAck(agent, goal, withholding);
+                if (reconstructed !== undefined &&
+                    writeDecisionAck(workspace, sessionId, reconstructed, (candidate) => acknowledgementRetirable(agent, goal, workspace, candidate))) {
+                    ack = reconstructed;
+                }
             }
-            if (withholding.subject === undefined)
-                return false;
-            return (withholding.subject === candidate.askCallId ||
-                withholding.subject === bound(candidate.askCallId, MAX_STATE_SUBJECT_CHARS));
-        });
+        }
         if (ack === undefined)
             return false;
         // The stored key list is the durable coverage; derive the live question ids
@@ -9759,9 +10006,11 @@ export function apply(ctx, config) {
             const data = event.data;
             if (data.name !== 'goal' || data.source?.kind !== 'user')
                 return;
-            // A recorded pause/build line cannot resume; an absent input is unknown
-            // until the goal transition itself names the operation.
-            if (typeof data.args === 'string' && data.args.trim().split(/\s+/u)[0] !== 'resume')
+            // A recorded pause/build line cannot resume; an absent argument is not an
+            // explicit `resume` either.
+            if (typeof data.args !== 'string')
+                return;
+            if (data.args.trim().split(/\s+/u)[0] !== 'resume')
                 return;
             if (state.ownerCommands.size >= 16) {
                 const oldest = state.ownerCommands.keys().next();

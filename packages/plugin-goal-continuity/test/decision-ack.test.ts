@@ -10,6 +10,7 @@ import {
   checkpointCall,
   countCalls,
   createHarness,
+  type FakeGoal,
   goalMessage,
   type Harness,
   lateAnswer,
@@ -156,6 +157,13 @@ function goalCreate(harness: Harness, id: string): void {
   })
 }
 
+/** An active fake goal whose creation event establishes the alias interval. */
+function activeGoal(harness: Harness, overrides: Partial<FakeGoal> = {}): FakeGoal {
+  const goal = setGoal(harness, overrides)
+  goalCreate(harness, goal.id)
+  return goal
+}
+
 /**
  * One successful resume transition: activation arms before the durable change is
  * published, exactly as the goal service commits it.
@@ -269,7 +277,7 @@ describe('checkpoint decision alias', () => {
 
   it('resolves the public question id to the canonical call id', async () => {
     const harness = createHarness()
-    setGoal(harness)
+    activeGoal(harness)
     turnStart(harness, 1)
     const callId = askCall(harness, ASK, ANSWER)
     const result = await harness.executeCheckpoint({
@@ -284,7 +292,7 @@ describe('checkpoint decision alias', () => {
 
   it('refuses an unknown question id', async () => {
     const harness = createHarness()
-    setGoal(harness)
+    activeGoal(harness)
     turnStart(harness, 1)
     askCall(harness, ASK, ANSWER)
     await expect(
@@ -297,7 +305,7 @@ describe('checkpoint decision alias', () => {
 
   it('refuses an alias whose latest ask is still pending', async () => {
     const harness = createHarness()
-    setGoal(harness)
+    activeGoal(harness)
     turnStart(harness, 1)
     const first = askCall(harness, ASK, ANSWER)
     const second = askCall(harness, ASK, { pending: true })
@@ -312,7 +320,7 @@ describe('checkpoint decision alias', () => {
 
   it('accepts only the newest ask sharing a question id', async () => {
     const harness = createHarness()
-    setGoal(harness)
+    activeGoal(harness)
     turnStart(harness, 1)
     askCall(harness, ASK, { answers: [{ id: 'mode', selected: ['a'] }] })
     const second = askCall(harness, ASK, { pending: true })
@@ -329,6 +337,38 @@ describe('checkpoint decision alias', () => {
     })
     expect(result.text).toContain('recorded')
     expect(decisionRecord(harness)[0]?.askCallId).toBe(second)
+  })
+
+  it('refuses an alias without an active goal', async () => {
+    const harness = createHarness()
+    turnStart(harness, 1)
+    askCall(harness, ASK, ANSWER)
+    await expect(
+      harness.executeCheckpoint({
+        ...continuePlan(),
+        decisions: [{ id: 'mode', askCallId: 'mode', kind: 'answered', option: 'a' }],
+      }),
+    ).rejects.toThrow(/does not name an ask_user_question call/u)
+  })
+
+  it('refuses an alias without a recorded goal creation boundary', async () => {
+    const harness = createHarness()
+    // The active goal is readable, but the session never logged its creation, so
+    // no ask can be proven to belong to this goal's lifetime.
+    setGoal(harness)
+    turnStart(harness, 1)
+    const callId = askCall(harness, ASK, ANSWER)
+    await expect(
+      harness.executeCheckpoint({
+        ...continuePlan(),
+        decisions: [{ id: 'mode', askCallId: 'mode', kind: 'answered', option: 'a' }],
+      }),
+    ).rejects.toThrow(/does not name an ask_user_question call/u)
+    const result = await harness.executeCheckpoint({
+      ...continuePlan(),
+      decisions: [{ id: 'mode', askCallId: callId, kind: 'answered', option: 'a' }],
+    })
+    expect(result.text).toContain('recorded')
   })
 
   it('never authorizes a replacement goal with the previous goal answer', async () => {
@@ -426,11 +466,11 @@ describe('owner resume acknowledgment', () => {
     expect(readState(harness, 'withholding.json')?.reason).toBe('user_decision')
   })
 
-  it('keeps a two-question call answered once held', async () => {
+  it('acknowledges the answered half and keeps the pending sibling held', async () => {
     const harness = createHarness()
     setGoal(harness)
     turnStart(harness, 1)
-    askCall(
+    const callId = askCall(
       harness,
       {
         questions: [
@@ -443,25 +483,158 @@ describe('owner resume acknowledgment', () => {
     turnEnd(harness, COMPLETED, 1)
     ownerResume(harness)
     await harness.flush()
-    expect(stateExists(harness, 'resume-acks.json')).toBe(false)
+    // The answered question is persisted even though the call's sibling still holds.
+    expect(acks(harness)).toHaveLength(1)
+    expect(acks(harness)[0]).toMatchObject({
+      askCallId: callId,
+      questionKeys: [subjectKey('first')],
+    })
     expect(readState(harness, 'withholding.json')?.reason).toBe('user_decision')
+    expect(readState(harness, 'withholding.json')?.subjectKey).toBe(subjectKey(callId))
     expect(harness.goals.goal?.activation).toBe('disarmed')
     expect(countCalls(harness, 'resume')).toBe(0)
   })
 
   it('keeps a second pending ask held after an answered ask', async () => {
     const harness = createHarness()
-    setGoal(harness)
-    turnStart(harness, 1)
-    askCall(harness, ASK, ANSWER)
-    askCall(harness, ASK, { pending: true })
-    turnEnd(harness, COMPLETED, 1)
+    // Question A is answered and held first; question B is dispatched afterwards
+    // and stays pending.
+    const first = heldAsk(harness)
+    turnStart(harness, 2)
+    const second = askCall(harness, ASK, { pending: true })
+    turnEnd(harness, COMPLETED, 2)
+    expect(readState(harness, 'withholding.json')).toBeDefined()
+
+    const roundsBefore = harness.goals.goal?.roundsStarted ?? 0
     ownerResume(harness)
     await harness.flush()
-    expect(stateExists(harness, 'resume-acks.json')).toBe(false)
-    expect(readState(harness, 'withholding.json')).toBeDefined()
+    // The answered ask is acknowledged in every case, but the pending ask admits
+    // no new round and the goal stays disarmed.
+    expect(acks(harness)).toHaveLength(1)
+    expect(acks(harness)[0]).toMatchObject({
+      askCallId: first,
+      questionKeys: [subjectKey('mode')],
+    })
+    expect(readState(harness, 'withholding.json')?.subjectKey).toBe(subjectKey(second))
+    expect(harness.goals.goal?.roundsStarted).toBe(roundsBefore)
     expect(harness.goals.goal?.activation).toBe('disarmed')
     expect(countCalls(harness, 'resume')).toBe(0)
+
+    // The second ask settles with an answer: it needs its own acknowledgment, and
+    // the first answer's hold does not return.
+    lateAnswer(harness, second, JSON.stringify({ answers: [{ id: 'mode', selected: ['b'] }] }))
+    turnStart(harness, 3)
+    turnEnd(harness, COMPLETED, 3)
+    await harness.flush()
+    const held = readState(harness, 'withholding.json')
+    expect(held?.reason).toBe('user_decision')
+    expect(held?.subjectKey).toBe(subjectKey(second))
+    expect(acks(harness)).toHaveLength(1)
+    expect(acks(harness)[0]?.askCallId).toBe(first)
+  })
+
+  it('covers only the ask the persisted hold names when a later answer follows', async () => {
+    const harness = createHarness()
+    const first = heldAsk(harness)
+    turnStart(harness, 2)
+    const second = askCall(harness, ASK, { answers: [{ id: 'mode', selected: ['b'] }] })
+    turnEnd(harness, COMPLETED, 2)
+
+    ownerResume(harness)
+    await harness.flush()
+    expect(acks(harness)).toHaveLength(1)
+    expect(acks(harness)[0]?.askCallId).toBe(first)
+    // The later answer stays outstanding and the goal admits no round.
+    expect(readState(harness, 'withholding.json')?.subjectKey).toBe(subjectKey(second))
+    expect(harness.goals.goal?.activation).toBe('disarmed')
+    expect(countCalls(harness, 'resume')).toBe(0)
+
+    turnStart(harness, 3)
+    turnEnd(harness, COMPLETED, 3)
+    await harness.flush()
+    expect(readState(harness, 'withholding.json')?.subjectKey).toBe(subjectKey(second))
+    expect(acks(harness)).toHaveLength(1)
+    expect(acks(harness)[0]?.askCallId).toBe(first)
+  })
+
+  it('keeps the hold for a resume of a stale goal id', async () => {
+    const harness = createHarness()
+    heldAsk(harness)
+    commandRun(harness)
+    harness.emitSession({
+      type: 'goal/change',
+      time: Date.now(),
+      data: {
+        kind: 'goal/change',
+        version: 1,
+        operation: 'resume',
+        goal: {
+          id: 'other-goal',
+          revision: 2,
+          objective: 'another objective',
+          phase: 'active',
+          maxGoalRounds: 256,
+        },
+        roundsStarted: 0,
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+      },
+    })
+    commandDone(harness, 'cmd-resume', 'success')
+    await harness.flush()
+    expect(stateExists(harness, 'resume-acks.json')).toBe(false)
+    expect(readState(harness, 'withholding.json')?.reason).toBe('user_decision')
+  })
+
+  it('does not accept a goal command without the explicit resume argument', async () => {
+    const harness = createHarness()
+    heldAsk(harness)
+    // A goal command whose argument is absent is not an owner resume.
+    harness.emitSession({
+      type: 'command/run',
+      time: Date.now(),
+      data: { commandId: 'cmd-resume', name: 'goal', source: { kind: 'user' } },
+    })
+    emitResume(harness)
+    commandDone(harness, 'cmd-resume', 'success')
+    await harness.flush()
+    expect(stateExists(harness, 'resume-acks.json')).toBe(false)
+    expect(readState(harness, 'withholding.json')?.reason).toBe('user_decision')
+  })
+
+  it('does not accept an update_goal tool call as the owner resume', async () => {
+    const harness = createHarness()
+    heldAsk(harness)
+    harness.emitSession({
+      type: 'tool/call',
+      time: Date.now(),
+      data: {
+        turn: 1,
+        step: 1,
+        callId: 'call-update-goal',
+        name: 'update_goal',
+        arguments: JSON.stringify({ action: 'resume' }),
+      },
+    })
+    harness.emitSession({
+      type: 'tool/result',
+      time: Date.now(),
+      data: {
+        turn: 1,
+        step: 1,
+        message: {
+          role: 'tool',
+          source: { kind: 'tool', callId: 'call-update-goal' },
+          toolCallId: 'call-update-goal',
+          content: [{ type: 'text', text: 'resumed' }],
+          isError: false,
+        },
+      },
+    })
+    emitResume(harness)
+    await harness.flush()
+    expect(stateExists(harness, 'resume-acks.json')).toBe(false)
+    expect(readState(harness, 'withholding.json')?.reason).toBe('user_decision')
   })
 
   it('keeps an unresolved checkpoint bottleneck held', async () => {
@@ -484,6 +657,56 @@ describe('owner resume acknowledgment', () => {
     })
     turnEnd(harness, COMPLETED, 1)
     expect(readState(harness, 'withholding.json')?.reason).toBe('user_decision')
+    ownerResume(harness)
+    await harness.flush()
+    expect(stateExists(harness, 'resume-acks.json')).toBe(false)
+    expect(readState(harness, 'withholding.json')?.subjectKey).toBe(subjectKey('choose-mode'))
+    expect(harness.goals.goal?.activation).toBe('disarmed')
+  })
+
+  it('keeps a bottleneck hold with an unrelated answered ask and no fresh plan', async () => {
+    const harness = createHarness()
+    setGoal(harness)
+    const goal = harness.goals.goal
+    if (goal === undefined) throw new Error('test goal missing')
+    turnStart(harness, 1)
+    goalMessage(harness, goal, 1)
+    const firstCall = askCall(harness, ASK, ANSWER)
+    checkpointCall(harness, {
+      outcome: 'continue',
+      lanes: [{ id: 'work', owner: 'lead', scope: ['src/a.ts'], state: 'running' }],
+      bottleneck: {
+        id: 'choose-mode',
+        owner: 'lead',
+        action: 'user_decision',
+        blockingLanes: ['work'],
+      },
+      decisions: [{ id: 'mode', askCallId: firstCall, kind: 'answered', option: 'a' }],
+      next: 'wait for the decision',
+    })
+    turnEnd(harness, COMPLETED, 1)
+    expect(readState(harness, 'withholding.json')?.subjectKey).toBe(subjectKey('choose-mode'))
+
+    // A later plan stops no continuation and a newer unrelated answer is already
+    // recorded, so no event wait remains; the persisted bottleneck hold still does.
+    turnStart(harness, 2)
+    goalMessage(harness, goal, 2)
+    const secondCall = askCall(harness, ASK, ANSWER)
+    checkpointCall(harness, {
+      outcome: 'continue',
+      lanes: [{ id: 'work', owner: 'lead', scope: ['src/a.ts'], state: 'running' }],
+      bottleneck: {
+        id: 'do-work',
+        owner: 'lead',
+        action: 'lead_action',
+        blockingLanes: ['work'],
+        targets: ['src/a.ts'],
+      },
+      decisions: [{ id: 'mode', askCallId: secondCall, kind: 'answered', option: 'a' }],
+      next: 'do the work',
+    })
+    turnEnd(harness, COMPLETED, 2)
+
     ownerResume(harness)
     await harness.flush()
     expect(stateExists(harness, 'resume-acks.json')).toBe(false)
@@ -683,7 +906,7 @@ describe('restart reconciliation', () => {
     return events
   }
 
-  function seed(workspace: string, ack: Record<string, unknown>): void {
+  function seed(workspace: string, ack: Record<string, unknown>, at = 'then'): void {
     const harness = { workspace, session: { id: sessionId } } as unknown as Harness
     writeState(harness, 'withholding.json', {
       version: 1,
@@ -693,7 +916,7 @@ describe('restart reconciliation', () => {
       revision: 1,
       subject: 'call-ask',
       subjectKey: subjectKey('call-ask'),
-      at: 'then',
+      at,
     })
     writeState(harness, 'resume-acks.json', { version: 1, acks: [ack] })
   }
@@ -708,6 +931,19 @@ describe('restart reconciliation', () => {
       commandId: 'cmd-resume',
       at: 'then',
       ...overrides,
+    }
+  }
+
+  /** A well-formed corroborating entry for another ask; it never matches the hold. */
+  function fillerAck(index: number): Record<string, unknown> {
+    return {
+      goalId: 'goal-1',
+      askCallId: `call-other-${index}`,
+      questionKeys: [subjectKey('mode')],
+      answerSeq: 2,
+      answerDigest: answerDigest(ANSWER.answers),
+      commandId: `cmd-other-${index}`,
+      at: 'then',
     }
   }
 
@@ -730,6 +966,37 @@ describe('restart reconciliation', () => {
       await harness.flush()
       expect(countCalls(harness, 'resume')).toBe(1)
       expect(harness.goals.goal?.activation).toBe('armed')
+      expect(stateExists(harness, 'withholding.json')).toBe(false)
+    } finally {
+      cleanupWorkspace(workspace)
+    }
+  })
+
+  it('keeps the oldest answer covered when the bounded ledger evicted its acknowledgment', async () => {
+    const workspace = replayWorkspace()
+    try {
+      seed(workspace, ack(), new Date(Date.now() - 60_000).toISOString())
+      // Nine acknowledgments: the oldest (the held ask's own) is evicted by the bound.
+      const state = { workspace, session: { id: sessionId } } as unknown as Harness
+      writeState(state, 'resume-acks.json', {
+        version: 1,
+        acks: [ack(), ...Array.from({ length: 8 }, (_, index) => fillerAck(index + 1))],
+      })
+      const harness = await restart(workspace, replayEvents())
+      await harness.flush()
+      // The trusted log rebuilds the evicted coverage and persists it again.
+      expect(countCalls(harness, 'resume')).toBe(1)
+      expect(harness.goals.goal?.activation).toBe('armed')
+      expect(stateExists(harness, 'withholding.json')).toBe(false)
+      expect(acks(harness).some((entry) => entry.askCallId === 'call-ask')).toBe(true)
+
+      // A later settled round does not recreate the hold the ack covers.
+      const goal = harness.goals.goal
+      if (goal === undefined) throw new Error('test goal missing')
+      turnStart(harness, 2)
+      goalMessage(harness, goal, 2)
+      turnEnd(harness, COMPLETED, 2)
+      await harness.flush()
       expect(stateExists(harness, 'withholding.json')).toBe(false)
     } finally {
       cleanupWorkspace(workspace)
