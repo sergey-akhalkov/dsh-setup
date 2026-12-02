@@ -1,5 +1,12 @@
 # Issues and deferred work
 
+- **Gate-state summary.** The watcher-cancellation P0 is fixed (`a43cf88`); the task section review
+  on that fix is the remaining close gate. Two further P0s stay parked with their own follow-up, and
+  the change is not archived until both are fixed: (a) `resumeCandidateMatches` checks the unit key
+  without comparing the signed rule and store, so a run created under another store can be resumed;
+  (b) one rejected `writeRun` exits the startup `recoverRuns` loop, so later runs stay `running` and
+  adoption cannot see them. The whole-spec and integration PASS records apply to the plan and code
+  state they reviewed, not to a later tree.
 - **Watcher turn recovery (fixed).** A reload clears the in-memory turn map, so the watcher now
   recovers the open turn boundary from the durable journal before queueing a change event. The
   queued start carries that turn's stop state, and an idle external edit still triggers its review as
