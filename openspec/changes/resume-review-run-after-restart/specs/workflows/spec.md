@@ -205,17 +205,21 @@ commit before recording its outcome and consuming its dedupe key.
 ### Requirement: Review start identity and cancellation binding
 
 A resume SHALL compare the run's recorded review rule and store with the selected step before accepting
-it, and MUST NOT resume a run whose recorded identity differs. A run that recorded no identity stays
-verified by its captured key and recorded definition version. An attempt's existing publication SHALL
-be reconciled at the store the run recorded, so a round published under an earlier store is never
-resumed as verdict-less.
+it, and MUST NOT resume a run whose recorded identity differs. A run that recorded no identity is
+accepted only while its recorded definition version equals the selected version; a version change
+without a recorded identity is unverifiable and does not resume. An attempt's existing publication
+SHALL be reconciled at the selected store during startup and at the run's recorded store under the
+resume lock, so a round published under an earlier store is never resumed as verdict-less; a store
+move across the record-before-run-file window leaves the run interrupted for a manual resume (recorded
+as scheduled work, not a silent verdict-less resume).
 
 A review start SHALL bind the originating turn's cancellation before admission. A watcher event with
 no live turn binding while the owning session may be executing a turn SHALL leave its review due with
 the trigger key unconsumed, while the edit is still journaled and the due work reconciled. A
 signal-less model or pre-execute start SHALL bind the journaled open turn; with no turn binding at all
-it SHALL start no review. A model start whose session was disposed and recreated while it waited for
-admission MUST NOT write the run or dispatch the reviewer.
+it SHALL start no review while the owning session may be executing a turn, and an idle session keeps
+its previous external-edit start behavior. A model start whose session was disposed and recreated while
+it waited for admission MUST NOT write the run or dispatch the reviewer.
 
 #### Scenario: Recorded rule or store mismatch falls back
 
@@ -237,10 +241,15 @@ admission MUST NOT write the run or dispatch the reviewer.
 - **WHEN** a model or pre-execute review start has no execution signal and no cached turn but the journal names an open turn
 - **THEN** the start binds that turn before admission and a user stop during the lock wait prevents the resume write and the reviewer
 
-#### Scenario: A start with no turn binding starts nothing
+#### Scenario: A start with no turn binding starts nothing while the owner may be executing
 
-- **WHEN** a review start has no execution signal, no cached turn, and no journaled open turn
+- **WHEN** a review start has no execution signal, no cached turn, and no journaled open turn while the owning session may be executing a turn
 - **THEN** it creates no run and leaves the review due
+
+#### Scenario: An idle session keeps its external-edit start
+
+- **WHEN** a review start has no turn binding and the owning session is idle
+- **THEN** the previous external-edit start behavior applies and the review may start
 
 #### Scenario: Disposed session invalidates a waiting start
 
