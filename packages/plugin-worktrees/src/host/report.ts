@@ -223,8 +223,10 @@ export class ReportStore {
       try {
         await lstat(join(current, '.git'))
         return true
-      } catch {
-        // No marker at this level; keep walking up.
+      } catch (error) {
+        // Only a confirmed missing marker continues the walk; an unreadable
+        // one cannot prove the absence of a checkout, so it refuses the store.
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') return true
       }
       const parent = resolve(current, '..')
       if (parent === current) return false

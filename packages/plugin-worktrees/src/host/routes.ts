@@ -1286,6 +1286,35 @@ export function createWorktreeRoutes(host: WorktreeRoutesHost): FetchRoute[] {
               },
             )
           }
+          // A path created while the final fingerprint was hashed is not in that
+          // fingerprint: one more complete inventory that must match it closes
+          // the window before the removal.
+          const finalRead = await host.readCandidate(
+            workspace,
+            planned.path,
+            enrolledDir,
+            enrolledId,
+          )
+          if (
+            finalRead === undefined ||
+            finalRead.changedReason !== undefined ||
+            finalRead.facts.checkout.head !== guard.facts.checkout.head ||
+            (finalRead.facts.checkout.branch ?? '') !== (guard.facts.checkout.branch ?? '') ||
+            (finalRead.facts.checkout.locked ?? '') !== (guard.facts.checkout.locked ?? '') ||
+            statusKey(finalRead.facts.changed) !== statusKey(guard.facts.changed) ||
+            finalRead.facts.flagged.length !== guard.facts.flagged.length ||
+            finalRead.facts.flagged.some(
+              (file, index) =>
+                file.path !== guard.facts.flagged[index]?.path ||
+                file.differs !== guard.facts.flagged[index]?.differs,
+            )
+          ) {
+            return errorResponse(
+              409,
+              'The worktree changed after the confirmation; review the refreshed details.',
+              finalRead === undefined ? {} : await refreshedDetail(finalRead, host, workspace),
+            )
+          }
           // No await may follow this synchronous live count before the removal.
           const afterHashAgents = host.liveAgentCountNow?.(workspace)
           if (afterHashAgents === undefined) {
