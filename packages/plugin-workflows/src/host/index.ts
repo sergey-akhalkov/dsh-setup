@@ -1393,6 +1393,8 @@ async function reviewCloseStatus(
   run: WorkflowRun,
   openRuns: readonly ReviewUnitRun[],
   liveReview: boolean,
+  liveDigest: string | undefined,
+  expectedDigest: string | undefined,
   dispatchFailure?: string,
   siblingLiveRunId?: string,
   timeoutMs = DEFAULT_REVIEW_TIMEOUT_MS,
@@ -1490,7 +1492,14 @@ async function reviewCloseStatus(
     // successor run the trigger started for the same whole-scope unit is live
     // coverage too: this run waits on that shared review instead of steering.
     if (state === 'done' || state === 'cancelled') return undefined
-    if (liveReview) return { uncovered: [], live: [run.id] }
+    // A whole-scope live review covers the unit only at its bound digest; an
+    // older-digest run falls through to the explicit-start remedy.
+    if (
+      liveReview &&
+      (liveDigest === undefined || expectedDigest === undefined || liveDigest === expectedDigest)
+    ) {
+      return { uncovered: [], live: [run.id] }
+    }
     if (siblingLiveRunId !== undefined) return { uncovered: [], live: [siblingLiveRunId] }
     // A parked review step with no verdict and no live reviewer is an obligation,
     // not a live review: the close names the explicit start the owner runs.
@@ -10760,6 +10769,18 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
                   definitions,
                   current.id,
                 ))
+          // The whole-scope identity is the digest, not the run id: a live run bound
+          // to an older digest cannot cover the current obligation.
+          const closeExpectedDigest =
+            reviewOwned && reviewStep !== undefined && typeof current.context.name === 'string'
+              ? await currentWholeScopeDigest(
+                  workspace,
+                  reviewStep,
+                  String(current.context.name),
+                  reviewTimeoutMs(),
+                ).catch(() => undefined)
+              : undefined
+          const closeLiveDigest = reviewScheduler?.scopeDigestFor(current.id)
           const review =
             reviewOwned && reviewStep !== undefined && typeof current.context.name === 'string'
               ? await reviewCloseStatus(
@@ -10770,6 +10791,8 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
                   current,
                   reviewOpenRuns,
                   reviewScheduler?.liveRunById(current.id) !== undefined,
+                  closeLiveDigest,
+                  closeExpectedDigest,
                   dispatchFailure,
                   siblingUnitRunId,
                   reviewTimeoutMs(),
@@ -10940,10 +10963,28 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
                 change: name,
                 phase: reviewPhase('whole', settledStep.review?.phase),
               })
+              // A live run covers this change only at the digest it is bound to;
+              // an older-digest run leaves the current obligation uncovered.
+              const liveDigest =
+                liveUnit === undefined ? undefined : reviewScheduler?.scopeDigestFor(liveUnit.id)
+              const currentDigest =
+                liveUnit === undefined
+                  ? undefined
+                  : await currentWholeScopeDigest(
+                      workspace,
+                      settledStep,
+                      name,
+                      reviewTimeoutMs(),
+                    ).catch(() => undefined)
+              const liveCoversDigest =
+                liveUnit !== undefined &&
+                (liveDigest === undefined ||
+                  currentDigest === undefined ||
+                  liveDigest === currentDigest)
               // An explicit retry preparing its snapshot is a live admission
               // even before the scheduler holds it: the close waits, not refuses.
               if (
-                liveUnit !== undefined ||
+                liveCoversDigest ||
                 startingReviewUnitId(workspace, definition, settledStep, name, definitions) !==
                   undefined
               ) {
