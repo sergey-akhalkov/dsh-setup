@@ -190,6 +190,35 @@
   the documented `review-host` flake; the lead stopped the concurrent runs. This is not evidence for
   a tick, so 9.5 stays unchecked.
 
+  Gate attempt (2026-12-02, branch `lane-add-worktree-cleanup-9-5c50b748` at `0d466d90`, clean
+  worktree installed from the committed lockfile; Node 24.18.1, pnpm 11.28.5; `DSH_CLI` set to the
+  quoted installed DSH 0.2.2-rc.5 CLI for the two network validators):
+
+  | Gate step                        | Exit | Result                                                                                   |
+  | -------------------------------- | ---- | ---------------------------------------------------------------------------------------- |
+  | `pnpm install --frozen-lockfile` | 0    | committed lockfile installed                                                             |
+  | `pnpm build`                     | 0    | 27 workspace packages, 8 client bundles (DSH 0.2.2-rc.2)                                 |
+  | `git diff --exit-code`           | 0    | no build drift                                                                           |
+  | `pnpm gen:check`                 | 0    | 844 generated files match (27 plugins)                                                   |
+  | `pnpm typecheck`                 | 0    | no errors                                                                                |
+  | `pnpm lint`                      | 0    | 28 warnings, 74 infos                                                                    |
+  | `pnpm test`                      | 1    | 3 failed files / 4 failed tests; 262/265 files passed, 5468 passed, 16 skipped, 4 failed |
+  | `pnpm validate:repo`             | 0    | 1886 files, 27 packages, AGENTS.md 15980/16000 bytes                                      |
+  | `pnpm validate:composition`      | 0    | setup bundle composes on DSH 0.2.2-rc.2                                                  |
+  | `pnpm validate:installer`        | 0    | 24/24 checks green, `install.ps1` on DSH 0.2.2-rc.2                                      |
+
+  The four `pnpm test` failures are all in `packages/plugin-workflows`, outside this change:
+  `host-wiring.test.ts > run admission at capacity > suppresses a new run when open runs reach
+  maxRuns` ("the host did not settle in time"), `host-wiring.test.ts > session disposal > keeps an
+  interrupted run when a disposal races the command resume` (`expected 'interrupted' to be
+  'running'`), `recovery-completion.test.ts > task review completion recovery > reclaims an
+  interrupted run whose review was done before the crash` ("the host did not settle in time"), and
+  the known `review-host.test.ts > review round settlement > supersedes a verdict-less interrupted
+  round with one fresh reviewer` (`expected 'interrupted' to be 'cancelled'`, from `c9ef0834`). The
+  first three pass when rerun alone (load flakes); the `review-host` case still fails alone. No
+  `plugin-worktrees` suite failed. 9.5 stays unchecked pending a green full test run; the
+  `validate:installer` result leaves the 5.3 installation note unchanged.
+
 ## Workflow follow-up
 
 - After lanes 7 and 8 and serial 9 pass, start task review for each due lane and run
