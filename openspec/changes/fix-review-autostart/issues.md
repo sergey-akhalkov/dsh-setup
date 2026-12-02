@@ -2,7 +2,7 @@
 
 ## Parked (2026-12-02)
 
-- **Open P0: a live integration review at an older digest lets the turn close.** The close status and
+- **Open P0 (filed: https://github.com/sergey-akhalkov/dsh-studio/issues/36): a live integration review at an older digest lets the turn close.** The close status and
   the final refusal accept run-ID liveness as coverage; the feed already compares the whole-scope
   digest (`liveReviewCovers`). A correct fix binds all three paths to one digest comparison without
   treating a missing digest binding as coverage; a naive attempt broke legitimate admission cases and
