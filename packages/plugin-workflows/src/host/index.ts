@@ -8843,10 +8843,10 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
             definition.steps.some((step) => step.executor === 'review'),
           )
         ) {
-          const liveTurnAtEntry = turns.get(sessionId)
+          // The comparison uses the turn captured before the definitions await
+          // and the journal read: a stop plus a new turn in between must defer.
+          const liveTurnAtEntry = entryTurn
           entryTurn = await journalTurnOf(workspace, sessionId)
-          // A turn change or a stop observed while the journal was read makes
-          // the resolved turn unreliable, and an unbound start never dispatches.
           if (turns.get(sessionId) !== liveTurnAtEntry || entryTurn === undefined) {
             entryTurn = undefined
             reviewStartPending = REVIEW_START_DEFERRED_REASON
@@ -11535,7 +11535,12 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
               // A run this host resumed elsewhere (the watcher) but never
               // dispatched is claimed here: the marker covers it, and this start
               // is the dispatch it was waiting for.
-              if (!reviewLive(complete) && !reviewStarting.has(complete.id) && !cancelled()) {
+              if (
+                pending === undefined &&
+                !reviewLive(complete) &&
+                !reviewStarting.has(complete.id) &&
+                !cancelled()
+              ) {
                 dispatchNow = true
               }
             } else {
