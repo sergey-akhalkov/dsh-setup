@@ -1,5 +1,12 @@
 # Issues and deferred work
 
+- **Final start-binding fixes (`c8317a8`).** The pre-execute comparison uses the turn captured before
+  the definitions await and the journal read, a pending model start returns a covering handle without
+  dispatching, and the review-host/recovery test hosts supply the runtime's required execution
+  signal. host-wiring 272/272, affected suites 118/118, review-host 38/39 (the one unrelated
+  `c9ef0834` failure). The always-on working-principles contract stays within its byte budget; the
+  review budget lives in the loaded skill, the reviewer prompt and the docs.
+
 - **Start binding fixed (`1dd2002`).** A signal-less model or pre-execute start samples the live turn
   before the journal lookup and defers when it changed, and every unbound start defers regardless of
   the agent status; the fake host now mirrors the runtime's required execution signal. host-wiring
