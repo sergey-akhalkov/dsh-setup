@@ -221,6 +221,32 @@ describe('resume matcher', () => {
     ).toBeUndefined()
   })
 
+  it('rejects a candidate whose recorded rule or store differs from the selected step', () => {
+    const run = interrupted({ name: 'auth' }, { reviewKey: KEY })
+    const recorded = { ...run, reviewRule: 'spec-review', reviewStore: 'spec-review' }
+    expect(candidateOf([recorded])?.id).toBe(run.id)
+    // A run created under another rule/store must not be resumed for this unit.
+    expect(candidateOf([{ ...recorded, reviewRule: 'other-review' }])).toBeUndefined()
+    expect(candidateOf([{ ...recorded, reviewStore: 'other-store' }])).toBeUndefined()
+    // The earlier build wrote the same identity inside the signed context.
+    const { reviewRule: _rule, ...withoutRule } = recorded
+    expect(
+      candidateOf([{ ...withoutRule, context: { ...run.context, reviewRule: 'other' } }]),
+    ).toBeUndefined()
+    // An unrecorded identity is unverifiable and stays with the captured key.
+    expect(candidateOf([run])?.id).toBe(run.id)
+    // The recorded identity is compared across a definition version too.
+    expect(
+      candidateOf([{ ...recorded, reviewStore: 'other-store' }], {
+        definition: definition(2),
+        definitionVersion: 2,
+      }),
+    ).toBeUndefined()
+    expect(candidateOf([recorded], { definition: definition(2), definitionVersion: 2 })?.id).toBe(
+      run.id,
+    )
+  })
+
   it('matches a section unit by its stable section key', () => {
     const sectionStep = {
       id: 'review',
@@ -314,6 +340,47 @@ describe('resume matcher', () => {
     expect(
       await publishedReviewRunId(workspace, definitionValue, stepValue, 'auth'),
     ).toBeUndefined()
+  })
+
+  it('reads a publication at the store the attempt recorded', async () => {
+    const workspace = await mkdtemp(join(tmpdir(), 'workflows-resume-origin-'))
+    roots.push(workspace)
+    const target = join(workspace, '.dsh', 'workflows', 'records', 'previous-store', 'auth')
+    await mkdir(target, { recursive: true })
+    const definitionValue = definition()
+    const stepValue = definitionValue.steps[0] as Step
+    await writeFile(
+      join(target, 'spec.json'),
+      JSON.stringify({
+        definition: 'spec-review',
+        rule: 'spec-review',
+        change: 'auth',
+        phase: 'spec',
+        scope: 'whole',
+        digest: 'a'.repeat(64),
+        verdict: 'PASS',
+        findings: [],
+        target: { provider: 'codex-subagent' },
+        time: '2026-11-28T00:00:00.000Z',
+        runId: 'run-original-store',
+      }),
+      'utf8',
+    )
+    // The selected step's store has no record, but the store the run recorded
+    // does: the resume reconciles it instead of treating the round as unstarted.
+    expect(
+      await publishedReviewRunId(workspace, definitionValue, stepValue, 'auth'),
+    ).toBeUndefined()
+    expect(
+      await publishedReviewRunId(
+        workspace,
+        definitionValue,
+        stepValue,
+        'auth',
+        undefined,
+        'previous-store',
+      ),
+    ).toBe('run-original-store')
   })
 })
 
@@ -935,6 +1002,42 @@ describe('resume start paths', () => {
       const runs = await listAuthenticatedRuns(workspace, auth)
       expect(runs.map((entry) => entry.id)).toContain(moved.id)
       expect(runs.find((entry) => entry.id === record.runId)?.definition.id).toBe('task-review')
+    } finally {
+      delete process.env.DSH_WORKFLOWS_HOST_KEY
+    }
+  }, 120_000)
+
+  it('starts a fresh run when the interrupted candidate recorded another store', async () => {
+    process.env.DSH_WORKFLOWS_HOST_KEY = KEY
+    const workspace = await gitWorkspace()
+    const host = resumeHost(workspace)
+    try {
+      apply(host.ctx as never, { reviewers: { codex: { provider: 'codex-subagent' } } })
+      const auth = HostAuth.fromKey(Buffer.from(KEY, 'hex'))
+      const foreignStore: WorkflowRun = {
+        ...interruptedReview(workspace),
+        reviewRule: 'other-review',
+        reviewStore: 'other-review',
+      }
+      await writeRun(workspace, foreignStore, auth)
+      await startWorkflows(host, {
+        action: 'start',
+        definitionId: 'task-review',
+        change: 'auth',
+        section: '1',
+      })
+      const recordPath = await recordPathOf(workspace)
+      await waitFor(async () => {
+        const text = await readFile(recordPath, 'utf8').catch(() => undefined)
+        return text !== undefined
+      })
+      const record = JSON.parse(await readFile(recordPath, 'utf8')) as { runId?: string }
+      // The candidate belongs to another store: it is not resumed, and the
+      // published verdict names the fresh run.
+      expect(record.runId).not.toBe(foreignStore.id)
+      const runs = await listAuthenticatedRuns(workspace, auth)
+      expect(runs.find((entry) => entry.id === foreignStore.id)?.status).toBe('interrupted')
+      expect(host.activations).toHaveLength(1)
     } finally {
       delete process.env.DSH_WORKFLOWS_HOST_KEY
     }

@@ -184,6 +184,7 @@ import {
   publishedReviewRunId,
   publishedReviewState,
   readUnitReviewRecord,
+  recordedReviewIdentity,
   resumeCandidateFor,
   resumeCandidateMatches,
   reviewKeyOfContext,
@@ -2882,6 +2883,7 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
         if (result.failed.length > 0) {
           // Retry only the runs whose own write failed; a run that resumed in
           // the meantime must not be re-interrupted by a workspace-wide pass.
+          // The failure also keeps a load-time adoption scan available.
           failedRecoveries.set(workspace, new Set(result.failed))
           recoveries.delete(workspace)
           console.error(
@@ -3462,6 +3464,7 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
     input: JournalInput,
     event: ObservedEvent,
     cancelled?: () => boolean,
+    deferReviewDispatch = false,
   ): Promise<void> => {
     // A stopped turn starts no review: every asynchronous step below re-checks
     // the caller's signal before a trigger may create or persist a run.
@@ -3819,6 +3822,9 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
                   if (started.kind === 'skipped') {
                     return { ok: false, reason: 'no eligible review unit for this change' }
                   }
+                  if (started.kind === 'deferred') {
+                    return { ok: false, reason: started.reason }
+                  }
                   if (started.kind === 'overflow') {
                     return {
                       ok: false,
@@ -3918,6 +3924,7 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
                       context,
                       explicit: false,
                       cancelled,
+                      ...(deferReviewDispatch ? { deferred: REVIEW_START_DEFERRED_REASON } : {}),
                       dedupeKey: effectiveTriggerKey(
                         obligationDedupeKey(
                           definition.id,
@@ -3931,8 +3938,13 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
                     const outcome = mapOutcome(started)
                     if (started.kind === 'started' && !started.resumed) startedThisEvent += 1
                     // A skipped automatic start leaves the checked unit due: the
-                    // panel needs the row now, not only at the next close.
-                    if (started.kind === 'skipped' && capture !== undefined) {
+                    // panel needs the row now, not only at the next close. A
+                    // deferred start leaves the same row: its trigger key stays
+                    // unconsumed until an owner event supplies cancellation.
+                    if (
+                      (started.kind === 'skipped' || started.kind === 'deferred') &&
+                      capture !== undefined
+                    ) {
                       const dueTaskId =
                         typeof context.taskId === 'string' ? context.taskId : undefined
                       const dueSection =
@@ -4163,6 +4175,9 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
                     return target === undefined ? {} : { targetId: target }
                   })(),
                   cancelled,
+                  ...(deferReviewDispatch && reviewStepOf(definition) !== undefined
+                    ? { deferred: REVIEW_START_DEFERRED_REASON }
+                    : {}),
                   dedupeKey: effectiveTriggerKey(
                     obligationDedupeKey(definition.id, definition.trigger, matched, contextName),
                   ),
@@ -4198,7 +4213,10 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
                     command: reviewStartCommand(contextName, definition.id),
                   })
                 }
-                if (started.kind === 'skipped' && contextName !== undefined) {
+                if (
+                  (started.kind === 'skipped' || started.kind === 'deferred') &&
+                  contextName !== undefined
+                ) {
                   skippedWholeScope.add(
                     skippedWholeScopeKey(
                       workspace,
@@ -4337,15 +4355,17 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
     input: JournalInput,
     event: ObservedEvent,
     cancelled?: () => boolean,
+    deferReviewDispatch = false,
   ): Promise<void> => {
     batchClaims.begin(workspace, event.batch)
     const previous = recordQueues.get(input.session) ?? Promise.resolve()
     const next = previous
       // A stopped turn starts no review: the queued evaluation re-checks the
-      // caller's signal before it can create a run.
+      // caller's signal before it can create a run. A deferred review dispatch
+      // still journals and reconciles due work; only the review start waits.
       .then(async () => {
         if (cancelled?.() === true) return
-        await recordNow(workspace, input, event, cancelled)
+        await recordNow(workspace, input, event, cancelled, deferReviewDispatch)
       })
       .catch((error: unknown) => publishListenerError(workspace, error))
       .finally(() => batchClaims.finish(workspace, event.batch))
@@ -4374,15 +4394,16 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
         const session = activeSession.get(workspace)
         if (session === undefined) return
         // A reload clears the in-memory turn map while a turn may still be
-        // open: recover its boundary from the durable journal so the queued
-        // start is bound to that turn's stop state.
-        // The recovered turn stays local to attribution and the queued start: it
-        // must not enter the live map, or the pre-step would mistake it for a
-        // turn it already saw and skip the implementation fingerprint.
-        const turn = turns.get(session) ?? (await journalTurnOf(workspace, session))
-        if (turn !== undefined && turns.get(session) === undefined) {
-          recoveredTurns.set(session, turn)
-        }
+        // open: recover its boundary from the durable journal for attribution
+        // only. With neither a live map entry nor a durable open boundary the
+        // event cannot be bound to a cancellation state, so its review start is
+        // deferred until an owner event supplies one (the edit still journals
+        // and reconciles due work). The recovered turn must not enter the live
+        // map, or the pre-step would mistake it for a turn it already saw and
+        // skip the implementation fingerprint.
+        const liveTurn = turns.get(session)
+        const turn = liveTurn ?? (await journalTurnOf(workspace, session))
+        if (turn !== undefined && liveTurn === undefined) recoveredTurns.set(session, turn)
         const summary = `${event.change} ${event.path}`
         record(
           workspace,
@@ -4406,6 +4427,13 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
           // The originating turn's cancellation, read when the queued event
           // finally runs rather than when it was observed.
           turn === undefined ? undefined : () => stoppedTurnKeys.has(`${session}\u0000${turn}`),
+          // No turn binding while the owner may be executing one: this event
+          // has no cancellation key to recheck, so leave its review start due
+          // until an owner event supplies one. An idle session has no stop to
+          // miss, so an external edit keeps its ordinary auto-start.
+          liveTurn === undefined &&
+            turn === undefined &&
+            services.agents.get(session)?.status === 'running',
         )
       },
       onError: (error) => {
@@ -6224,7 +6252,8 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
     if (adoptionScannedSessions.has(scanKey)) return
     // A reload can deliver the first owner event before the startup recovery
     // ran: recover and load the saved obligations before listing adoption
-    // candidates, so a settle never races an unloaded due row.
+    // candidates, so a settle never races an unloaded due row. A recovery
+    // write still owed keeps the scan available for the next owner event.
     await recoverIfNeeded(workspace).catch(() => undefined)
     await ensureDueLoaded(workspace).catch(() => undefined)
     const auth = storedAuth
@@ -6241,8 +6270,9 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
     // One winner per unit: the newest resumable round carries the review; an
     // older interrupted round of the same unit is left for the queue.
     const adoptedUnits = new Set<string>()
-    // A failed settlement leaves the session eligible for the next owner event.
-    let incomplete = false
+    // A failed settlement or a recovery write still owed leaves the session
+    // eligible for the next owner event.
+    let incomplete = (failedRecoveries.get(workspace)?.size ?? 0) > 0
     for (const run of runs) {
       if (signal?.aborted ?? false) break
       if (adoptionAttempts.has(run.id)) continue
@@ -7850,6 +7880,10 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
     }
   }
 
+  /** The bounded cause a review start reports while it waits for its owner turn. */
+  const REVIEW_START_DEFERRED_REASON =
+    'the originating turn has no live cancellation state; the review stays due for the next owner event'
+
   /**
    * The resume-aware review start shared by the model tool, the close, the
    * tasks.md watcher, and the pre-execute command path. It resumes a resumable
@@ -7867,6 +7901,7 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
       }
     | { readonly kind: 'live'; readonly run: WorkflowRun }
     | { readonly kind: 'skipped' }
+    | { readonly kind: 'deferred'; readonly reason: string }
     | { readonly kind: 'refused'; readonly reason: string }
     | { readonly kind: 'stopped' }
     | { readonly kind: 'failed'; readonly reason: string }
@@ -8076,11 +8111,17 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
     readonly targetId?: string
     /** Adopt a scanned host-ended run: no fresh fallback when it moved. */
     readonly adoption?: boolean
+    /**
+     * A review start with no live cancellation binding leaves the review due:
+     * no resume and no fresh run until an owner event supplies cancellation.
+     */
+    readonly deferred?: string
     readonly create: (
       context: Readonly<Record<string, unknown>>,
       cancelled?: () => boolean,
     ) => Promise<WorkflowRun>
   }): Promise<ReviewStartResult> => {
+    if (input.deferred !== undefined) return { kind: 'deferred', reason: input.deferred }
     // The shipped setup disables automatic review starts: a change event or a
     // turn close leaves the unit due and the close gate names the explicit start.
     // Admission follows the executor the run activates first, so a workflow that
@@ -8397,7 +8438,29 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
         publicationUnreadable = true
         return
       }
-      const stillPublished = publication.runId
+      // The attempt's record was written under the store it recorded at start.
+      // Reconcile that original store when the selected step's store moved, so
+      // an already-published round is never resumed as verdict-less.
+      let originalPublishedRunId: string | undefined
+      const originalStore = recordedReviewIdentity(current).store
+      if (originalStore !== undefined && originalStore !== reviewStoreOf(input.definition, step)) {
+        const original = await publishedReviewState(
+          input.workspace,
+          input.definition,
+          step,
+          change,
+          currentRecordId,
+          originalStore,
+        ).catch((): { readonly runId?: string; readonly unreadable: boolean } => ({
+          unreadable: true,
+        }))
+        if (original.unreadable) {
+          publicationUnreadable = true
+          return
+        }
+        originalPublishedRunId = original.runId
+      }
+      const stillPublished = publication.runId ?? originalPublishedRunId
       // The authenticated read goes through the same predicate as discovery:
       // the captured key and the legacy definition-version guard still apply.
       const resumable = resumeCandidateMatches({
@@ -8745,11 +8808,13 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
         const sessionId = String(agent.session.id)
         const sessionGenerationAtEntry = sessionGeneration(sessionId)
         // Capture the originating turn before any await: a later turn's
-        // cancellation state must not decide this start.
-        const entryTurn =
-          turns.get(sessionId) ?? recoveredTurns.get(sessionId) ?? recoveredTurns.get(sessionId)
+        // cancellation state must not decide this start. A reload clears the
+        // maps, so a signal-less call binds the journaled open turn below.
+        let entryTurn = turns.get(sessionId) ?? recoveredTurns.get(sessionId)
         const cancelled = (): boolean =>
-          exec.signal?.aborted === true || turnCancelled(sessionId, entryTurn)
+          exec.signal?.aborted === true ||
+          sessionGeneration(sessionId) !== sessionGenerationAtEntry ||
+          turnCancelled(sessionId, entryTurn)
         // Invocation order: a call that started before a checkpoint amendment
         // but returned after it must not count as a later remedy call.
         if (workspaceFor(services, agent.session) !== undefined) {
@@ -8767,6 +8832,22 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
         }
         const command = shellCommandOf(exec)
         const definitions = await definitionsFor(workspace)
+        // A signal-less call after a reload cannot see its turn's stop unless
+        // the journal names the open turn; with none and the owner executing,
+        // the review start is left pending for the next owner event.
+        let reviewStartPending: string | undefined
+        if (
+          entryTurn === undefined &&
+          exec.signal === undefined &&
+          definitions.some((definition) =>
+            definition.steps.some((step) => step.executor === 'review'),
+          )
+        ) {
+          entryTurn = await journalTurnOf(workspace, sessionId)
+          if (entryTurn === undefined && services.agents.get(sessionId)?.status === 'running') {
+            reviewStartPending = REVIEW_START_DEFERRED_REASON
+          }
+        }
         // Startup recovery must finish before the dedupe seed and admission: a
         // crashed predecessor still reads `running` until recovery interrupts it,
         // and a matching command with a new trigger identity would create a
@@ -8785,7 +8866,7 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
             workspace,
             session: sessionId,
             ...(exec.callId === undefined ? {} : { callId: String(exec.callId) }),
-            ...(turns.get(sessionId) === undefined ? {} : { turn: turns.get(sessionId) }),
+            ...(entryTurn === undefined ? {} : { turn: entryTurn }),
             ...(command === undefined ? {} : { command }),
           }
           const currentMetrics = turnMetrics.get(sessionId)
@@ -9045,6 +9126,10 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
                   context,
                   explicit: false,
                   cancelled,
+                  ...(reviewStartPending !== undefined &&
+                  definition.steps.some((step) => step.executor === 'review')
+                    ? { deferred: reviewStartPending }
+                    : {}),
                   dedupeKey,
                   create: (selection, createCancelled) =>
                     startRunForUnlocked(
@@ -11288,12 +11373,27 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
       },
       startRun: async (definition, _at, selection) => {
         const sessionId = String(agent.session.id)
-        // The turn was captured at tool entry before authentication: a later
-        // turn must not decide this call's cancellation state.
-        const cancelled = (): boolean =>
-          entrySignal?.aborted === true || turnCancelled(sessionId, entryTurn)
-        await recoverIfNeeded(workspace)
         const reviewStep = definition.steps.find((step) => step.executor === 'review')
+        // A signal-less model start may outlive its turn's in-memory binding
+        // (a reload clears the maps): bind the journaled open turn before
+        // admission, so a stop recorded during the wait is still seen. With no
+        // turn to bind and the owner executing, the review is left pending.
+        let startTurn = entryTurn
+        let pending: string | undefined
+        if (reviewStep !== undefined && startTurn === undefined && entrySignal === undefined) {
+          startTurn = await journalTurnOf(workspace, sessionId)
+          if (startTurn === undefined && services.agents.get(sessionId)?.status === 'running') {
+            pending = REVIEW_START_DEFERRED_REASON
+          }
+        }
+        // The turn and session lifecycle were captured at tool entry: a later
+        // turn, or a disposal followed by a recreated agent, must not decide
+        // this call's cancellation state.
+        const cancelled = (): boolean =>
+          entrySignal?.aborted === true ||
+          sessionGeneration(sessionId) !== sessionGenerationAtEntry ||
+          turnCancelled(sessionId, startTurn)
+        await recoverIfNeeded(workspace)
         let context: Readonly<Record<string, unknown>> = {}
         if (reviewStep === undefined) {
           if (
@@ -11448,6 +11548,7 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
                 context,
                 explicit: true,
                 cancelled,
+                ...(pending === undefined ? {} : { deferred: pending }),
                 create: (selection, createCancelled) =>
                   startRunForUnlocked(
                     workspace,
@@ -11466,6 +11567,8 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
                 run = started.run
               } else if (started.kind === 'stopped') {
                 throw new Error('the review start was stopped by the user')
+              } else if (started.kind === 'deferred') {
+                throw new Error(started.reason)
               } else if (started.kind === 'overflow') {
                 throw new Error(
                   `section "${String(context.section)}" of change "${String(context.name)}" is over the ${String(MAX_CONTEXT_BYTES)}-byte context limit; split the section or review tasks individually`,
@@ -11501,7 +11604,7 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
             auth,
             legacyState.installed,
             legacyState.enabled,
-            entryTurn ?? 1,
+            startTurn ?? 1,
             undefined,
             undefined,
             undefined,
