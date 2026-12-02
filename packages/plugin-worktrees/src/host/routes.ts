@@ -1339,23 +1339,50 @@ export function createWorktreeRoutes(host: WorktreeRoutesHost): FetchRoute[] {
               },
             )
           }
-          // The bounded status inventory after the final hash proves that no
-          // path appeared during it; the removal is bound to that complete set.
-          if (host.readStatus === undefined) {
-            return errorResponse(
-              409,
-              'The Host cannot verify the final inventory, so removal is refused',
-            )
-          }
-          const lastStatus = await host.readStatus(finalRead.facts.checkout.path)
+          // One final complete read after the fingerprint proves both the path
+          // inventory and the containment set; a child checkout registered under
+          // an ignored directory is invisible to a status-only read.
+          const lastRead = await host.readCandidate(
+            workspace,
+            planned.path,
+            enrolledDir,
+            enrolledId,
+          )
           if (
-            !lastStatus.complete ||
-            statusKey(lastStatus.changed) !== statusKey(finalRead.facts.changed)
+            lastRead === undefined ||
+            lastRead.changedReason !== undefined ||
+            !lastRead.facts.statusComplete ||
+            statusKey(lastRead.facts.changed) !== statusKey(finalRead.facts.changed) ||
+            lastRead.facts.checkout.head !== finalRead.facts.checkout.head ||
+            (lastRead.facts.checkout.branch ?? '') !== (finalRead.facts.checkout.branch ?? '') ||
+            (lastRead.facts.checkout.locked ?? '') !== (finalRead.facts.checkout.locked ?? '')
           ) {
             return errorResponse(
               409,
               'The worktree changed after the confirmation; review the refreshed details.',
-              await refreshedDetail(finalRead, host, workspace),
+              lastRead === undefined ? {} : await refreshedDetail(lastRead, host, workspace),
+            )
+          }
+          const lastRow = planCandidate(lastRead.facts, lastRead.identity, host, 0)
+          const lastAttempt = await confirmationAttempt(
+            lastRow,
+            lastRead.facts,
+            lastRead.identity.baseCommit,
+            host.git ?? {},
+          )
+          if (
+            lastAttempt.confirmation === undefined ||
+            lastAttempt.confirmation.fingerprint !== fingerprint
+          ) {
+            return errorResponse(
+              409,
+              'The worktree changed after the confirmation; review the refreshed details.',
+              {
+                ...(lastAttempt.confirmation === undefined
+                  ? {}
+                  : { confirmation: lastAttempt.confirmation }),
+                detail: await detailOf(lastRow, lastRead.facts, lastRead.identity.baseCommit),
+              },
             )
           }
           // No await may follow this synchronous live count before the removal.
