@@ -14826,17 +14826,19 @@ describe('public review start through the workflows tool', () => {
       'utf8',
     )
     try {
+      // A tool result with no execution signal cannot prove a live turn: the
+      // journaled turn alone must leave the attempt pending.
       await host.emit(
         'tools/result',
-        {
-          agent: host.agent,
-          callId: 'call-1',
-          name: 'read',
-          arguments: {},
-          signal: new AbortController().signal,
-        },
+        { agent: host.agent, callId: 'call-0', name: 'read', arguments: {} },
         { isError: false, content: [{ type: 'text', text: 'ok' }] },
       )
+      expect(stub.prompts).toHaveLength(0)
+      expect(
+        (await seeded.runs.readAuthenticatedRun(dir, seeded.id, seeded.auth as never))?.status,
+      ).toBe('interrupted')
+      // The next live owner event adopts the same run exactly once.
+      await ownerPreStep(host)
       await waitFor(async () =>
         stub.prompts.some((prompt) => prompt.includes('review:auth:section:1')),
       )

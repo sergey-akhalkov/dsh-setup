@@ -79,6 +79,7 @@ function interrupted(): WorkflowRun {
   return setRunStatus(
     createRun({
       definition: 'task-review',
+      definitionVersion: 1,
       trigger: 'turn.stopping',
       session: 'session-2',
       workspace: '/workspace',
@@ -98,6 +99,7 @@ function sectionInterrupted(): WorkflowRun {
   return setRunStatus(
     createRun({
       definition: 'task-review',
+      definitionVersion: 1,
       trigger: 'turn.stopping',
       session: 'session-foreign',
       workspace: '/workspace',
@@ -178,6 +180,7 @@ function wholeInterrupted(reviewKey: string | undefined, phase: string): Workflo
   return setRunStatus(
     createRun({
       definition: 'spec-review',
+      definitionVersion: 1,
       trigger: 'turn.stopping',
       session: 'session-2',
       workspace: '/workspace',
@@ -270,6 +273,16 @@ describe('restart supersede', () => {
     expect(state.writes[0]?.reason).toBe(RESTART_SUPERSEDE_REASON)
   })
 
+  it('keeps a predecessor of another definition version resumable', async () => {
+    const run = interrupted()
+    const state = harness(run)
+    // A changed definition version may have carried another rule identity:
+    // destructive cleanup is limited to the same version.
+    await supersedeInterruptedReviews(state.deps, { ...INPUT, definitionVersion: 2 })
+    expect(state.writes).toEqual([])
+    expect(state.current.status).toBe('interrupted')
+  })
+
   it('keeps a predecessor interrupted when the fresh round is stopped', async () => {
     const state = harness(interrupted())
     await supersedeInterruptedReviews(state.deps, { ...INPUT, cancelled: () => true })
@@ -282,6 +295,7 @@ describe('restart supersede', () => {
     const run = setRunStatus(
       createRun({
         definition: 'foreign-review',
+        definitionVersion: 1,
         trigger: 'turn.stopping',
         session: 'session-foreign',
         workspace: '/workspace',

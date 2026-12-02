@@ -4735,11 +4735,10 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
     if (page === undefined) return undefined
     for (let index = page.records.length - 1; index >= 0; index -= 1) {
       const record = page.records[index]
-      const turn = record?.turn
-      if (typeof turn !== 'number') continue
-      // A finished turn's close record is the last word for that turn: only a
-      // turn whose latest record is not its close is still live.
-      return record?.kind === 'agent/turn-stopping' ? undefined : turn
+      // Only a turn boundary proves liveness: observational records (a file
+      // change stamped with the last turn) must not authorize adoption.
+      if (record?.kind !== 'agent/pre-step' && record?.kind !== 'agent/turn-stopping') continue
+      return record.kind === 'agent/turn-stopping' ? undefined : record.turn
     }
     return undefined
   }
@@ -6184,6 +6183,8 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
     // One winner per unit: the newest resumable round carries the review; an
     // older interrupted round of the same unit is left for the queue.
     const adoptedUnits = new Set<string>()
+    // A failed settlement leaves the session eligible for the next owner event.
+    let incomplete = false
     for (const run of runs) {
       if (signal?.aborted ?? false) break
       if (adoptionAttempts.has(run.id)) continue
@@ -6204,7 +6205,7 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
         !activeChanges.has(changeName) &&
         archivedChanges.has(changeName)
       ) {
-        adoptionAttempts.add(run.id)
+        let settledOk = false
         await withRunLock(run.id, async () => {
           // A stop during the lock wait must not write: the run stays as it is.
           if (aborted()) return
@@ -6223,9 +6224,15 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
             if (published) await writeCommit(workspace, current, auth).catch(() => undefined)
             return
           }
-          // A cancelled run releases every accepted trigger identity.
+          // A rejected write keeps the run interrupted and its keys claimed.
+          if (!published) return
+          // A cancelled run releases every accepted trigger identity, only after
+          // the cancellation actually committed.
           forgetSettledTriggerKey(seen, settled)
+          settledOk = true
         }).catch(() => undefined)
+        if (settledOk) adoptionAttempts.add(run.id)
+        else incomplete = true
         continue
       }
       const unitKey = reviewKeyOfContext(step, run.context)
@@ -6290,8 +6297,8 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
       }
     }
     // Mark the session scanned only after every candidate was considered: a
-    // stop mid-scan leaves the untouched runs for the next live owner event.
-    if (!aborted()) adoptionScannedSessions.add(scanKey)
+    // stop mid-scan or a failed settlement leaves the attempt for the next event.
+    if (!aborted() && !incomplete) adoptionScannedSessions.add(scanKey)
   }
   /**
    * The read-time review-step liveness for the status surface: live while the
@@ -7039,8 +7046,16 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
               listRuns: () => listAuthenticatedRuns(workspace, auth),
               readRun: (runId) => readAuthenticatedRun(workspace, runId, auth),
               withRunLock: (runId, action) => withRunLock(runId, action),
-              writeRun: async (run) => {
-                await writeCommit(workspace, run, auth, aborted)
+              writeRun: async (run, prior) => {
+                const published = await writeCommit(workspace, run, auth, aborted).catch(
+                  () => false,
+                )
+                if (!published) return
+                if (aborted()) {
+                  // A stop that raced the rename restores the interrupted state.
+                  await writeCommit(workspace, prior, auth).catch(() => undefined)
+                  return
+                }
                 // The cancelled predecessor leaves its session immediately:
                 // its accepted identities must not keep suppressing a replay.
                 const accepted = new Set<string>(run.triggerKeys ?? [])

@@ -199,6 +199,10 @@ export async function supersedeInterruptedReviews(deps, input) {
     const sameUnit = (run, definition, step) => {
         if (run.definition.id !== input.definitionId)
             return false;
+        // A predecessor created by another definition version may have carried a
+        // different rule identity: destructive cleanup needs the same version.
+        if (run.definition.version !== input.definitionVersion)
+            return false;
         if (reviewIdentityOf(definition, step) !== input.rule)
             return false;
         const key = reviewKeyOfRun(run, step, input.definitionVersion);
@@ -258,7 +262,7 @@ export async function supersedeInterruptedReviews(deps, input) {
             if (!sameUnit(current, definition, step))
                 return;
             const settled = setRunStatus(settleStep(current, step.id, 'cancelled', { at, reason: RESTART_SUPERSEDE_REASON }), 'cancelled', at, RESTART_SUPERSEDE_REASON);
-            await deps.writeRun(settled);
+            await deps.writeRun(settled, current);
         })
             .catch(() => undefined);
     }

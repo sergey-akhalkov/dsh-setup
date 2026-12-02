@@ -242,7 +242,7 @@ export interface RestartSupersedeDeps {
   readonly listRuns: () => Promise<readonly WorkflowRun[]>
   readonly readRun: (runId: string) => Promise<WorkflowRun | undefined>
   readonly withRunLock: <T>(runId: string, action: () => Promise<T>) => Promise<T>
-  readonly writeRun: (run: WorkflowRun) => Promise<void>
+  readonly writeRun: (run: WorkflowRun, prior: WorkflowRun) => Promise<void>
   readonly now: () => number
 }
 
@@ -279,6 +279,9 @@ export async function supersedeInterruptedReviews(
    */
   const sameUnit = (run: WorkflowRun, definition: Definition, step: Step): boolean => {
     if (run.definition.id !== input.definitionId) return false
+    // A predecessor created by another definition version may have carried a
+    // different rule identity: destructive cleanup needs the same version.
+    if (run.definition.version !== input.definitionVersion) return false
     if (reviewIdentityOf(definition, step) !== input.rule) return false
     const key = reviewKeyOfRun(run, step, input.definitionVersion)
     // A verifiable key is the final decision: a task that moved to another unit
@@ -332,7 +335,7 @@ export async function supersedeInterruptedReviews(
           at,
           RESTART_SUPERSEDE_REASON,
         )
-        await deps.writeRun(settled)
+        await deps.writeRun(settled, current)
       })
       .catch(() => undefined)
   }

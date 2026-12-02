@@ -78,7 +78,7 @@ export interface RestartSupersedeDeps {
     readonly listRuns: () => Promise<readonly WorkflowRun[]>;
     readonly readRun: (runId: string) => Promise<WorkflowRun | undefined>;
     readonly withRunLock: <T>(runId: string, action: () => Promise<T>) => Promise<T>;
-    readonly writeRun: (run: WorkflowRun) => Promise<void>;
+    readonly writeRun: (run: WorkflowRun, prior: WorkflowRun) => Promise<void>;
     readonly now: () => number;
 }
 export interface RestartSupersedeInput {
