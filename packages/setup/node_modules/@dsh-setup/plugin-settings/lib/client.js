@@ -1044,7 +1044,7 @@ window.__ModuleLoader__.load({
         );
       } else if (field.kind === "choice") {
         const choices = field.choices ?? [];
-        const selected = choices.findIndex((choice) => choice === current);
+        const selected = choices.indexOf(current);
         control = /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { className: "dsh-setup-control", children: [
           /* @__PURE__ */ (0, import_jsx_runtime.jsx)("label", { htmlFor: id, title: field.description, children: field.label }),
           /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(
