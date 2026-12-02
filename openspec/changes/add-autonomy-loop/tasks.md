@@ -40,6 +40,12 @@ shared `resource:merge-gate`.
 - [x] 5.3 Update `docs/plugins.md`, the plugin README, and the composition docs with the new defaults and records; verify every documented command runs as written.
 - [ ] 5.4 Run the full gate (`pnpm check`, `pnpm validate:composition`, `pnpm gen:check`, `pnpm validate:repo`) and fix the failures before the change is ready for review.
 
+  Gate result (2026-12-03): typecheck, lint, build, gen:check (844), validate:composition (20 ok) and
+  validate:repo (1886 files) are green; the full test suite reached 5475 passed / 2 failed / 16 skipped
+  (265 files) in five runs. The two remaining failures are real-timer flakes in
+  packages/plugin-workflows/test/host-wiring.test.ts owned by other in-flight changes; both pass in
+  isolation and none touches this change. 5.4 stays unchecked until the shared suite is green.
+
 Workflow follow-up (untracked):
 
 - Run the task-review and spec-review gates for every checked task before archiving.
