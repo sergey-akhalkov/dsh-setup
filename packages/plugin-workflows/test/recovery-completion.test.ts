@@ -8,6 +8,7 @@ import { currentSpecDigest } from '../src/host/evidence.ts'
 import { HostAuth } from '../src/host/host-auth.ts'
 import { apply } from '../src/host/index.ts'
 import { definitionsRegistry } from '../src/host/registry.ts'
+import { recoverRuns } from '../src/host/resume.ts'
 import {
   createRun,
   readAuthenticatedRun,
@@ -1444,5 +1445,39 @@ describe('task review completion recovery', () => {
     expect(settled?.status).toBe('completed')
     expect(settled?.steps.map((step) => step.state)).toEqual(['done', 'done'])
     expect(settled?.session).toBe(CRASHED_SESSION)
+  })
+})
+
+describe('startup recovery retry', () => {
+  it('touches only the runs whose write failed', async () => {
+    const workspace = await tempWorkspace()
+    const auth = HostAuth.fromKey(Buffer.from(KEY, 'hex'))
+    const make = (session: string): WorkflowRun =>
+      createRun({
+        definition: 'task-review',
+        trigger: 'fs.change',
+        session,
+        workspace,
+        context: {
+          name: 'auth',
+          taskId: TASK_ID,
+          section: '1',
+          sectionTitle: '1. Engine',
+          taskIds: [TASK_ID],
+        },
+        steps: ['review', 'complete-review'],
+        now: 1_000,
+      })
+    const failedRun = make('session-a')
+    const resumedRun = make('session-b')
+    await writeRun(workspace, failedRun, auth)
+    await writeRun(workspace, resumedRun, auth)
+    // The retry pass names only the failed id: the run that resumed since must
+    // never be re-interrupted by a workspace-wide scan.
+    const result = await recoverRuns(workspace, auth, 2_000, undefined, new Set([failedRun.id]))
+    expect(result.recovered).toContain(failedRun.id)
+    expect(result.skipped).toContain(resumedRun.id)
+    expect((await readAuthenticatedRun(workspace, failedRun.id, auth))?.status).toBe('interrupted')
+    expect((await readAuthenticatedRun(workspace, resumedRun.id, auth))?.status).toBe('running')
   })
 })

@@ -10,13 +10,19 @@ export const INTERRUPTED_REASON = 'the host process ended while this run was unf
  * Mark every authenticated running or blocked run as interrupted, unless a
  * reconciliation proves its authoritative record already settled it.
  */
-export async function recoverRuns(workspace, auth, now = Date.now(), reconcile) {
+export async function recoverRuns(workspace, auth, now = Date.now(), reconcile, only) {
     const recovered = [];
     const reconciled = [];
     const skipped = [];
     const failed = [];
     const publish = async (run) => writeRun(workspace, run, auth).then(() => true, () => false);
     for (const run of await listAuthenticatedRuns(workspace, auth)) {
+        // A retry pass touches only the runs whose earlier write failed: a run that
+        // resumed since the failure must never be re-interrupted.
+        if (only !== undefined && !only.has(run.id)) {
+            skipped.push(run.id);
+            continue;
+        }
         if (run.status !== 'running' && run.status !== 'blocked') {
             skipped.push(run.id);
             continue;

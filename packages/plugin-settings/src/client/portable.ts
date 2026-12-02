@@ -175,7 +175,10 @@ export function exportDocument(view: SettingsView): ExportResult {
     version: EXPORT_VERSION,
     settings: Object.freeze(settings),
   })
-  const text = `${JSON.stringify(document, null, 2)}\n`
+  // Concatenation, not a template literal: the client build prefixes every
+  // non-empty line, including an in-literal continuation, which would leave
+  // trailing spaces after the final newline in the exported file.
+  const text = JSON.stringify(document, null, 2) + '\n'
   return {
     document,
     text,

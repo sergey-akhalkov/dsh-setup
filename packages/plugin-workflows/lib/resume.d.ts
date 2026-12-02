@@ -25,7 +25,7 @@ export type RecoverReconcile = (run: WorkflowRun) => Promise<WorkflowRun | undef
  * Mark every authenticated running or blocked run as interrupted, unless a
  * reconciliation proves its authoritative record already settled it.
  */
-export declare function recoverRuns(workspace: string, auth: HostAuth, now?: number, reconcile?: RecoverReconcile): Promise<RecoverResult>;
+export declare function recoverRuns(workspace: string, auth: HostAuth, now?: number, reconcile?: RecoverReconcile, only?: ReadonlySet<string>): Promise<RecoverResult>;
 /** The first step still open or blocked; the step resume re-evaluates. */
 export declare function pendingStep(run: WorkflowRun): string | undefined;
 export interface ResumeResult {

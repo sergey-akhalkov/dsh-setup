@@ -42,6 +42,7 @@ export async function recoverRuns(
   auth: HostAuth,
   now = Date.now(),
   reconcile?: RecoverReconcile,
+  only?: ReadonlySet<string>,
 ): Promise<RecoverResult> {
   const recovered: string[] = []
   const reconciled: string[] = []
@@ -53,6 +54,12 @@ export async function recoverRuns(
       () => false,
     )
   for (const run of await listAuthenticatedRuns(workspace, auth)) {
+    // A retry pass touches only the runs whose earlier write failed: a run that
+    // resumed since the failure must never be re-interrupted.
+    if (only !== undefined && !only.has(run.id)) {
+      skipped.push(run.id)
+      continue
+    }
     if (run.status !== 'running' && run.status !== 'blocked') {
       skipped.push(run.id)
       continue

@@ -2849,6 +2849,9 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
   }
   /** Mark unfinished runs from a previous process interrupted, never completed. */
   const recoveries = new Map<string, Promise<void>>()
+  // Runs whose recovery write failed: a retry pass touches only these ids, so a
+  // run that resumed since the failure is never re-interrupted.
+  const failedRecoveries = new Map<string, Set<string>>()
   /** One startup recovery per workspace; later agents must not re-interrupt live runs. */
   const recoverIfNeeded = (workspace: string): Promise<void> => {
     const existing = recoveries.get(workspace)
@@ -2858,8 +2861,13 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
         if ((await storedRuns(workspace)).length === 0 || pluginDisposed) return
         const auth = await ensureAuth()
         if (auth === undefined || pluginDisposed) return
-        const result = await recoverRuns(workspace, auth, journal.time(), (run) =>
-          reconcileRecoveredRun(workspace, run),
+        const retry = failedRecoveries.get(workspace)
+        const result = await recoverRuns(
+          workspace,
+          auth,
+          journal.time(),
+          (run) => reconcileRecoveredRun(workspace, run),
+          retry,
         )
         if (result.recovered.length > 0) {
           console.error(
@@ -2872,13 +2880,15 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
           )
         }
         if (result.failed.length > 0) {
-          // A rejected write must not end the workspace's one recovery: drop
-          // the cache so the next event retries the remaining runs and keep the
-          // failure visible instead of silently leaving them running.
+          // Retry only the runs whose own write failed; a run that resumed in
+          // the meantime must not be re-interrupted by a workspace-wide pass.
+          failedRecoveries.set(workspace, new Set(result.failed))
           recoveries.delete(workspace)
           console.error(
-            `workflows: ${String(result.failed.length)} run(s) failed to recover; the next event retries them`,
+            `workflows: ${String(result.failed.length)} run(s) failed to recover (${result.failed.join(', ')}); the next event retries only them`,
           )
+        } else {
+          failedRecoveries.delete(workspace)
         }
         if (!pluginDisposed) {
           // Retention runs at boot, before the next session adds history.

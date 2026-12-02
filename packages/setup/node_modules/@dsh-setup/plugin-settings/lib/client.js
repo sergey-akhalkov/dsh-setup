@@ -575,8 +575,7 @@ window.__ModuleLoader__.load({
         version: EXPORT_VERSION,
         settings: Object.freeze(settings)
       });
-      const text = `${JSON.stringify(document2, null, 2)}
-    `;
+      const text = JSON.stringify(document2, null, 2) + "\n";
       return {
         document: document2,
         text,
