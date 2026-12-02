@@ -1394,3 +1394,5 @@ The dd-worktree-cleanup change rebuilt the Worktrees panel around disk size, a 
 The ix-review-autostart change (active, parked 2026-12-02) makes plan and docs edits stop dispatching review runs unless review autostart allows them: the plugin default is true and the shipped setup default is false, the watcher and close paths share one admission and one sizing rule, and whole-scope rows bind the digest the gate uses. Its 18 tasks are checked and merged, but the change stays unarchived: section 3 record keeps one open P0 (a live integration review at an older digest can let a turn close) plus the deferred P1 list in its issues.md; the naive fix broke legitimate admission cases and was reverted, so the digest-coverage comparison needs a dedicated design pass.
 
 The parked ix-review-autostart change keeps its worktree clean and its 18 checked tasks merged; a new section 3 round and the integration round run on the same tree while the digest-coverage P0 waits for its design pass.
+
+The parked ix-review-autostart change runs its final spec round against the same merged tree; the digest-coverage P0 remains the only design-level blocker in its issues.md.
