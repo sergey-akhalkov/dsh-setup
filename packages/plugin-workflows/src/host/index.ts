@@ -8843,12 +8843,8 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
             definition.steps.some((step) => step.executor === 'review'),
           )
         ) {
-          const liveTurnAtEntry = turns.get(sessionId)
           entryTurn = await journalTurnOf(workspace, sessionId)
-          // A turn change or a stop observed while the journal was read makes
-          // the resolved turn unreliable, and an unbound start never dispatches.
-          if (turns.get(sessionId) !== liveTurnAtEntry || entryTurn === undefined) {
-            entryTurn = undefined
+          if (entryTurn === undefined && services.agents.get(sessionId)?.status === 'running') {
             reviewStartPending = REVIEW_START_DEFERRED_REASON
           }
         }
@@ -11385,14 +11381,8 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
         let startTurn = entryTurn
         let pending: string | undefined
         if (reviewStep !== undefined && startTurn === undefined && entrySignal === undefined) {
-          const liveTurnAtEntry = turns.get(sessionId)
           startTurn = await journalTurnOf(workspace, sessionId)
-          // A turn change or a stop observed while the journal was read makes
-          // the resolved turn unreliable: leave the review for the next event.
-          // An unbound start never dispatches, whether the owner reads running
-          // or idle; only a watcher event keeps its idle exception.
-          if (turns.get(sessionId) !== liveTurnAtEntry || startTurn === undefined) {
-            startTurn = undefined
+          if (startTurn === undefined && services.agents.get(sessionId)?.status === 'running') {
             pending = REVIEW_START_DEFERRED_REASON
           }
         }
