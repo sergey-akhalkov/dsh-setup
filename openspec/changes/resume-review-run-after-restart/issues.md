@@ -7,10 +7,13 @@
   (b) one rejected `writeRun` exits the startup `recoverRuns` loop, so later runs stay `running` and
   adoption cannot see them. The whole-spec and integration PASS records apply to the plan and code
   state they reviewed, not to a later tree.
-- **Watcher turn recovery (fixed).** A reload clears the in-memory turn map, so the watcher now
-  recovers the open turn boundary from the durable journal before queueing a change event. The
-  queued start carries that turn's stop state, and an idle external edit still triggers its review as
-  before (no open boundary means no cancellation). Covered by the full host-wiring suite.
+- **Watcher turn recovery (fixed).** A reload clears the in-memory turn map while a turn may still
+  be open. The watcher now recovers the boundary from the durable journal for attribution only and
+  defers its queued dispatch when that is the only evidence of the turn: the edit is journaled, the
+  unit stays due, and its trigger key stays unconsumed until an owner event supplies live cancellation
+  state. An idle external edit has no open boundary and keeps the ordinary start/resume path. The
+  journal-derived turn is never written into the live turn map, so it cannot let a signal-less tool
+  result adopt. Covered by host-wiring 266/266 and the affected suites.
 
 - **Gate state after the identity upgrade.** The whole-spec and integration reviews hold PASS records
   on the current plan and code; the task section review is the remaining gate. The only open P0 is the

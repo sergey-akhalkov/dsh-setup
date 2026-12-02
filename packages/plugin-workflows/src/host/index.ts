@@ -4351,10 +4351,12 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
         const session = activeSession.get(workspace)
         if (session === undefined) return
         // A reload clears the in-memory turn map while a turn may still be
-        // open: recover its boundary from the durable journal so the queued
-        // start is bound to that turn's stop state.
-        const turn = turns.get(session) ?? (await journalTurnOf(workspace, session))
-        if (turn !== undefined && turns.get(session) === undefined) turns.set(session, turn)
+        // open: recover its boundary from the durable journal for attribution
+        // only. Without a live signal in this process the queued dispatch
+        // waits for the next owner event; an idle external edit has no open
+        // boundary and keeps its auto-start.
+        const liveTurn = turns.get(session)
+        const turn = liveTurn ?? (await journalTurnOf(workspace, session))
         const summary = `${event.change} ${event.path}`
         record(
           workspace,
