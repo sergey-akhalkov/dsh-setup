@@ -1,0 +1,51 @@
+Gate record for task 6.1, lane revision `lane-add-dependencies-dashboard`, 2026-12-02.
+
+`pnpm validate` (one run, after the docs/openspec-status.md formatter fix): exit 1 at `pnpm check`
+because `pnpm test` failed. The remaining validators were run individually afterwards.
+
+Full validate run summaries:
+
+  typecheck:            clean
+  lint:                 28 warnings, 74 infos, 0 errors
+  build:                27 workspace packages, 8 client bundles
+  test:                 4 failed files, 261 passed (265); 6 failed, 5471 passed, 16 skipped (5493)
+                        duration 815.75 s
+  gen:check:            844 generated files match (27 plugins)
+  validate:repo:        1886 files scanned, 27 plugin packages, AGENTS.md 15980/16000, no problems
+  validate:composition: setup bundle composes on DSH 0.2.2-rc.2
+  validate:installer:   install.ps1 enables the setup on DSH 0.2.2-rc.2
+
+Full-suite failures (all packages/plugin-workflows, outside this change):
+
+  host-wiring.test.ts      "run admission at capacity > suppresses a new run when open runs reach
+                            maxRuns" -- host did not settle in time
+  host-wiring.test.ts      "configured maxRuns > starts a review at the run limit and still
+                            suppresses a non-review run" -- host did not settle in time
+  journal.test.ts          "publishes workspace health on boot and on every event" -- journal did
+                            not settle in time
+  recovery-completion.test.ts  "does not reuse a stored blocked step for a discarded-input ERROR"
+                            -- host did not settle in time
+  review-host.test.ts      "reopens the covered section tasks on a section FINDINGS" -- host did
+                            not settle in time
+  review-host.test.ts      "supersedes a verdict-less interrupted round with one fresh reviewer"
+                            -- expected 'interrupted' to be 'cancelled'
+
+Isolated reruns:
+
+  gen:check                                    0
+  validate:repo                                0
+  validate:composition                         0
+  validate:installer                           0
+  vitest journal.test.ts (file)                1  (same health test, 20 s timeout)
+  vitest journal.test.ts -t "<health test>"    0  (1 passed, 30 skipped)
+  vitest journal.test.ts (file, second run)    0  (31 passed, 3.64 s)
+  vitest recovery-completion.test.ts (file)    0  (23 passed)
+  vitest host-wiring.test.ts -t "<maxRuns>"    0
+  vitest host-wiring.test.ts -t "<review cap>" 0
+  vitest review-host.test.ts -t "<reopens>"    0
+  vitest review-host.test.ts -t "<supersedes>" 1  (same assertion; known repo-wide failure
+                                                  recorded in docs/openspec-status.md)
+
+The lane's own suites passed in the full run:
+  packages/plugin-dependencies/test            11 files, 174 tests
+  scripts/test/dependencies.test.ts            40 tests (74.9 s)

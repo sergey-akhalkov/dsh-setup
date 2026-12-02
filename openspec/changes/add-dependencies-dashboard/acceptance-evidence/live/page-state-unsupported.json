@@ -1,0 +1,146 @@
+{
+  "header": "Dependencies\n\nReview the setup's upstream pins and hand one ordered update plan to the current session. Nothing is installed here.\n\nLast check: 2 дек. 2026 г., 23:14\n\nCheck now",
+  "label": "Dependencies · 7 updates",
+  "banners": [
+    "The latest attempt did not complete; affected rows report could not check.",
+    "Could not check 5 rows. Retry when their sources are reachable."
+  ],
+  "groups": [
+    {
+      "heading": "UPDATES READY\n7",
+      "rows": [
+        {
+          "state": "update",
+          "shape": "release",
+          "text": "Select OpenSpec CLI for the update plan OpenSpec CLI openspec-cli Pinned 1.15.0 → Plan target 1.17.0 Latest 2.2.0 Machine: installed at <path> Update available"
+        },
+        {
+          "state": "update",
+          "shape": "release",
+          "text": "Select Hindsight coding agents for the update plan Hindsight coding agents hindsight-package Pinned 0.8.2 → Plan target 0.9.1 Update available"
+        },
+        {
+          "state": "update",
+          "shape": "release",
+          "text": "Select hindsight-embed tool for the update plan hindsight-embed tool hindsight-embed Pinned 1.1.0 → Plan target 1.3.1 Machine: installed at <path> Update available"
+        },
+        {
+          "state": "update",
+          "shape": "release",
+          "text": "Select MCP client SDK for the update plan MCP client SDK mcp-client Pinned 2.2.0 → Plan target 2.4.0 Update available"
+        },
+        {
+          "state": "update",
+          "shape": "release",
+          "text": "Select Codex CLI for the update plan Codex CLI openai-codex Pinned 0.170.0 → Plan target 0.173.0 Latest 0.175.0-alpha.9-win32-x64 Update available"
+        },
+        {
+          "state": "update",
+          "shape": "fork",
+          "text": "Select subagent-codex fork for the update plan subagent-codex fork codex-fork Pinned 0.2.1-rc.3 → Plan target 0.2.3-alpha.3 Update available"
+        },
+        {
+          "state": "update",
+          "shape": "release",
+          "text": "Select pnpm for the update plan pnpm pnpm Pinned 11.28.5 → Plan target 11.29.0 Latest 12.26.0 Update available"
+        }
+      ]
+    },
+    {
+      "heading": "UP TO DATE\n5",
+      "rows": [
+        {
+          "state": "current",
+          "shape": "release",
+          "text": "fflate fflate Pinned 0.8.3 Not selectable: it has no target Current"
+        },
+        {
+          "state": "current",
+          "shape": "range",
+          "text": "Node.js node Running 24.21.0 Latest 27.0.0-alpha.0.2.0 Not selectable: a runtime window is reported, not updated Current"
+        },
+        {
+          "state": "installed",
+          "shape": "presence",
+          "text": "uv uv Not selectable: a command is reported, not selected Installed"
+        },
+        {
+          "state": "installed",
+          "shape": "presence",
+          "text": "Nuphus MCP nuphus-mcp Not selectable: a command is reported, not selected Installed"
+        },
+        {
+          "state": "installed",
+          "shape": "presence",
+          "text": "rtk rtk Not selectable: a command is reported, not selected Installed"
+        }
+      ]
+    },
+    {
+      "heading": "NEEDS ATTENTION\n6",
+      "rows": [
+        {
+          "state": "decision",
+          "shape": "release",
+          "text": "yaml yaml Pinned 2.9.1 Latest 3.0.0-2 Not selectable: a decision is required before it can be selected Needs a decision"
+        },
+        {
+          "state": "decision",
+          "shape": "release",
+          "text": "Schemastery schemastery Pinned 3.18.5 Latest 3.20.0-alpha.2 Not selectable: a decision is required before it can be selected Needs a decision"
+        },
+        {
+          "state": "decision",
+          "shape": "release",
+          "text": "serena-agent serena-agent Pinned 1.7.0 Latest 2.1.0 Not selectable: a decision is required before it can be selected Needs a decision"
+        },
+        {
+          "state": "needs-attention",
+          "shape": "range",
+          "text": "DeepSeek Harness dsh-engine Running 0.3.0 Latest unavailable Not selectable: a runtime window is reported, not updated Needs attention"
+        },
+        {
+          "state": "not-installed",
+          "shape": "presence",
+          "text": "Playwright playwright Not selectable: a command is reported, not selected Not installed"
+        },
+        {
+          "state": "not-installed",
+          "shape": "presence",
+          "text": "ffmpeg ffmpeg Not selectable: a command is reported, not selected Not installed"
+        }
+      ]
+    },
+    {
+      "heading": "COULD NOT CHECK\n5",
+      "rows": [
+        {
+          "state": "could-not-check",
+          "shape": "release",
+          "text": "OpenSpec assets openspec-assets Pinned 1.15.0 Latest unavailable Not selectable: the row could not be checked Could not check"
+        },
+        {
+          "state": "could-not-check",
+          "shape": "release",
+          "text": "Ponytail prompt ponytail-assets Pinned 5.3.2 Latest unavailable Not selectable: the row could not be checked Could not check"
+        },
+        {
+          "state": "could-not-check",
+          "shape": "release",
+          "text": "Answer page renderer answer-page-assets Pinned 0.5.10 Latest unavailable Not selectable: the row could not be checked Could not check"
+        },
+        {
+          "state": "could-not-check",
+          "shape": "commit",
+          "text": "huashu-design bundle huashu-design Pinned 937113133ae446a69ea19d4ceed6cbd2ed3c7735 Latest unavailable Not selectable: the row could not be checked Could not check"
+        },
+        {
+          "state": "could-not-check",
+          "shape": "presence",
+          "text": "Python python Not selectable: a command is reported, not selected Could not check"
+        }
+      ]
+    }
+  ],
+  "footer": "7 selected\n\nNo live session is open. Open a session, then hand the plan to it.\n\nSelect all eligible\nReview and hand off 7 updates"
+}
