@@ -1,0 +1,16 @@
+{
+  "rule": "task-review",
+  "change": "add-worktree-cleanup",
+  "scope": "task",
+  "taskId": "956fe841cb428ee3",
+  "digest": "5cdc9059bacd62808f498d840b627770ba439c2ea8e4e01d470eeceecd67a0b3",
+  "worktreeDigest": "7c4d3b8d9b0d2a2fa665f17de08d7fe9e0d16e003f8555f536163b987ea9702c",
+  "verdict": "PASS",
+  "findings": [],
+  "target": {
+    "provider": "codex-subagent",
+    "model": "gpt-6.2-astra",
+    "reasoningEffort": "xhigh"
+  },
+  "time": "2026-12-02T16:14:56.591Z"
+}
