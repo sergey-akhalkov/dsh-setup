@@ -1339,7 +1339,12 @@ export class ReviewScheduler {
     async preserveAttemptThread(entry) {
         if (this.host.preserveThreads === undefined)
             return;
-        const sequence = entry.request.prepared.threadSequence ?? 0;
+        const sequence = entry.request.prepared.threadSequence;
+        // An unprovable baseline (a transient durable-map fault at preparation)
+        // skips the merge: a false zero could replace a newer durable thread, and
+        // the verdict itself never depends on the conversation map.
+        if (sequence === undefined)
+            return;
         // A retry of the same run is a distinct settlement even when it resumes the
         // same provider thread: the run id alone is not an attempt identity.
         const settlement = entry.settlementId ?? randomUUID();

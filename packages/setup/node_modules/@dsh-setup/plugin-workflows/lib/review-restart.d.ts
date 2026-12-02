@@ -6,8 +6,7 @@ import { type WorkflowRun } from './runs.js';
  * them cancelled with a bounded reason and publishes no review record. The
  * module takes its store and lock through deps so the capture-then-lock ordering
  * is testable without the host.
- */
-/** The bounded reason a fresh round records when it supersedes a restart. */
+ */ /** The bounded reason a fresh round records when it supersedes a restart. */
 export declare const RESTART_SUPERSEDE_REASON = "superseded by a fresh review round after a host restart";
 /**
  * The stable review key a start selection names. A section run's context
@@ -60,8 +59,10 @@ export interface RestartSupersedeDeps {
 export interface RestartSupersedeInput {
     readonly change: string;
     readonly scope: 'whole' | 'task';
-    readonly phase: string;
     readonly rule: string;
+    /** The loaded definition whose fresh round supersedes: the same store and rule. */
+    readonly definitionId: string;
+    readonly definitionVersion: number;
     /** The stable unit key of the fresh round; a same-section predecessor still matches. */
     readonly unitKey: string;
     readonly taskIds: readonly string[];

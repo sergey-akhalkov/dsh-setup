@@ -9971,6 +9971,7 @@ describe('restart supersede through the fresh round', () => {
       const predecessor = runs.setRunStatus(
         runs.createRun({
           definition: entry.definition,
+          definitionVersion: 1,
           trigger: 'turn.stopping',
           session: 'session-2',
           workspace,
@@ -9985,6 +9986,7 @@ describe('restart supersede through the fresh round', () => {
       await runs.writeRun(workspace, predecessor, auth)
       const fresh = runs.createRun({
         definition: entry.definition,
+        definitionVersion: 1,
         trigger: 'turn.stopping',
         session: 'session-1',
         workspace,
@@ -13646,9 +13648,11 @@ describe('public review start through the workflows tool', () => {
   function reviewerStub(failFirst = false): {
     runtime: unknown
     releases: Array<() => void>
+    prompts: string[]
     state: { fail: boolean }
   } {
     const releases: Array<() => void> = []
+    const prompts: string[] = []
     const state = { fail: failFirst }
     const runtime = {
       getProvider: (provider: string) => (provider === 'codex-subagent' ? {} : undefined),
@@ -13657,6 +13661,7 @@ describe('public review start through the workflows tool', () => {
           throw Object.assign(new Error('the review config is invalid'), { name: 'ConfigError' })
         }
         const instruction = spec.prompt.map((block) => block.text).join('\n')
+        prompts.push(instruction)
         const digest = /- Digest: ([a-f0-9]{64})/u.exec(instruction)?.[1] ?? ''
         const pending = new Promise<void>((resolve) => {
           releases.push(resolve)
@@ -13676,7 +13681,7 @@ describe('public review start through the workflows tool', () => {
         }
       },
     }
-    return { runtime, releases, state }
+    return { runtime, releases, prompts, state }
   }
 
   async function runStart(
@@ -14508,6 +14513,277 @@ describe('public review start through the workflows tool', () => {
       expect(
         stored.filter((entry) => entry.definition.id === 'task-review').map((entry) => entry.id),
       ).toEqual([interrupted.id])
+      // The close must actually dispatch the reviewer: the resume write alone
+      // would satisfy the status checks above with zero provider activations.
+      expect(
+        stub.prompts.filter((prompt) => prompt.includes('review:auth:section:1')),
+      ).toHaveLength(1)
+      for (const release of stub.releases.splice(0)) release()
+    } finally {
+      delete process.env.DSH_WORKFLOWS_HOST_KEY
+    }
+  }, 120_000)
+
+  it('adopts a stranded host-ended review on the owner first live event', async () => {
+    process.env.DSH_WORKFLOWS_HOST_KEY = KEY
+    const dir = await sectionWorkspace('- [x] 1.1 Task\n')
+    const stub = reviewerStub()
+    const host = fakeHost(dir, { subagents: stub.runtime })
+    apply(host.ctx as never, { reviewers: { codex: { provider: 'codex-subagent' } } })
+    await new Promise((resolve) => setTimeout(resolve, 100))
+    const runs = await import('../src/host/runs.ts')
+    const { reviewUnitKey } = await import('../src/host/review.ts')
+    const { sectionRecordId, taskSections } = await import('../src/host/tasks.ts')
+    const auth = (await import('../src/host/host-auth.ts')).HostAuth.fromKey(
+      Buffer.from(KEY, 'hex'),
+    )
+    const tasksPath = '# Tasks\n\n## 1. Engine\n\n- [x] 1.1 Task\n'
+    const rawSection = taskSections(tasksPath).find((entry) => entry.key === '1')
+    if (rawSection === undefined) throw new Error('the fixture section is missing')
+    const interrupted = runs.setRunStatus(
+      runs.createRun({
+        definition: { id: 'task-review', name: 'Task review', version: 1 },
+        trigger: 'turn.stopping',
+        session: 'session-1',
+        workspace: dir,
+        context: {
+          name: 'auth',
+          section: '1',
+          sectionTitle: '1. Engine',
+          taskId: sectionRecordId('1'),
+          taskIds: rawSection.covered.map((task) => task.id),
+        },
+        reviewKey: reviewUnitKey({ change: 'auth', scope: 'task', section: { key: '1' } }),
+        steps: ['review', 'complete-review'],
+        now: 1_000,
+      }),
+      'interrupted',
+      2_000,
+      'the host process ended while this run was unfinished',
+    )
+    try {
+      await runs.writeRun(dir, interrupted, auth)
+      await host.emit(
+        'agent/pre-step',
+        {
+          agent: host.agent,
+          turn: 1,
+          step: 1,
+          messages: [],
+          signal: new AbortController().signal,
+          modelSelection: { provider: 'p', model: 'm' },
+        },
+        async () => ({ kind: 'continue' }),
+      )
+      // Adopted in place and dispatched: one reviewer, no second run.
+      await waitFor(async () =>
+        stub.prompts.some((prompt) => prompt.includes('review:auth:section:1')),
+      )
+      const stored = await runs.listAuthenticatedRuns(dir, auth)
+      expect(
+        stored.filter((entry) => entry.definition.id === 'task-review').map((entry) => entry.id),
+      ).toEqual([interrupted.id])
+      const adoptedRaw = stored.find((entry) => entry.id === interrupted.id)
+      expect(adoptedRaw?.status === 'running' || adoptedRaw?.status === 'blocked').toBe(true)
+      expect(
+        stub.prompts.filter((prompt) => prompt.includes('review:auth:section:1')),
+      ).toHaveLength(1)
+      for (const release of stub.releases.splice(0)) release()
+    } finally {
+      delete process.env.DSH_WORKFLOWS_HOST_KEY
+    }
+  }, 120_000)
+
+  async function seedStrandedReview(
+    dir: string,
+    options: { readonly session?: string; readonly explicit?: boolean } = {},
+  ): Promise<{ id: string; auth: unknown; runs: typeof import('../src/host/runs.ts') }> {
+    const runs = await import('../src/host/runs.ts')
+    const { reviewUnitKey } = await import('../src/host/review.ts')
+    const { sectionRecordId, taskSections } = await import('../src/host/tasks.ts')
+    const { HostAuth } = await import('../src/host/host-auth.ts')
+    const auth = HostAuth.fromKey(Buffer.from(KEY, 'hex'))
+    const tasksPath = '# Tasks\n\n## 1. Engine\n\n- [x] 1.1 Task\n'
+    const rawSection = taskSections(tasksPath).find((entry) => entry.key === '1')
+    if (rawSection === undefined) throw new Error('the fixture section is missing')
+    const run = runs.setRunStatus(
+      runs.createRun({
+        definition: { id: 'task-review', name: 'Task review', version: 1 },
+        trigger: 'turn.stopping',
+        session: options.session ?? 'session-1',
+        workspace: dir,
+        context: {
+          name: 'auth',
+          section: '1',
+          sectionTitle: '1. Engine',
+          taskId: sectionRecordId('1'),
+          taskIds: rawSection.covered.map((task) => task.id),
+          ...(options.explicit === true ? { explicitReview: true } : {}),
+        },
+        reviewKey: reviewUnitKey({ change: 'auth', scope: 'task', section: { key: '1' } }),
+        steps: ['review', 'complete-review'],
+        now: 1_000,
+      }),
+      'interrupted',
+      2_000,
+      'the host process ended while this run was unfinished',
+    )
+    await runs.writeRun(dir, run, auth)
+    return { id: run.id, auth, runs }
+  }
+
+  async function ownerPreStep(host: ReturnType<typeof fakeHost>): Promise<void> {
+    await host.emit(
+      'agent/pre-step',
+      {
+        agent: host.agent,
+        turn: 1,
+        step: 1,
+        messages: [],
+        signal: new AbortController().signal,
+        modelSelection: { provider: 'p', model: 'm' },
+      },
+      async () => ({ kind: 'continue' }),
+    )
+  }
+
+  it("does not adopt another session's stranded review", async () => {
+    process.env.DSH_WORKFLOWS_HOST_KEY = KEY
+    const dir = await sectionWorkspace('- [x] 1.1 Task\n')
+    const stub = reviewerStub()
+    const host = fakeHost(dir, { subagents: stub.runtime })
+    apply(host.ctx as never, { reviewers: { codex: { provider: 'codex-subagent' } } })
+    await new Promise((resolve) => setTimeout(resolve, 100))
+    const seeded = await seedStrandedReview(dir, { session: 'session-other' })
+    try {
+      await ownerPreStep(host)
+      expect(stub.prompts).toHaveLength(0)
+      expect(
+        (await seeded.runs.readAuthenticatedRun(dir, seeded.id, seeded.auth as never))?.status,
+      ).toBe('interrupted')
+    } finally {
+      delete process.env.DSH_WORKFLOWS_HOST_KEY
+    }
+  }, 120_000)
+
+  it('does not adopt an automatic round with autostart disabled', async () => {
+    process.env.DSH_WORKFLOWS_HOST_KEY = KEY
+    const dir = await sectionWorkspace('- [x] 1.1 Task\n')
+    const stub = reviewerStub()
+    const host = fakeHost(dir, { subagents: stub.runtime })
+    apply(host.ctx as never, {
+      reviewers: { codex: { provider: 'codex-subagent' } },
+      reviewAutostart: false,
+    })
+    await new Promise((resolve) => setTimeout(resolve, 100))
+    const seeded = await seedStrandedReview(dir)
+    try {
+      await ownerPreStep(host)
+      expect(stub.prompts).toHaveLength(0)
+      expect(
+        (await seeded.runs.readAuthenticatedRun(dir, seeded.id, seeded.auth as never))?.status,
+      ).toBe('interrupted')
+    } finally {
+      delete process.env.DSH_WORKFLOWS_HOST_KEY
+    }
+  }, 120_000)
+
+  it('adopts an explicit round with autostart disabled', async () => {
+    process.env.DSH_WORKFLOWS_HOST_KEY = KEY
+    const dir = await sectionWorkspace('- [x] 1.1 Task\n')
+    const stub = reviewerStub()
+    const host = fakeHost(dir, { subagents: stub.runtime })
+    apply(host.ctx as never, {
+      reviewers: { codex: { provider: 'codex-subagent' } },
+      reviewAutostart: false,
+    })
+    await new Promise((resolve) => setTimeout(resolve, 100))
+    const seeded = await seedStrandedReview(dir, { explicit: true })
+    try {
+      await ownerPreStep(host)
+      await waitFor(async () =>
+        stub.prompts.some((prompt) => prompt.includes('review:auth:section:1')),
+      )
+      expect(
+        stub.prompts.filter((prompt) => prompt.includes('review:auth:section:1')),
+      ).toHaveLength(1)
+      for (const release of stub.releases.splice(0)) release()
+      const stored = await seeded.runs.readAuthenticatedRun(dir, seeded.id, seeded.auth as never)
+      expect(stored?.status === 'running' || stored?.status === 'blocked').toBe(true)
+    } finally {
+      delete process.env.DSH_WORKFLOWS_HOST_KEY
+    }
+  }, 120_000)
+
+  it('keeps a stranded review interrupted when the owner turn stopped before the close', async () => {
+    process.env.DSH_WORKFLOWS_HOST_KEY = KEY
+    const dir = await sectionWorkspace('- [x] 1.1 Task\n')
+    const stub = reviewerStub()
+    const host = fakeHost(dir, { subagents: stub.runtime })
+    apply(host.ctx as never, { reviewers: { codex: { provider: 'codex-subagent' } } })
+    await new Promise((resolve) => setTimeout(resolve, 100))
+    const runs = await import('../src/host/runs.ts')
+    const { reviewUnitKey } = await import('../src/host/review.ts')
+    const { sectionRecordId, taskSections } = await import('../src/host/tasks.ts')
+    const auth = (await import('../src/host/host-auth.ts')).HostAuth.fromKey(
+      Buffer.from(KEY, 'hex'),
+    )
+    const tasksPath = '# Tasks\n\n## 1. Engine\n\n- [x] 1.1 Task\n'
+    const rawSection = taskSections(tasksPath).find((entry) => entry.key === '1')
+    if (rawSection === undefined) throw new Error('the fixture section is missing')
+    const interrupted = runs.setRunStatus(
+      runs.createRun({
+        definition: { id: 'task-review', name: 'Task review', version: 1 },
+        trigger: 'turn.stopping',
+        session: 'session-1',
+        workspace: dir,
+        context: {
+          name: 'auth',
+          section: '1',
+          sectionTitle: '1. Engine',
+          taskId: sectionRecordId('1'),
+          taskIds: rawSection.covered.map((task) => task.id),
+        },
+        reviewKey: reviewUnitKey({ change: 'auth', scope: 'task', section: { key: '1' } }),
+        steps: ['review', 'complete-review'],
+        now: 1_000,
+      }),
+      'interrupted',
+      2_000,
+      'the host process ended while this run was unfinished',
+    )
+    try {
+      await runs.writeRun(dir, interrupted, auth)
+      // The pre-step signal is the turn's own cancellation. A stop lands before
+      // any turn-stopping event: the queued start must see it and commit nothing.
+      const controller = new AbortController()
+      controller.abort()
+      await host.emit(
+        'agent/pre-step',
+        {
+          agent: host.agent,
+          turn: 1,
+          step: 1,
+          messages: [],
+          signal: controller.signal,
+          modelSelection: { provider: 'p', model: 'm' },
+        },
+        async () => ({ kind: 'continue' }),
+      )
+      const refusal = await runStart(host, {
+        action: 'start',
+        definitionId: 'task-review',
+        change: 'auth',
+        section: '1',
+      }).then(
+        () => undefined,
+        (error: unknown) => (error instanceof Error ? error.message : String(error)),
+      )
+      expect(refusal).toBeDefined()
+      const stored = await runs.listAuthenticatedRuns(dir, auth)
+      const kept = stored.find((entry) => entry.id === interrupted.id)
+      expect(kept?.status).toBe('interrupted')
+      expect(stub.releases).toHaveLength(0)
     } finally {
       delete process.env.DSH_WORKFLOWS_HOST_KEY
     }

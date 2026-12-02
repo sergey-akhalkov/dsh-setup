@@ -2627,6 +2627,41 @@ describe('review scheduler queued re-preparation', () => {
     scheduler.dispose()
   })
 
+  it('skips the durable thread merge when the preparation baseline is unknown', async () => {
+    const { root, digest } = await reviewWorkspace()
+    const preserved: unknown[] = []
+    const scheduler = new ReviewScheduler(limitsFor({ maxAttempts: 1 }), {
+      persistRun: async (_workspace, run) => run,
+      discardSnapshot: async () => undefined,
+      preserveThreads: async (...args) => {
+        preserved.push(args)
+      },
+    })
+    const request = requestFor(root, digest)
+    expect(request.prepared.threadSequence).toBeUndefined()
+    const admission = await scheduler.enqueue({
+      workspace: root,
+      run: request.run,
+      request,
+      rule: 'spec-review',
+      change: 'auth',
+      digest,
+    })
+    expect(admission.kind).toBe('accepted')
+    await waitFor(async () => {
+      try {
+        const record = JSON.parse(await readFile(recordPath(root), 'utf8')) as ReviewRecord
+        return record.digest === digest
+      } catch {
+        return false
+      }
+    })
+    // The verdict publishes; the unprovable baseline skipped the merge instead
+    // of writing a zero over a newer durable thread.
+    expect(preserved).toEqual([])
+    scheduler.dispose()
+  })
+
   it('settles a second change after the one re-preparation as a permanent failure', async () => {
     const { root, digest } = await reviewWorkspace()
     const persisted: WorkflowRun[] = []

@@ -12,9 +12,7 @@ import { setRunStatus, settleStep, type WorkflowRun } from './runs.js'
  * them cancelled with a bounded reason and publishes no review record. The
  * module takes its store and lock through deps so the capture-then-lock ordering
  * is testable without the host.
- */
-
-/** The bounded reason a fresh round records when it supersedes a restart. */
+ *//** The bounded reason a fresh round records when it supersedes a restart. */
 export const RESTART_SUPERSEDE_REASON = 'superseded by a fresh review round after a host restart'
 
 /** A workflow whose only purpose is a review gate; a gated flow is preserved. */
@@ -174,11 +172,6 @@ export function resumeCandidateFor(input: {
   )
 }
 
-/** The stable review key a non-resumable predecessor stored, if it is known. */
-function storedReviewKeyOf(run: WorkflowRun, step: Step): string | undefined {
-  return run.reviewKey ?? reviewKeyOfContext(step, run.context)
-}
-
 export interface RestartSupersedeDeps {
   readonly definitions: readonly Definition[]
   readonly listRuns: () => Promise<readonly WorkflowRun[]>
@@ -191,8 +184,10 @@ export interface RestartSupersedeDeps {
 export interface RestartSupersedeInput {
   readonly change: string
   readonly scope: 'whole' | 'task'
-  readonly phase: string
   readonly rule: string
+  /** The loaded definition whose fresh round supersedes: the same store and rule. */
+  readonly definitionId: string
+  readonly definitionVersion: number
   /** The stable unit key of the fresh round; a same-section predecessor still matches. */
   readonly unitKey: string
   readonly taskIds: readonly string[]
@@ -208,6 +203,22 @@ export async function supersedeInterruptedReviews(
       return run.context.taskIds.filter((entry): entry is string => typeof entry === 'string')
     }
     return typeof run.context.taskId === 'string' ? [run.context.taskId] : []
+  }
+  /**
+   * The predecessor must belong to the same review store and rule, and match
+   * the fresh unit's captured key (or, for a legacy task run without a
+   * recomputable key, its coverage). A shared section key alone is not enough:
+   * another rule's verdict cannot settle this unit, so its run stays resumable.
+   */
+  const sameUnit = (run: WorkflowRun, definition: Definition, step: Step): boolean => {
+    if (run.definition.id !== input.definitionId) return false
+    if (reviewIdentityOf(definition, step) !== input.rule) return false
+    if (reviewKeyOfRun(run, step, input.definitionVersion) === input.unitKey) return true
+    if (input.scope === 'whole') return false
+    // The stable unit key covers a same-section predecessor whose stored
+    // covered tasks are disjoint from the fresh selection; coverage
+    // intersection remains the fallback for a run without a recomputable key.
+    return coveredOf(run).some((id) => input.taskIds.includes(id))
   }
   const candidates = (await deps.listRuns()).filter((run) => {
     if (run.id === input.freshRunId || run.status !== 'interrupted') return false
@@ -225,19 +236,7 @@ export async function supersedeInterruptedReviews(
       return false
     }
     if ((step.review?.scope ?? 'whole') !== input.scope) return false
-    if (input.scope === 'whole') {
-      return (
-        reviewIdentityOf(definition, step) === input.rule &&
-        reviewPhase('whole', step.review?.phase) === input.phase
-      )
-    }
-    // The stable unit key covers a same-section predecessor whose stored
-    // covered tasks are disjoint from the fresh selection; coverage
-    // intersection remains the fallback for a run without a recomputable key.
-    return (
-      storedReviewKeyOf(run, step) === input.unitKey ||
-      coveredOf(run).some((id) => input.taskIds.includes(id))
-    )
+    return sameUnit(run, definition, step)
   })
   for (const candidate of candidates) {
     const at = deps.now()
@@ -254,11 +253,8 @@ export async function supersedeInterruptedReviews(
           return
         const stored = current.steps.find((entry) => entry.id === step.id)
         if (stored === undefined || (stored.state !== 'open' && stored.state !== 'blocked')) return
-        if ((step.review?.scope ?? 'whole') === 'task') {
-          const sameUnit = storedReviewKeyOf(current, step) === input.unitKey
-          const overlap = coveredOf(current).some((id) => input.taskIds.includes(id))
-          if (!sameUnit && !overlap) return
-        }
+        if ((step.review?.scope ?? 'whole') !== input.scope) return
+        if (!sameUnit(current, definition, step)) return
         const settled = setRunStatus(
           settleStep(current, step.id, 'cancelled', { at, reason: RESTART_SUPERSEDE_REASON }),
           'cancelled',

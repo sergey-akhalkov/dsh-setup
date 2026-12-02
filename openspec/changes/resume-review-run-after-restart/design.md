@@ -147,7 +147,9 @@ round starts the next round.
 When no candidate matches, the start creates a fresh run and the existing restart cleanup settles the
 predecessor `cancelled` with `RESTART_SUPERSEDE_REASON`, writing no record. A candidate that moved
 follows D1's live-coverage recheck (return the winner, refuse a live partial overlap, create only
-when no live run covers or overlaps). The cleanup receives the stable unit key as well as the covered
+when no live run covers or overlaps). The cleanup matches only a predecessor of the same review store
+and rule and compares its captured unit key; an uncaptured key is recomputed only when the recorded
+definition version matches the loaded one, and the identity is rechecked under the run lock. The cleanup receives the stable unit key as well as the covered
 task ids, so a same-section predecessor is settled even when its stored covered tasks and the fresh
 selection are disjoint (a different session, or a replaced checked set). The trigger start for a definition with no unit selection cannot
 compute a key, so it keeps the existing path; whole-scope triggers, the watcher's task/section
@@ -170,7 +172,9 @@ durable sequence at
 preparation; a pre-upgrade lease without one is the zero baseline. Cleanup merges a checkout's entry
 only when no newer settlement advanced the durable sequence, so an older leftover cannot replace a
 newer thread and a newer thread created just before a crash still survives. The request that ran is
-used (after any re-preparation), not the original prepared inputs.
+used (after any re-preparation), not the original prepared inputs. An unreadable map leaves the
+settlement baseline unknown: the live fallback still runs, and the scheduler skips its merge rather
+than writing a false zero over a newer thread.
 
 ### D5 - Honest thread evidence, validated centrally and forwarded by the adapter
 
@@ -207,7 +211,11 @@ becomes `interrupted` with the host-ended reason, and the gate drops until some 
 fires — often only after the owner notices. The host therefore adopts the stranded run itself: the
 first event after a load scans the workspace's interrupted review runs once and re-dispatches each
 eligible one through the same resume seam under the run lock (same run id, selection rebound, live
-coverage rechecked).
+coverage rechecked). The adoption pins the scanned run as its target: that run's own unconsumed
+explicit request, or its automatic round with autostart on, decides admission, and a target that
+moved ends the attempt without creating a fresh run. The owning turn's cancellation signal is
+captured at the first pre-step, so a stop before any close is rechecked after the lock and before
+the resume write and dispatch.
 
 Eligibility is exactly: resumable, verdict-less, `interrupted` with the host-ended reason, and either
 an explicit round or an automatic round while `reviewAutostart` is enabled. `markSessionRunsInterrupted`

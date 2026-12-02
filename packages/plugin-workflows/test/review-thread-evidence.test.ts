@@ -129,7 +129,7 @@ function requestFor(
     runner,
     context: { workspace: root, values: { name: 'auth' } },
     change: 'auth',
-    prepared: { specDigest: digest },
+    prepared: { specDigest: digest, threadSequence: 0 },
     timeoutMs: 5_000,
     session: 'session-1',
   }

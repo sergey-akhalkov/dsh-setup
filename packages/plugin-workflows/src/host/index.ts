@@ -139,7 +139,7 @@ import {
 import { registerActiveRunsContext } from './prompt.js'
 import { issueCompletionReceipt, listReceipts } from './receipts.js'
 import { definitionsRegistry, type WorkflowsDefinitionsService } from './registry.js'
-import { cancelRun, pendingStep, recoverRuns, resumeRun } from './resume.js'
+import { cancelRun, INTERRUPTED_REASON, pendingStep, recoverRuns, resumeRun } from './resume.js'
 import { forgetRetiredRoot, rememberRetiredRoot, retiredRootOf } from './retired-roots.js'
 import {
   concentratedClassSuffix,
@@ -4293,6 +4293,12 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
    * when it finally runs, so a user stop during the wait starts nothing.
    */
   const stoppedTurnKeys = new Set<string>()
+  /**
+   * Turn signals already watched for the stop mark. The pre-step payload carries
+   * the turn's cancellation signal from its first step, so a stop before the
+   * close reaches the same set the queued starts read.
+   */
+  const watchedTurnSignals = new WeakSet<AbortSignal>()
   /** A turn's cancellation state, looked up by the turn that owns the start. */
   const turnCancelled = (sessionId: string, turn: number | undefined): boolean =>
     turn !== undefined && stoppedTurnKeys.has(`${sessionId}\u0000${turn}`)
@@ -4404,6 +4410,19 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
       try {
         const session = payload.agent.session
         workspace = workspaceFor(services, session)
+        // The turn's cancellation signal exists from the first pre-step: mark the
+        // stop key here, not only at the close, so a queued start that observes
+        // it after a stop never commits a resume or dispatches a reviewer.
+        const stopKey = `${String(session.id)}\u0000${String(payload.turn)}`
+        const preStepSignal = payload.signal
+        if (preStepSignal !== undefined && !watchedTurnSignals.has(preStepSignal)) {
+          watchedTurnSignals.add(preStepSignal)
+          if (preStepSignal.aborted) stoppedTurnKeys.add(stopKey)
+          else
+            preStepSignal.addEventListener('abort', () => stoppedTurnKeys.add(stopKey), {
+              once: true,
+            })
+        }
         if (workspace !== undefined) {
           const activeWorkspace = workspace
           const sessionId = String(session.id)
@@ -4655,6 +4674,15 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
               }
             }
           }
+          // The owner's first live event after a load adopts each stranded
+          // host-ended review once; another session's event never consumes it.
+          await adoptInterruptedReviews(
+            activeWorkspace,
+            sessionId,
+            payload.agent,
+            payload.turn,
+            payload.signal,
+          )
         }
       } catch (error) {
         // An observer never fails a step, but its failure stays visible.
@@ -6052,6 +6080,10 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
   const resumedReviewUnits = new Map<string, string>()
   /** Runs this host resumed; a resumed run performs no fresh-round restart cleanup. */
   const resumedRunIds = new Set<string>()
+  /** Owner sessions whose one load-time adoption pass already ran. */
+  const adoptionScannedSessions = new Set<string>()
+  /** Runs a load-time adoption attempted once; the queue's retry governs further tries. */
+  const adoptionAttempts = new Set<string>()
   const reviewLive = (run: { readonly id: string }): boolean =>
     reviewStarting.has(run.id) || reviewScheduler.liveRunById(run.id) !== undefined
   /** A review of the same workspace, unit identity, and change whose admission is in flight. */
@@ -6080,6 +6112,93 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
     const state =
       stepId === undefined ? undefined : run.steps.find((step) => step.id === stepId)?.state
     return state === 'open' || state === 'blocked'
+  }
+  /**
+   * A host reload kills a live reviewer and leaves its run interrupted with the
+   * host-ended reason until some start path fires. The owner's first live event
+   * after a load adopts each eligible run once: same session, host-ended,
+   * verdict-less, pending review step, and either an explicit round or an
+   * automatic round with reviewAutostart enabled. The run is resumed under its
+   * lock and advanced here, so it never waits for another explicit start; a
+   * moved selection ends the attempt without creating a fresh run.
+   */
+  const adoptInterruptedReviews = async (
+    workspace: string,
+    sessionId: string,
+    agent: Agent,
+    turn: number,
+    signal: AbortSignal | undefined,
+  ): Promise<void> => {
+    if (signal?.aborted === true) return
+    const scanKey = `${workspace}\u0000${sessionId}`
+    if (adoptionScannedSessions.has(scanKey)) return
+    adoptionScannedSessions.add(scanKey)
+    const auth = storedAuth
+    if (auth === undefined) return
+    const runs = await listAuthenticatedRuns(workspace, auth).catch(() => [])
+    if (runs.length === 0) return
+    const definitions = await definitionsFor(workspace)
+    for (const run of runs) {
+      if (signal?.aborted ?? false) return
+      if (adoptionAttempts.has(run.id)) continue
+      if (run.status !== 'interrupted' || run.reason !== INTERRUPTED_REASON) continue
+      if (run.session !== sessionId) continue
+      const definition = definitions.find((entry) => entry.id === run.definition.id)
+      const step = definition?.steps.find((entry) => entry.executor === 'review')
+      if (definition === undefined || step === undefined) continue
+      if (!reviewStepPending(run, definition) || pendingStep(run) !== step.id) continue
+      const explicit =
+        run.context.explicitReview === true && run.context.explicitReviewConsumed !== true
+      // A session-ended interruption and an automatic round with autostart off
+      // start nothing; only the explicit round may adopt without autostart.
+      if (!explicit && !reviewAutostartAllows(false, config.reviewAutostart)) continue
+      adoptionAttempts.add(run.id)
+      const release = await acquireAdmission(workspace)
+      try {
+        if (signal?.aborted ?? false) return
+        const started = await startOrResumeReview({
+          workspace,
+          sessionId,
+          auth,
+          definition,
+          step,
+          context: run.context,
+          explicit,
+          ...(signal === undefined ? {} : { signal }),
+          cancelled: () => signal?.aborted === true,
+          targetId: run.id,
+          adoption: true,
+          create: () => {
+            throw new Error('a load-time adoption never creates a fresh run')
+          },
+        })
+        if (started.kind !== 'started') continue
+        reviewStarting.set(started.run.id, started.run)
+        try {
+          const legacy = legacySignalState()
+          await advanceRun(
+            workspace,
+            started.run,
+            definition,
+            agent,
+            auth,
+            legacy.installed,
+            legacy.enabled,
+            turn,
+            undefined,
+            undefined,
+            undefined,
+            () => signal?.aborted === true,
+          )
+        } finally {
+          reviewStarting.delete(started.run.id)
+        }
+      } catch (error) {
+        publishListenerError(workspace, error)
+      } finally {
+        release()
+      }
+    }
   }
   /**
    * The read-time review-step liveness for the status surface: live while the
@@ -6877,8 +6996,9 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
               {
                 change,
                 scope: spec.scope,
-                phase: reviewPhase(spec.scope, spec.phase),
                 rule: reviewRule,
+                definitionId: reviewDefinition.id,
+                definitionVersion: reviewDefinition.version,
                 unitKey,
                 taskIds: coveredIds,
                 freshRunId: reviewRun.id,
@@ -6944,15 +7064,13 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
             readonly liveDigest: string
           }
           // A transient durable-map fault leaves the settlement baseline
-          // unprovable: defer preparation instead of recording a false zero.
-          const reviewThreadBaseline = async (): Promise<number> => {
-            const sequence = await readReviewThreadSequenceStrict(workspace, unitKey)
-            if (sequence === undefined) {
-              throw new Error(
-                'the durable review-thread map could not be read; the review was not prepared',
-              )
-            }
-            return sequence
+          // unprovable: the live fallback still runs with an unknown baseline
+          // and skips its durable merge instead of recording a false zero.
+          const reviewThreadBaseline = async (): Promise<number | undefined> =>
+            readReviewThreadSequenceStrict(workspace, unitKey)
+          const reviewThreadBaselineOption = async (): Promise<{ threadSequence?: number }> => {
+            const sequence = await reviewThreadBaseline()
+            return sequence === undefined ? {} : { threadSequence: sequence }
           }
           const prepareInputs = async (signature: InputSignature): Promise<PreparedReview> => {
             // The change's plan headings declare the code paths the change owns;
@@ -7081,7 +7199,7 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
                   ...(fallbackTree === undefined ? {} : { tree: fallbackTree }),
                   liveGuard,
                   liveCwd: liveAttemptCwd,
-                  threadSequence: await reviewThreadBaseline(),
+                  ...(await reviewThreadBaselineOption()),
                   ...(scopeDigest === undefined ? {} : { scopeDigest }),
                 },
                 digest: reviewDigest({
@@ -7229,7 +7347,7 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
                   ...(liveTree === undefined ? {} : { tree: liveTree }),
                   liveGuard: guardFor(signature, liveTree),
                   liveCwd: liveAttemptCwd,
-                  threadSequence: await reviewThreadBaseline(),
+                  ...(await reviewThreadBaselineOption()),
                   section: liveSection,
                   ...(scopeDigest === undefined ? {} : { scopeDigest }),
                 },
@@ -7261,7 +7379,7 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
                 ...(liveTree === undefined ? {} : { tree: liveTree }),
                 liveGuard: guardFor(signature, liveTree),
                 liveCwd: liveAttemptCwd,
-                threadSequence: await reviewThreadBaseline(),
+                ...(await reviewThreadBaselineOption()),
                 ...(scopeDigest === undefined ? {} : { scopeDigest }),
               },
               digest: reviewDigest({
@@ -7766,6 +7884,8 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
     readonly dedupeKey?: string
     /** Pin an explicit retry to its own run; discovery otherwise. */
     readonly targetId?: string
+    /** Adopt a scanned host-ended run: no fresh fallback when it moved. */
+    readonly adoption?: boolean
     readonly create: (
       context: Readonly<Record<string, unknown>>,
       cancelled?: () => boolean,
@@ -7777,7 +7897,27 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
     // collects evidence before reviewing still starts with autostart off; the
     // review guard applies when the run reaches its review step.
     const activated = input.activationStep ?? input.step
-    if (!reviewAdmissionAllows(activated, input.explicit, config.reviewAutostart)) {
+    // A pinned target carries its own eligibility: its unconsumed explicit
+    // request admits regardless of autostart, so a trigger's retry is not
+    // skipped by the automatic-start default. An adoption target is admissible
+    // only while it is interrupted with the host-ended reason and, when
+    // automatic, only with autostart enabled.
+    let admittedExplicit = input.explicit
+    if (input.targetId !== undefined) {
+      const pinned = await readAuthenticatedRun(input.workspace, input.targetId, input.auth).catch(
+        () => undefined,
+      )
+      if (pinned === undefined) {
+        if (input.adoption === true) return { kind: 'skipped' }
+      } else {
+        admittedExplicit =
+          pinned.context.explicitReview === true && pinned.context.explicitReviewConsumed !== true
+        if (input.adoption === true && pinned.reason !== INTERRUPTED_REASON) {
+          return { kind: 'skipped' }
+        }
+      }
+    }
+    if (!reviewAdmissionAllows(activated, admittedExplicit, config.reviewAutostart)) {
       return { kind: 'skipped' }
     }
     const entryGeneration = sessionGeneration(input.sessionId)
@@ -8032,13 +8172,18 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
         current = undefined
       }
       if (current === undefined) return
-      // A pinned explicit retry must still be unconsumed under the lock: another
-      // start may have resumed and consumed it between discovery and this read.
-      if (
-        input.targetId !== undefined &&
-        (current.context.explicitReview !== true || current.context.explicitReviewConsumed === true)
-      ) {
-        return
+      // A pinned target must still satisfy its own eligibility under the lock:
+      // another start may have resumed or consumed it between discovery and
+      // this read. An explicit retry needs its unconsumed request; an adoption
+      // target needs the host-ended interrupt and, when automatic, autostart.
+      if (input.targetId !== undefined) {
+        const explicitOk =
+          current.context.explicitReview === true && current.context.explicitReviewConsumed !== true
+        const adoptable =
+          input.adoption === true &&
+          current.reason === INTERRUPTED_REASON &&
+          (explicitOk || reviewAutostartAllows(false, config.reviewAutostart))
+        if (input.adoption === true ? !adoptable : !explicitOk) return
       }
       const currentRecordId =
         typeof current.context.taskId === 'string' ? current.context.taskId : undefined
@@ -8274,6 +8419,9 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
       }
     })
     if (decision !== undefined) return decision
+    // A load-time adoption binds to the scanned run: when it moved or could not
+    // resume, the attempt ends without creating a fresh run.
+    if (input.adoption === true) return { kind: 'skipped' }
     // The candidate moved while the lock waited: recheck the refreshed live
     // coverage, then create only when no live run covers or overlaps.
     const refreshed = await refreshReviewSelection({
@@ -10984,6 +11132,26 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
             )
             dispatchNow = true
           } else {
+            // The checked set can move while admission waits. Refresh the plan
+            // under the lock before the coverage decision, so a run covering only
+            // the old set is a partial overlap, never full coverage.
+            const refreshed = await refreshReviewSelection({
+              workspace,
+              change: String(context.name),
+              step: reviewStep,
+              selection: context,
+              explicit: true,
+            })
+            if (refreshed.kind === 'refused') throw new Error(refreshed.reason)
+            if (refreshed.kind === 'skipped') {
+              throw new Error('the review selection has no eligible checked unit')
+            }
+            if (refreshed.kind === 'overflow') {
+              throw new Error(
+                `section "${String(context.section)}" of change "${String(context.name)}" is over the ${String(MAX_CONTEXT_BYTES)}-byte context limit; split the section or review tasks individually`,
+              )
+            }
+            context = refreshed.context
             // Coverage, not the context's synthetic section id, decides a
             // duplicate: a section run covers each task it lists, and a task
             // run is covered by a section run that names it.
@@ -11033,6 +11201,10 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
             })
             if (complete !== undefined) {
               run = complete
+              // A run this host resumed elsewhere (the watcher) but never
+              // dispatched is claimed here: the marker covers it, and this start
+              // is the dispatch it was waiting for.
+              if (!reviewLive(complete) && !reviewStarting.has(complete.id)) dispatchNow = true
             } else {
               const partial = live.find((candidate) => {
                 const ids = covered(candidate)

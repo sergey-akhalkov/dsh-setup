@@ -84,6 +84,7 @@ function interrupted(): WorkflowRun {
       context: { name: 'auth', taskId: TASK_ID },
       steps: ['review', 'complete-review'],
       now: 1_000,
+      reviewKey: `review:auth:task:${TASK_ID}`,
     }),
     'interrupted',
     2_000,
@@ -108,6 +109,7 @@ function sectionInterrupted(): WorkflowRun {
       },
       steps: ['review', 'complete-review'],
       now: 1_000,
+      reviewKey: 'review:auth:section:3',
     }),
     'interrupted',
     2_000,
@@ -121,12 +123,17 @@ interface Harness {
   current: WorkflowRun
 }
 
-function harness(run: WorkflowRun, gate = 'review', resume = false): Harness {
+function harness(
+  run: WorkflowRun,
+  gate = 'review',
+  resume = false,
+  definitions?: Definition[],
+): Harness {
   const state: Harness = {
     current: run,
     writes: [],
     deps: {
-      definitions: [definition(gate)],
+      definitions: definitions ?? [definition(gate)],
       listRuns: async () => [state.current],
       readRun: async () => state.current,
       withRunLock: async (_runId, action) => {
@@ -144,11 +151,52 @@ function harness(run: WorkflowRun, gate = 'review', resume = false): Harness {
   return state
 }
 
+/** A second task-scope review rule sharing the section key space. */
+function foreignDefinition(): Definition {
+  return {
+    id: 'foreign-review',
+    name: 'Foreign task review',
+    version: 1,
+    settings: { gate: 'review' },
+    steps: [{ id: 'review', executor: 'review', review: { scope: 'task' } }],
+  } as unknown as Definition
+}
+
+/** A whole-scope review definition whose phase and version name one generation. */
+function wholeDefinition(phase: string, version: number): Definition {
+  return {
+    id: 'spec-review',
+    name: 'Spec review',
+    version,
+    settings: { gate: 'review' },
+    steps: [{ id: 'review', executor: 'review', review: { scope: 'whole', phase } }],
+  } as unknown as Definition
+}
+
+function wholeInterrupted(reviewKey: string | undefined, phase: string): WorkflowRun {
+  return setRunStatus(
+    createRun({
+      definition: 'spec-review',
+      trigger: 'turn.stopping',
+      session: 'session-2',
+      workspace: '/workspace',
+      context: { name: 'auth' },
+      steps: ['review'],
+      now: 1_000,
+      ...(reviewKey === undefined ? {} : { reviewKey }),
+    }),
+    'interrupted',
+    2_000,
+    `the Host restarted while this ${phase} run was unfinished`,
+  )
+}
+
 const INPUT = {
   change: 'auth',
   scope: 'task' as const,
-  phase: 'task',
   rule: 'task-review',
+  definitionId: 'task-review',
+  definitionVersion: 1,
   unitKey: `review:auth:task:${TASK_ID}`,
   taskIds: [TASK_ID],
   freshRunId: 'run-fresh',
@@ -219,6 +267,89 @@ describe('restart supersede', () => {
     expect(state.writes).toHaveLength(1)
     expect(state.writes[0]?.status).toBe('cancelled')
     expect(state.writes[0]?.reason).toBe(RESTART_SUPERSEDE_REASON)
+  })
+
+  it("keeps another rule's interrupted run resumable", async () => {
+    const foreign = foreignDefinition()
+    const run = setRunStatus(
+      createRun({
+        definition: 'foreign-review',
+        trigger: 'turn.stopping',
+        session: 'session-foreign',
+        workspace: '/workspace',
+        context: { name: 'auth', taskId: sectionRecordId('3'), section: '3', taskIds: [TASK_ID] },
+        steps: ['review'],
+        now: 1_000,
+      }),
+      'interrupted',
+      2_000,
+      'the Host restarted while this run was unfinished',
+    )
+    const state = harness(run, 'review', false, [definition('review'), foreign])
+    await supersedeInterruptedReviews(state.deps, {
+      ...INPUT,
+      unitKey: 'review:auth:section:3',
+      taskIds: [TASK_ID],
+    })
+    // The shared section key would cancel it, but another rule's verdict cannot
+    // settle this unit, so its run stays resumable.
+    expect(state.writes).toEqual([])
+    expect(state.current.status).toBe('interrupted')
+  })
+
+  it('keeps an interrupted whole review of another phase', async () => {
+    const state = harness(wholeInterrupted('review:auth:whole:spec', 'spec'), 'review', false, [
+      wholeDefinition('integration', 2),
+    ])
+    await supersedeInterruptedReviews(state.deps, {
+      change: 'auth',
+      scope: 'whole',
+      rule: 'spec-review',
+      definitionId: 'spec-review',
+      definitionVersion: 2,
+      unitKey: 'review:auth:whole:integration',
+      taskIds: [],
+      freshRunId: 'run-fresh',
+    })
+    // The captured key, not the loaded definition's phase, identifies the unit.
+    expect(state.writes).toEqual([])
+    expect(state.current.status).toBe('interrupted')
+  })
+
+  it('refuses to recompute an uncaptured whole key across a definition version', async () => {
+    const state = harness(wholeInterrupted(undefined, 'spec'), 'review', false, [
+      wholeDefinition('integration', 2),
+    ])
+    await supersedeInterruptedReviews(state.deps, {
+      change: 'auth',
+      scope: 'whole',
+      rule: 'spec-review',
+      definitionId: 'spec-review',
+      definitionVersion: 2,
+      unitKey: 'review:auth:whole:integration',
+      taskIds: [],
+      freshRunId: 'run-fresh',
+    })
+    expect(state.writes).toEqual([])
+    expect(state.current.status).toBe('interrupted')
+  })
+
+  it('cancels a same-version whole predecessor', async () => {
+    const state = harness(wholeInterrupted('review:auth:whole:spec', 'spec'), 'review', false, [
+      wholeDefinition('spec', 1),
+    ])
+    await supersedeInterruptedReviews(state.deps, {
+      change: 'auth',
+      scope: 'whole',
+      rule: 'spec-review',
+      definitionId: 'spec-review',
+      definitionVersion: 1,
+      unitKey: 'review:auth:whole:spec',
+      taskIds: [],
+      freshRunId: 'run-fresh',
+    })
+    expect(state.writes).toHaveLength(1)
+    expect(state.writes[0]?.status).toBe('cancelled')
   })
 })
 
