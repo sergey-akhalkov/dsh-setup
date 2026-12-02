@@ -1,5 +1,8 @@
 # Issues and deferred work
 
+- **Live reviews.** The spec review restarts on the current artifacts and the task section review
+  runs on the recovered-turn fix; both close gates are covered while they run.
+
 - **Remaining gate.** The task section review on the recovered-turn fix is the only open gate on the code side; the parked redesign items (watcher unknown-turn resume, resume rule/store matching, startup recovery loop) are the block to a PASS.
 
 - **Recovered-turn store (53beba3, fixed).** The watcher keeps a journal-recovered turn in its own map: tool and command starts use it for the cancellation binding, while pre-step and adoption still treat the turn as unobserved, so the progress-gate fingerprint capture is preserved.
