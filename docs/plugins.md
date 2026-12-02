@@ -1056,9 +1056,10 @@ there is no uncommitted or untracked file, no populated submodule, and no `assum
 `git worktree remove`, never passes `--force`, and leaves the branch and its commits in place. A
 timed-out or truncated read, a populated submodule, and an unverified flagged file are unsafe: the
 checkout is kept, never treated as clean. Ignored files (for example a local `.env` or database) are
-not part of the status read and are not fingerprinted; they are removed together with an eligible
-checkout. The default `managed` scope limits that exposure to agent-created lane worktrees, while
-`autoRemove: all` extends it to manual worktrees.
+not part of the status read and are not fingerprinted; an automatic sweep keeps a checkout that
+contains one, and removing it requires an explicitly acknowledged force delete. The default
+`managed` scope limits that exposure to agent-created lane worktrees, while `autoRemove: all`
+extends it to manual worktrees.
 
 **Permanent versus advisory protection.** Permanent protections refuse every removal, including a
 confirmed manual delete: the primary checkout, a checkout under `.agents/worktrees/`, a Git-locked

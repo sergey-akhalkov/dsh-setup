@@ -121,8 +121,8 @@ publication, pruning, or History. The full timestamp is in `at`, so the filename
 `trigger` (`startup` | `schedule` | `manual`), `base`, and the `removed`, `kept`, and `failed` rows,
 each with `path`, `branch`, `status`, `reason`, and (for a failure) `error`. The last 14 recognized
 regular files are retained across restarts. The Host writes and prunes only when the canonical report
-directory resolves inside the primary checkout, so a junction or symlink that escapes it writes
-nothing; pruning never follows a symlink or removes a non-report file. A failed write is logged, kept
+directory resolves outside every checkout, so a junction or symlink that escapes it writes
+nothing (legacy checkout-local reports stay read-only); pruning never follows a symlink or removes a non-report file. A failed write is logged, kept
 in memory for the Host lifetime, exposed through the `reports` route, and never changes a removal
 decision.
 
@@ -158,9 +158,8 @@ decision.
   review, and the UI reports per-row removed, failed, skipped, and protected outcomes, so one refusal
   does not roll back the others.
 - **Ignored files**: they are not part of the status read, do not appear in the confirmation and are
-  not fingerprinted; they are removed together with an eligible checkout. The default `managed` scope
-  keeps that exposure to agent-created lane worktrees, while `autoRemove: all` extends it to manual
-  worktrees.
+  not fingerprinted; an automatic sweep keeps a checkout containing one. Removing it requires an
+  explicitly acknowledged force delete in either automatic scope.
 - **Permanent protection**: applied before any confirmation and refused even with a matching one.
 - An unknown path or workspace identifier, a path outside the freshly read inventory, an opaque
   directory, a populated submodule, an unverifiable flagged file, an incomplete
