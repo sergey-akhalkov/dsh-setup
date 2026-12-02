@@ -1,5 +1,8 @@
 # Issues and deferred work
 
+- **Integration review.** It restarts on the current tree after the tool-entry turn-precedence fix;
+  the task section review is the other open gate.
+
 - **Tool-entry turn precedence (c8e78ed, fixed).** An explicit start reads the observed or journal-recovered turn before the metrics placeholder and treats a 0 turn as unknown, so a stop recorded for the real turn is visible during the run-lock wait.
 
 - **Live reviews.** The spec review restarts on the current artifacts and the task section review
