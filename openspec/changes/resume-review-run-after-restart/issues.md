@@ -1,5 +1,10 @@
 # Issues and deferred work
 
+- **Watcher turn recovery (fixed).** A reload clears the in-memory turn map, so the watcher now
+  recovers the open turn boundary from the durable journal before queueing a change event. The
+  queued start carries that turn's stop state, and an idle external edit still triggers its review as
+  before (no open boundary means no cancellation). Covered by the full host-wiring suite.
+
 - **Gate state after the identity upgrade.** The whole-spec and integration reviews hold PASS records
   on the current plan and code; the task section review is the remaining gate. The only open P0 is the
   watcher cancellation after a reload (bound the queued review start to its originating turn, or keep

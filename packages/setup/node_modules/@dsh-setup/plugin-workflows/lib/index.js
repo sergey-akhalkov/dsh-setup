@@ -3425,7 +3425,7 @@ export function apply(ctx, config = {}) {
         void startFsChangeWatcher({
             workspace,
             fs: services.fs,
-            onChange: (event) => {
+            onChange: async (event) => {
                 if (pluginDisposed)
                     return;
                 // A live review must see any file mutation, including one restored
@@ -3438,7 +3438,12 @@ export function apply(ctx, config = {}) {
                 const session = activeSession.get(workspace);
                 if (session === undefined)
                     return;
-                const turn = turns.get(session);
+                // A reload clears the in-memory turn map while a turn may still be
+                // open: recover its boundary from the durable journal so the queued
+                // start is bound to that turn's stop state.
+                const turn = turns.get(session) ?? (await journalTurnOf(workspace, session));
+                if (turn !== undefined && turns.get(session) === undefined)
+                    turns.set(session, turn);
                 const summary = `${event.change} ${event.path}`;
                 record(workspace, {
                     at: journal.time(),
