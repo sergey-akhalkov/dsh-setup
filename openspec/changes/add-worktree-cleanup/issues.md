@@ -5,8 +5,11 @@
   checkout, an unavailable base, or a changed staged blob discovered only by that read returns 409
   before removal. The report store also refuses a root or repository directory enclosed by any Git
   checkout on disk, closing the cross-repository placement the enrolled-checkout list could not see.
-  Worktrees suites pass 350/350. Regression tests for the two route races (final-read nested checkout,
-  final-read staged-blob change) and the two-repository report placement are still owed.
+  The final fingerprint is followed by one bounded status read that must still match the fingerprinted
+  path set, so a path created during the hash refuses the removal. The remaining boundary is
+  contract-level: the confirmation covers the inventory at the last complete read, and a filesystem
+  change after that read is out of contract. Worktrees suites pass 350/350. Regression tests for the
+  final-read races and the two-repository report placement are owed.
 - **Deferred P1s, section 1.** Clean CRLF files reported as modified (git line-ending conversion);
   inventory parsers accept an unterminated registration; last-activity lstat can follow a replacement
   link outside the checkout; inventory retains a base that disappeared during the read; a tag sharing
