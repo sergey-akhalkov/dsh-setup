@@ -11637,10 +11637,14 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
             // followed by a new turn must never activate a reviewer.
             const sessionIdAtEntry = String(agent.session.id)
             const sessionGenerationAtEntry = sessionGeneration(sessionIdAtEntry)
+            // The observed or journal-recovered turn wins over the metrics
+            // placeholder: an unrelated signal-less tool result can leave a 0
+            // there, and a stop recorded for the real turn must be visible.
+            const observedTurn = turns.get(sessionIdAtEntry) ?? recoveredTurns.get(sessionIdAtEntry)
+            const metricTurn = turnMetrics.get(sessionIdAtEntry)?.turn
             const entryTurn =
-              turnMetrics.get(sessionIdAtEntry)?.turn ??
-              turns.get(sessionIdAtEntry) ??
-              recoveredTurns.get(sessionIdAtEntry)
+              observedTurn ??
+              (metricTurn === undefined || metricTurn === 0 ? undefined : metricTurn)
             const workspace = workspaceFor(services, agent.session)
             if (workspace === undefined)
               throw new Error('workflows: the session workspace is unavailable')
