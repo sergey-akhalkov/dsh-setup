@@ -58,8 +58,9 @@ the file-only note names their categories.
   current effective value before committing clears the local edit
   and writes nothing. There is no Apply, Discard, staged batch, sticky footer, or whole-page save, and
   the page keeps a normal viewport scroll.
-- When the profile is read-only, every field, reset, import, and Retry control is disabled with a
-  read-only line on each card; export remains available.
+- When the profile is read-only, every field, reset, import, and field-write Retry control is disabled
+  with a read-only line on each card; export remains available, and a lost reset acknowledgement keeps
+  its Retry reachable because it only re-reads the row and reports the outcome.
 
 ## The visible layer is the limit
 

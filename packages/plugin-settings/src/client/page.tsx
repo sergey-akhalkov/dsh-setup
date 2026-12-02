@@ -265,7 +265,7 @@ export function FieldControl(props: {
     )
   } else if (field.kind === 'choice') {
     const choices = field.choices ?? []
-    const selected = typeof current === 'string' ? choices.indexOf(current) : -1
+    const selected = choices.findIndex((choice) => choice === current)
     control = (
       <span className="dsh-setup-control">
         <label htmlFor={id} title={field.description}>

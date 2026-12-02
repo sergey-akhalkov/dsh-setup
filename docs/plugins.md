@@ -1238,8 +1238,9 @@ overwritten, and a field that was focused and blurred without a change writes no
 optional value stays absent and never appears in an export). A conflict refreshes the mirror and
 shows the conflict line; a refused or unconfirmed write keeps the attempted value visible with Retry,
 which obeys the same read-only and importing guard as the field. A read-only profile disables every
-field, reset, import, and Retry action, with a read-only line on each card, while export remains
-available.
+field, reset, import, and field-write Retry action, with a read-only line on each card; export
+remains available, and a lost reset acknowledgement keeps its Retry reachable because it only
+re-reads the row and reports the outcome.
 
 `Reset values` submits one mutation immediately, with `unset` operations naming every editable path
 the Host reports as non-secret that carries an explicit value. The Host resolves each path against the
