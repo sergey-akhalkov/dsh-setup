@@ -14,6 +14,8 @@ export async function recoverRuns(workspace, auth, now = Date.now(), reconcile) 
     const recovered = [];
     const reconciled = [];
     const skipped = [];
+    const failed = [];
+    const publish = async (run) => writeRun(workspace, run, auth).then(() => true, () => false);
     for (const run of await listAuthenticatedRuns(workspace, auth)) {
         if (run.status !== 'running' && run.status !== 'blocked') {
             skipped.push(run.id);
@@ -21,15 +23,19 @@ export async function recoverRuns(workspace, auth, now = Date.now(), reconcile) 
         }
         const settled = reconcile === undefined ? undefined : await reconcile(run).catch(() => undefined);
         if (settled !== undefined) {
-            await writeRun(workspace, settled, auth);
-            reconciled.push(run.id);
+            if (await publish(settled))
+                reconciled.push(run.id);
+            else
+                failed.push(run.id);
             continue;
         }
         const interrupted = setRunStatus(run, 'interrupted', now, INTERRUPTED_REASON);
-        await writeRun(workspace, interrupted, auth);
-        recovered.push(run.id);
+        if (await publish(interrupted))
+            recovered.push(run.id);
+        else
+            failed.push(run.id);
     }
-    return { recovered, reconciled, skipped };
+    return { recovered, reconciled, skipped, failed };
 }
 /** The first step still open or blocked; the step resume re-evaluates. */
 export function pendingStep(run) {

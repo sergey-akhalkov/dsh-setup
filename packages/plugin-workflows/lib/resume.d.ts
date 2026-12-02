@@ -13,6 +13,8 @@ export interface RecoverResult {
     readonly reconciled: readonly string[];
     /** Runs that were unsigned or already terminal; left untouched. */
     readonly skipped: readonly string[];
+    /** Runs whose recovery write failed; the next recovery retries them. */
+    readonly failed: readonly string[];
 }
 /**
  * The recovery read of one unfinished run: the run settled from its

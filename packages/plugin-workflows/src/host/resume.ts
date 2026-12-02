@@ -23,6 +23,8 @@ export interface RecoverResult {
   readonly reconciled: readonly string[]
   /** Runs that were unsigned or already terminal; left untouched. */
   readonly skipped: readonly string[]
+  /** Runs whose recovery write failed; the next recovery retries them. */
+  readonly failed: readonly string[]
 }
 
 /**
@@ -44,6 +46,12 @@ export async function recoverRuns(
   const recovered: string[] = []
   const reconciled: string[] = []
   const skipped: string[] = []
+  const failed: string[] = []
+  const publish = async (run: WorkflowRun): Promise<boolean> =>
+    writeRun(workspace, run, auth).then(
+      () => true,
+      () => false,
+    )
   for (const run of await listAuthenticatedRuns(workspace, auth)) {
     if (run.status !== 'running' && run.status !== 'blocked') {
       skipped.push(run.id)
@@ -52,15 +60,15 @@ export async function recoverRuns(
     const settled =
       reconcile === undefined ? undefined : await reconcile(run).catch(() => undefined)
     if (settled !== undefined) {
-      await writeRun(workspace, settled, auth)
-      reconciled.push(run.id)
+      if (await publish(settled)) reconciled.push(run.id)
+      else failed.push(run.id)
       continue
     }
     const interrupted = setRunStatus(run, 'interrupted', now, INTERRUPTED_REASON)
-    await writeRun(workspace, interrupted, auth)
-    recovered.push(run.id)
+    if (await publish(interrupted)) recovered.push(run.id)
+    else failed.push(run.id)
   }
-  return { recovered, reconciled, skipped }
+  return { recovered, reconciled, skipped, failed }
 }
 
 /** The first step still open or blocked; the step resume re-evaluates. */
