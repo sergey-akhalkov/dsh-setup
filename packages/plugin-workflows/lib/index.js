@@ -1326,6 +1326,10 @@ export function apply(ctx, config = {}) {
     const journal = new Journal();
     /** Latest turn per session, so a tool result belongs to a turn. */
     const turns = new Map();
+    // The turn a watcher recovered from the durable journal after a reload. It
+    // stays out of the live map so pre-step and adoption still see the turn as
+    // unobserved, while tool and command starts get a cancellation binding.
+    const recoveredTurns = new Map();
     /** De-duplication identities already evaluated for one session. */
     const seen = new Map();
     /** One health writer per workspace, created on its first event. */
@@ -3445,6 +3449,9 @@ export function apply(ctx, config = {}) {
                 // must not enter the live map, or the pre-step would mistake it for a
                 // turn it already saw and skip the implementation fingerprint.
                 const turn = turns.get(session) ?? (await journalTurnOf(workspace, session));
+                if (turn !== undefined && turns.get(session) === undefined) {
+                    recoveredTurns.set(session, turn);
+                }
                 const summary = `${event.change} ${event.path}`;
                 record(workspace, {
                     at: journal.time(),
@@ -3525,6 +3532,8 @@ export function apply(ctx, config = {}) {
                 const sessionId = String(session.id);
                 const previousTurn = turns.get(sessionId);
                 turns.set(sessionId, payload.turn);
+                recoveredTurns.delete(sessionId);
+                recoveredTurns.delete(sessionId);
                 turnSteps.set(sessionId, payload.step);
                 metricsFor(sessionId, payload.turn);
                 const origin = session.header.origin === 'subagent' ? 'subagent' : 'root';
@@ -7273,7 +7282,7 @@ export function apply(ctx, config = {}) {
             const sessionGenerationAtEntry = sessionGeneration(sessionId);
             // Capture the originating turn before any await: a later turn's
             // cancellation state must not decide this start.
-            const entryTurn = turns.get(sessionId);
+            const entryTurn = turns.get(sessionId) ?? recoveredTurns.get(sessionId) ?? recoveredTurns.get(sessionId);
             const cancelled = () => exec.signal?.aborted === true || turnCancelled(sessionId, entryTurn);
             // Invocation order: a call that started before a checkpoint amendment
             // but returned after it must not count as a later remedy call.
@@ -9764,7 +9773,9 @@ export function apply(ctx, config = {}) {
                 // followed by a new turn must never activate a reviewer.
                 const sessionIdAtEntry = String(agent.session.id);
                 const sessionGenerationAtEntry = sessionGeneration(sessionIdAtEntry);
-                const entryTurn = turnMetrics.get(sessionIdAtEntry)?.turn ?? turns.get(sessionIdAtEntry);
+                const entryTurn = turnMetrics.get(sessionIdAtEntry)?.turn ??
+                    turns.get(sessionIdAtEntry) ??
+                    recoveredTurns.get(sessionIdAtEntry);
                 const workspace = workspaceFor(services, agent.session);
                 if (workspace === undefined)
                     throw new Error('workflows: the session workspace is unavailable');
