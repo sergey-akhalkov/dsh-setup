@@ -1,5 +1,8 @@
 # Issues and deferred work
 
+- **Gate state.** Spec review and all three task-review sections hold PASS records; the integration
+  review is the only gate left before the archive. The remaining scheduled items below do not block.
+
 - **Review state.** The spec review holds a PASS; section 1's task review holds a PASS with its
   portable approvals committed. Sections 2 and 3 still need their task reviews, and the integration
   review follows them.
