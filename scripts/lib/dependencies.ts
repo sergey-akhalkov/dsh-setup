@@ -163,7 +163,7 @@ function workspaceManifests(repo: RepoSource): WorkspaceManifest[] {
 /** A row keyed by the third-party package it describes. */
 /** True when the command appears as complete tokens, not inside a longer token. */
 function containsCommand(document: string, command: string): boolean {
-  const token = /[A-Za-z0-9_@./=-]/u
+  const token = /[A-Za-z0-9_@./=~]/u
   let index = document.indexOf(command)
   while (index !== -1) {
     const before = index === 0 ? '' : (document[index - 1] ?? '')
@@ -765,10 +765,12 @@ export function checkDependencies(inventory: Inventory, repo: RepoSource): strin
   // because the profile records `$ApiVersion` as HINDSIGHT_EMBED_API_VERSION.
   const installer = repo.read('install.ps1')
   if (installer !== undefined) {
-    // Only active assignments count: a commented old pin must not mask drift.
+    // Only active assignments count: a commented old pin (line or block comment)
+    // must not mask drift, and two active values are ambiguous.
     const activePin = (variable: string): string | undefined => {
       const pattern = new RegExp(`\\$${variable}\\s*=\\s*'([^']+)'`, 'u')
       const values = installer
+        .replaceAll(/<#[\s\S]*?#>/gu, '')
         .split(/\r?\n/u)
         .filter((line) => !line.trimStart().startsWith('#'))
         .map((line) => pattern.exec(line)?.[1])
