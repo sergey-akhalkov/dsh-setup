@@ -748,6 +748,19 @@ export function createWorktreeRoutes(host) {
                             file.differs !== guard.facts.flagged[index]?.differs)) {
                         return errorResponse(409, 'The worktree changed after the confirmation; review the refreshed details.', finalRead === undefined ? {} : await refreshedDetail(finalRead, host, workspace));
                     }
+                    // The permanent protections apply to the authoritative final read too:
+                    // a contained checkout first reported there must refuse the removal.
+                    const finalRow = planCandidate(finalRead.facts, finalRead.identity, host, 0);
+                    const finalAttempt = await confirmationAttempt(finalRow, finalRead.facts, finalRead.identity.baseCommit, host.git ?? {});
+                    if (finalAttempt.confirmation === undefined ||
+                        finalAttempt.confirmation.fingerprint !== fingerprint) {
+                        return errorResponse(409, 'The worktree changed after the confirmation; review the refreshed details.', {
+                            ...(finalAttempt.confirmation === undefined
+                                ? {}
+                                : { confirmation: finalAttempt.confirmation }),
+                            detail: await detailOf(finalRow, finalRead.facts, finalRead.identity.baseCommit),
+                        });
+                    }
                     // No await may follow this synchronous live count before the removal.
                     const afterHashAgents = host.liveAgentCountNow?.(workspace);
                     if (afterHashAgents === undefined) {
