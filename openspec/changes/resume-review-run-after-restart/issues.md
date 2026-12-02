@@ -1,5 +1,7 @@
 # Issues and deferred work
 
+- **Remaining gate.** The task section review on the recovered-turn fix is the only open gate on the code side; the parked redesign items (watcher unknown-turn resume, resume rule/store matching, startup recovery loop) are the block to a PASS.
+
 - **Recovered-turn store (53beba3, fixed).** The watcher keeps a journal-recovered turn in its own map: tool and command starts use it for the cancellation binding, while pre-step and adoption still treat the turn as unobserved, so the progress-gate fingerprint capture is preserved.
 
 - **Live-map exclusion (4626f2d, fixed).** A journal-recovered watcher turn stays local to the event: writing it into the live map made the next root pre-step skip the implementation fingerprint and let a shell edit bypass the progress gate. The pre-step now also captures a baseline when the map has no entry for the turn.
