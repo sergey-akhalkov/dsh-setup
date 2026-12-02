@@ -1,0 +1,16 @@
+{
+  "rule": "task-review",
+  "change": "resume-review-run-after-restart",
+  "scope": "task",
+  "taskId": "5bc6bf9fdeb83538",
+  "digest": "63e7df2ad31e3895c6e144679f10293d6c45027304f4eb1cf4b569392e1af214",
+  "worktreeDigest": "bb56c25b11065f9adc9a057cbf013860b33961fc83cd9aabd3e5a278fc4d18af",
+  "verdict": "PASS",
+  "findings": [],
+  "target": {
+    "provider": "codex-subagent",
+    "model": "gpt-6.2-astra",
+    "reasoningEffort": "xhigh"
+  },
+  "time": "2026-12-02T15:23:50.091Z"
+}
