@@ -1394,6 +1394,7 @@ async function reviewCloseStatus(
   openRuns: readonly ReviewUnitRun[],
   liveReview: boolean,
   liveDigest: string | undefined,
+  liveScopeDigest: string | undefined,
   expectedDigest: string | undefined,
   dispatchFailure?: string,
   siblingLiveRunId?: string,
@@ -1492,11 +1493,16 @@ async function reviewCloseStatus(
     // successor run the trigger started for the same whole-scope unit is live
     // coverage too: this run waits on that shared review instead of steering.
     if (state === 'done' || state === 'cancelled') return undefined
-    // A whole-scope live review covers the unit only at its bound digest; an
-    // older-digest run falls through to the explicit-start remedy.
+    // A whole-scope live review covers the unit only at its bound digest: the
+    // run's ordinary digest or its scoped worktree digest must match the
+    // current one. An older-digest run falls through to the explicit-start
+    // remedy; a run without either digest keeps the liveness fallback.
     if (
       liveReview &&
-      (liveDigest === undefined || expectedDigest === undefined || liveDigest === expectedDigest)
+      (expectedDigest === undefined ||
+        (liveDigest === undefined && liveScopeDigest === undefined) ||
+        liveDigest === expectedDigest ||
+        liveScopeDigest === expectedDigest)
     ) {
       return { uncovered: [], live: [run.id] }
     }
@@ -10780,7 +10786,8 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
                   reviewTimeoutMs(),
                 ).catch(() => undefined)
               : undefined
-          const closeLiveDigest = reviewScheduler?.scopeDigestFor(current.id)
+          const closeLiveDigest = reviewScheduler?.digestFor(current.id)
+          const closeLiveScopeDigest = reviewScheduler?.scopeDigestFor(current.id)
           const review =
             reviewOwned && reviewStep !== undefined && typeof current.context.name === 'string'
               ? await reviewCloseStatus(
@@ -10792,6 +10799,7 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
                   reviewOpenRuns,
                   reviewScheduler?.liveRunById(current.id) !== undefined,
                   closeLiveDigest,
+                  closeLiveScopeDigest,
                   closeExpectedDigest,
                   dispatchFailure,
                   siblingUnitRunId,
@@ -10963,9 +10971,13 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
                 change: name,
                 phase: reviewPhase('whole', settledStep.review?.phase),
               })
-              // A live run covers this change only at the digest it is bound to;
-              // an older-digest run leaves the current obligation uncovered.
+              // A live run covers this change only at the digest it is bound to:
+              // its ordinary digest or its scoped worktree digest. An older-digest
+              // run leaves the current obligation uncovered; a run with neither
+              // digest keeps the liveness fallback.
               const liveDigest =
+                liveUnit === undefined ? undefined : reviewScheduler?.digestFor(liveUnit.id)
+              const liveScopeDigest =
                 liveUnit === undefined ? undefined : reviewScheduler?.scopeDigestFor(liveUnit.id)
               const currentDigest =
                 liveUnit === undefined
@@ -10978,9 +10990,10 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
                     ).catch(() => undefined)
               const liveCoversDigest =
                 liveUnit !== undefined &&
-                (liveDigest === undefined ||
-                  currentDigest === undefined ||
-                  liveDigest === currentDigest)
+                (currentDigest === undefined ||
+                  (liveDigest === undefined && liveScopeDigest === undefined) ||
+                  liveDigest === currentDigest ||
+                  liveScopeDigest === currentDigest)
               // An explicit retry preparing its snapshot is a live admission
               // even before the scheduler holds it: the close waits, not refuses.
               if (
