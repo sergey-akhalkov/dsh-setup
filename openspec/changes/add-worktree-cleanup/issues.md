@@ -14,6 +14,7 @@
   inventory parsers accept an unterminated registration; last-activity lstat can follow a replacement
   link outside the checkout; inventory retains a base that disappeared during the read; a tag sharing
   the fallback branch name discards valid ancestry.
+- **Deferred P1s, section 3.** The 409 refusal payload is built from the pre-status inventory, so the file that invalidated the confirmation can be missing from it (it is listed in refreshed details on the next attempt); the client-side select-all and diff findings remain as recorded below.
 - **Deferred P1s, section 2.** History omits the identity-unavailable diagnostic after enrollment when no earlier write failure exists; a failed machine-local write hides independently readable legacy reports; a sweep stopped by Host disposal records the ordinary clean-lane reason instead of the disposal reason.
 - **Deferred P1s, section 5.** Both guides say a sweep can delete ignored files (the policy keeps a
   checkout containing one; only an acknowledged force delete removes it); `DETAIL.md` describes the
