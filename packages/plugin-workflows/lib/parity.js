@@ -1288,13 +1288,39 @@ export function checkpointCloseIssue(input) {
         : typeof record.outcome === 'string'
             ? record.outcome
             : '';
+    // The record must be the latest host-observed write, whatever its outcome: a
+    // failed overwrite must not leave an older done record authorizing the close.
+    const latestObserved = input.observations
+        .filter((entry) => entry.ok && entry.toolName === 'work_checkpoint')
+        .reduce((last, entry) => (last === undefined || (entry.seq ?? 0) >= (last.seq ?? 0) ? entry : last), undefined);
+    if (latestObserved !== undefined) {
+        const observedDigest = typeof latestObserved.detail === 'string'
+            ? /Decision digest ([a-f0-9]{64})/u.exec(latestObserved.detail)?.[1]
+            : undefined;
+        if (latestObserved.callId !== undefined &&
+            record.callId !== undefined &&
+            (record.callId !== latestObserved.callId ||
+                (observedDigest !== undefined && record.digest !== observedDigest))) {
+            return 'the checkpoint record is stale; the latest host-observed work_checkpoint does not match it, so call work_checkpoint again before the close';
+        }
+    }
     if (outcome !== 'continue') {
         // A done or satisfied plan is stale while any human answer lacks an
         // authenticated amendment written after that reply.
         const decisions = persistedDecisions(record);
+        // One recorded answer covers only the questions it actually answered: an
+        // `answered` entry for the ask call does not settle its siblings.
+        const answersDecision = (reply) => {
+            const answered = reply.questionIds ?? [];
+            if (answered.length === 0) {
+                return decisions.some((entry) => entry.askCallId === reply.askCallId && entry.kind === 'answered');
+            }
+            return answered.every((questionId) => decisions.some((entry) => entry.askCallId === reply.askCallId &&
+                entry.id === questionId &&
+                entry.kind === 'answered'));
+        };
         const uncovered = (input.questionReplies ?? []).find((reply) => {
-            const decision = decisions.find((entry) => entry.askCallId === reply.askCallId);
-            if (decision === undefined || decision.kind !== 'answered')
+            if (!answersDecision(reply))
                 return true;
             return input.checkpointOrder === undefined || reply.order > input.checkpointOrder;
         });
@@ -1358,10 +1384,25 @@ export function checkpointCloseIssue(input) {
         if (!matched) {
             return `execute the bottleneck remedy: write one of the declared targets of bottleneck "${id}" before the close`;
         }
+        // A final answer that arrived after the checkpoint needs its amendment even
+        // when the lead action itself completed.
+        const newer = (input.questionReplies ?? []).find((reply) => input.checkpointOrder !== undefined && record.callId !== undefined
+            ? reply.order > input.checkpointOrder
+            : false);
+        if (newer !== undefined) {
+            return `an answer to ask ${newer.askCallId} arrived after the checkpoint; record an amended work_checkpoint naming it before the close`;
+        }
     }
     else if (action === 'user_decision') {
         const decisions = persistedDecisions(record);
-        const uncovered = (input.questionReplies ?? []).find((reply) => !decisions.some((decision) => decision.askCallId === reply.askCallId));
+        const covered = (reply) => {
+            const answered = reply.questionIds ?? [];
+            if (answered.length === 0) {
+                return decisions.some((decision) => decision.askCallId === reply.askCallId);
+            }
+            return answered.every((questionId) => decisions.some((decision) => decision.askCallId === reply.askCallId && decision.id === questionId));
+        };
+        const uncovered = (input.questionReplies ?? []).find((reply) => !covered(reply));
         if (uncovered !== undefined) {
             return `an answer to ask ${uncovered.askCallId} has no authenticated amendment; record one before the close`;
         }

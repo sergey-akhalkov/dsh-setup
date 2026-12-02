@@ -320,6 +320,25 @@ describe('local autonomy state', () => {
     expect(countCalls(harness, 'resume')).toBe(1)
   })
 
+  it('keeps a decision held when the message says it stays pending', async () => {
+    const harness = createHarness()
+    setGoal(harness, { activation: 'disarmed' })
+    writeRecord(harness, 'withholding.json', {
+      version: 1,
+      reason: 'user_decision',
+      detail: 'region choice pending',
+      subject: 'region',
+      at: 'now',
+    })
+    turnStart(harness, 1)
+    directMessageText(
+      harness,
+      'Use placeholder values in the tests while the region decision stays pending.',
+    )
+    await harness.flush()
+    expect(readRecord(harness, 'withholding.json')).toMatchObject({ reason: 'user_decision' })
+  })
+
   it('releases a legacy long decision through an exact checkpoint answer', async () => {
     const harness = createHarness()
     setGoal(harness, { activation: 'disarmed' })

@@ -9847,7 +9847,7 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
         }
         const replyEvidence = ((): {
           checkpointOrder?: number
-          replies: Array<{ askCallId: string; order: number }>
+          replies: Array<{ askCallId: string; order: number; questionIds: readonly string[] }>
         } => {
           let events: readonly { type?: string; data?: unknown }[]
           try {
@@ -9858,7 +9858,11 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
           if (!Array.isArray(events)) return { replies: [] }
           const checkpointCalls = new Set<string>()
           const askCalls = new Set<string>()
-          const replies: Array<{ askCallId: string; order: number }> = []
+          const replies: Array<{
+            askCallId: string
+            order: number
+            questionIds: readonly string[]
+          }> = []
           let checkpointOrder: number | undefined
           let start = 0
           for (let index = 0; index < events.length; index += 1) {
@@ -9917,7 +9921,14 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
                   value !== null &&
                   Array.isArray((value as { answers?: unknown }).answers)
                 ) {
-                  replies.push({ askCallId: callId, order: index })
+                  const answered = ((value as { answers: unknown[] }).answers ?? [])
+                    .map((entry) =>
+                      typeof entry === 'object' && entry !== null
+                        ? (entry as { id?: unknown }).id
+                        : undefined,
+                    )
+                    .filter((entry): entry is string => typeof entry === 'string')
+                  replies.push({ askCallId: callId, order: index, questionIds: answered })
                 }
               } catch {
                 // A non-JSON tool result is not an answer batch.
@@ -9927,7 +9938,7 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
             if (event?.type !== 'user/message') continue
             const source = event.data?.source
             if (source?.kind !== 'user-question-reply' || source.callId === undefined) continue
-            replies.push({ askCallId: source.callId, order: index })
+            replies.push({ askCallId: source.callId, order: index, questionIds: [] })
           }
           return {
             ...(checkpointOrder === undefined ? {} : { checkpointOrder }),

@@ -8314,7 +8314,12 @@ export function apply(ctx, config = {}) {
                             if (typeof value === 'object' &&
                                 value !== null &&
                                 Array.isArray(value.answers)) {
-                                replies.push({ askCallId: callId, order: index });
+                                const answered = (value.answers ?? [])
+                                    .map((entry) => typeof entry === 'object' && entry !== null
+                                    ? entry.id
+                                    : undefined)
+                                    .filter((entry) => typeof entry === 'string');
+                                replies.push({ askCallId: callId, order: index, questionIds: answered });
                             }
                         }
                         catch {
@@ -8327,7 +8332,7 @@ export function apply(ctx, config = {}) {
                     const source = event.data?.source;
                     if (source?.kind !== 'user-question-reply' || source.callId === undefined)
                         continue;
-                    replies.push({ askCallId: source.callId, order: index });
+                    replies.push({ askCallId: source.callId, order: index, questionIds: [] });
                 }
                 return {
                     ...(checkpointOrder === undefined ? {} : { checkpointOrder }),

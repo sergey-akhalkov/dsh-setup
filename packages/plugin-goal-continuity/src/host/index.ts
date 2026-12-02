@@ -4612,8 +4612,14 @@ function planStop(plan: ContinuationPlan): { cause: StopCause; detail: string } 
       ) ?? -1
     decision = index >= 0 ? plan.decisions?.[index] : undefined
   }
-  // An authenticated human answer or every eligible authenticated assumption continues.
-  if (decision?.kind === 'answered') return undefined
+  // An authenticated human answer with a concrete choice, or every eligible
+  // authenticated assumption, continues; a skipped item carries no choice.
+  const chosen =
+    decision?.kind === 'answered' &&
+    (decision.option !== undefined ||
+      (decision.selected?.length ?? 0) > 0 ||
+      (decision.answer ?? '').trim() !== '')
+  if (chosen) return undefined
   if (decision?.kind === 'assumed' && decision.reversible === true) return undefined
   return {
     cause: 'checkpoint-user-decision',
@@ -5111,11 +5117,15 @@ function unreleasedStopInLog(agent: Agent, includeNonGoal = true): boolean {
   let lastDirect = -1
   let lastStop = -1
   let turnGoal = false
+  let guardFollowup = false
   const events = sessionEvents(agent)
   for (let index = 0; index < events.length; index += 1) {
     const event = events[index]
     if (event?.type === 'turn/start') {
-      turnGoal = false
+      // The turn after a loop-guard reset is the guard's own follow-up, so a Stop
+      // on it is a goal stop even though its user message is not goal-sourced.
+      turnGoal = guardFollowup
+      guardFollowup = false
       continue
     }
     if (event?.type === 'user/message') {
@@ -5127,6 +5137,12 @@ function unreleasedStopInLog(agent: Agent, includeNonGoal = true): boolean {
       const reason = event.data.reason
       if (reason.kind === 'aborted' && reason.reason.kind === 'user') {
         if (turnGoal || includeNonGoal) lastStop = index
+      } else if (
+        reason.kind === 'aborted' &&
+        reason.reason.kind === 'hook' &&
+        reason.reason.reason.startsWith('loop-guard:reset:')
+      ) {
+        guardFollowup = true
       }
       continue
     }
@@ -5269,7 +5285,13 @@ function releaseUserDecisionOnDirectInput(
     /\b(use|choose|go with|pick|approve|reject|withdraw|cancel|instead|change to|proceed with|set|answer|decide)\b/u.test(
       normalized,
     )
-  if (inquiry || mention || refusal || !resolves) return
+  // An instruction that explicitly leaves the decision pending is not its answer,
+  // even when it uses a resolution verb for unrelated work.
+  const staysPending =
+    /\b(stays?|remains?|keeps?|is|are)\s+(still\s+)?(pending|open|unresolved|undecided)\b/u.test(
+      normalized,
+    ) || /\bleave\b[^.!?]{0,40}\b(pending|open)\b/u.test(normalized)
+  if (inquiry || mention || refusal || staysPending || !resolves) return
   const named = decisionIdentities(agent).filter((identity) => namesDecision(normalized, identity))
   // A clipped prefix that names several identities is ambiguous: keep every hold.
   if (named.length > 1) return
@@ -7560,6 +7582,8 @@ function authenticateDecisions(
           `work_checkpoint.${field} claims an answer that ask call "${askCallId}" did not return or receive`,
         )
       }
+      // A skipped item records no choice; it is recorded for transparency but
+      // never releases its bottleneck (planStop requires a concrete choice).
       const offered = question.options?.map((option) => option.label) ?? []
       const option =
         decision.option === undefined ? undefined : canonicalOption(offered, decision.option)
@@ -9755,14 +9779,13 @@ export function apply(ctx: Context, config?: Config): void {
     }
     if (invalidStateRecord(workspace, sessionId) !== undefined) return
     if (readStopMarker(workspace, sessionId) !== undefined) return
-    if (readWithholding(workspace, sessionId) !== undefined) return
     if (readRecoveryClaim(workspace, sessionId) !== undefined) return
-    if (readKnownClear(workspace, sessionId) === undefined) return
     // Path groups and lane targets are tool paths, not continuity-state paths.
     const evidenceWorkspace = workspaceFor(ctx, agent)
     const evidence = checkpointEvidence(agent, turn, evidenceWorkspace, state.shellOutcomes)
     // Any done checkpoint in the turn vetoes adoption, even a later continue, and
-    // the goal-less done must withhold until a new goal releases it.
+    // a done checkpoint must be recorded even while an earlier decision still
+    // withholds: resolving that decision must leave done in force.
     if (turnCheckpointHasDone(evidence)) {
       writeWithholding(
         workspace,
@@ -9773,6 +9796,11 @@ export function apply(ctx: Context, config?: Config): void {
       appendStatus(workspace, sessionId, 'stop', 'a goal-less checkpoint declared done')
       return
     }
+    if (readWithholding(workspace, sessionId) !== undefined) return
+    // A clear or Stop suppression recorded in memory still blocks adoption when
+    // its marker write failed; only a later direct user message clears it.
+    if (state.suppression !== null) return
+    if (readKnownClear(workspace, sessionId) === undefined) return
     const plan = checkpointPlan(evidence, evidenceWorkspace)
     // A done plan declares nothing to adopt.
     if (plan?.outcome === 'done') return
@@ -9813,7 +9841,10 @@ export function apply(ctx: Context, config?: Config): void {
       const resolvedDecision = plan.decisions?.some(
         (decision) =>
           (decision.id === plan.bottleneck?.id || decision.askCallId === plan.bottleneck?.id) &&
-          (decision.kind === 'answered' ||
+          ((decision.kind === 'answered' &&
+            (decision.option !== undefined ||
+              (decision.selected?.length ?? 0) > 0 ||
+              (decision.answer ?? '').trim() !== '')) ||
             (decision.kind === 'assumed' && decision.reversible === true)),
       )
       if (resolvedDecision !== true) {
@@ -9856,6 +9887,7 @@ export function apply(ctx: Context, config?: Config): void {
     if (readStopMarker(workspace, sessionId) !== undefined) return
     if (readWithholding(workspace, sessionId) !== undefined) return
     if (readRecoveryClaim(workspace, sessionId) !== undefined) return
+    if (state.suppression !== null) return
     if (readKnownClear(workspace, sessionId) === undefined) return
     refreshPendingAskHolds(agent, state)
     if (state.pendingAskHolds.size > 0) return
@@ -9927,6 +9959,16 @@ export function apply(ctx: Context, config?: Config): void {
     askCallId: string,
     reviewWorkspace: string,
   ): Promise<void> {
+    // A user Stop revokes the restored question: never start its reviewer, and
+    // re-check immediately before the dispatch because the work above is async.
+    const stopped = (): boolean =>
+      readStopMarker(reviewWorkspace, agent.session.id) !== undefined ||
+      readStopMarker(workspaceFor(ctx, agent), agent.session.id) !== undefined ||
+      unreleasedStopInLog(agent, resolved.resumeAfterUserStop === 'never')
+    if (stopped()) {
+      appendStatus(reviewWorkspace, agent.session.id, 'stop', 'a Stop cancelled the restored ask review')
+      return
+    }
     const events = sessionEvents(agent)
     let argumentsValue: unknown
     for (const event of events) {
@@ -9994,6 +10036,10 @@ export function apply(ctx: Context, config?: Config): void {
         'restart',
         'the restored ask review could not run',
       )
+      return
+    }
+    if (stopped()) {
+      appendStatus(reviewWorkspace, agent.session.id, 'stop', 'a Stop cancelled the restored ask review')
       return
     }
     const outcome = await runReview(
@@ -11554,7 +11600,11 @@ export function apply(ctx: Context, config?: Config): void {
       const reuse =
         pending?.kind === 'extension' &&
         pending.goalId === goal.id &&
-        pending.revision === current.revision
+        pending.revision === current.revision &&
+        // Only a journal that names an unpaid charge for this goal may be
+        // reused; a legacy identity-only journal proves no paid extension and
+        // must take the ordinary limit path.
+        (pending.extensions[goal.id] ?? 0) > used
       if (!reuse && used >= resolved.maxRoundExtensions) {
         terminate(
           agent,
@@ -11899,11 +11949,15 @@ export function apply(ctx: Context, config?: Config): void {
   }
 
   /** Track a root agent's first observation and defer its restart decision. */
-  function observeAgent(agent: Agent): void {
+  function observeAgent(agent: Agent, source?: string): void {
     if (!isRootAgent(agent)) return
     const state = stateFor(agent)
     const createdAt = agent.session.header.createdAt
-    const restored = Number.isSafeInteger(createdAt) ? createdAt < mountedAt : !state.observed
+    // A `resume` of a session created after plugin mount is still a restart; any
+    // other source keeps the creation-time or first-observation fallback.
+    const bySource = source === 'resume' ? true : undefined
+    const restored =
+      bySource ?? (Number.isSafeInteger(createdAt) ? createdAt < mountedAt : !state.observed)
     state.restartPending = restored
     state.lastSettledAt = Date.now()
     state.observed = true
@@ -13262,8 +13316,8 @@ export function apply(ctx: Context, config?: Config): void {
       // Fail open.
     }
   })
-  ctx.on('agent/created', ({ agent }) => {
-    observeAgent(agent)
+  ctx.on('agent/created', (event) => {
+    observeAgent(event.agent, (event as { readonly source?: string }).source)
     return undefined
   })
   ctx.on('agent/disposed', ({ agent }) => {
