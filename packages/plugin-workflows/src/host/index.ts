@@ -5063,8 +5063,12 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
         // alone leaves the attempt for the next event.
         void (async () => {
           const sessionKey = String(session.id)
+          // A tool result without a live execution signal cannot prove a live
+          // turn, even when the in-memory map holds a turn recovered from the
+          // journal by a watcher event.
+          if (exec.signal === undefined || exec.signal.aborted) return
           let ownerTurn = turns.get(sessionKey)
-          if (ownerTurn === undefined && exec.signal !== undefined && !exec.signal.aborted) {
+          if (ownerTurn === undefined) {
             ownerTurn = await journalTurnOf(workspace, sessionKey)
           }
           if (ownerTurn === undefined || turnCancelled(sessionKey, ownerTurn)) return
