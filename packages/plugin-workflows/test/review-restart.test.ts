@@ -281,13 +281,27 @@ describe('restart supersede', () => {
     // fresh round are version 2, so the cross-version branch is exercised.
     const recorded = {
       ...base,
-      context: { ...base.context, reviewRule: 'task-review', reviewStore: 'task-review' },
       reviewKey: INPUT.unitKey,
+      reviewRule: 'task-review',
+      reviewStore: 'task-review',
     }
     const state = harness(recorded)
     await supersedeInterruptedReviews(state.deps, { ...INPUT, definitionVersion: 2 })
     expect(state.writes).toHaveLength(1)
     expect(state.writes[0]?.status).toBe('cancelled')
+    // A recorded rule change is unverifiable across versions: preserve the run.
+    const changed = harness({ ...recorded, reviewRule: 'other-review' })
+    await supersedeInterruptedReviews(changed.deps, { ...INPUT, definitionVersion: 2 })
+    expect(changed.writes).toEqual([])
+    // The earlier build wrote the same identity inside the signed context: an
+    // upgraded host still recognizes the predecessor.
+    const priorFormat = harness({
+      ...interrupted(),
+      reviewKey: INPUT.unitKey,
+      context: { ...base.context, reviewRule: 'task-review', reviewStore: 'task-review' },
+    })
+    await supersedeInterruptedReviews(priorFormat.deps, { ...INPUT, definitionVersion: 2 })
+    expect(priorFormat.writes).toHaveLength(1)
   })
 
   it('keeps a predecessor of another definition version resumable', async () => {

@@ -115,6 +115,8 @@ export function createRun(input) {
         ...(input.dedupeKey === undefined ? {} : { dedupeKey: input.dedupeKey }),
         ...(input.triggerKeys === undefined ? {} : { triggerKeys: input.triggerKeys }),
         ...(input.reviewKey === undefined ? {} : { reviewKey: input.reviewKey }),
+        ...(input.reviewRule === undefined ? {} : { reviewRule: input.reviewRule }),
+        ...(input.reviewStore === undefined ? {} : { reviewStore: input.reviewStore }),
     };
 }
 function errorMessage(error) {

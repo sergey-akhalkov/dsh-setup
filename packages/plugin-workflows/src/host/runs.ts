@@ -164,6 +164,9 @@ export interface WorkflowRun {
    * truncation could drop it. A resume only matches this captured key.
    */
   readonly reviewKey?: string
+  /** The review rule and store captured at start, outside the bounded context. */
+  readonly reviewRule?: string
+  readonly reviewStore?: string
   /** The turn whose maxBlocks budget the current turnBlocks count belongs to. */
   readonly turnBlocksTurn?: number
 }
@@ -206,6 +209,8 @@ export interface CreateRunInput {
   readonly dedupeKey?: string
   readonly triggerKeys?: readonly string[]
   readonly reviewKey?: string
+  readonly reviewRule?: string
+  readonly reviewStore?: string
 }
 
 /** Normalize an input or stored definition identity to the persisted object. */
@@ -253,6 +258,8 @@ export function createRun(input: CreateRunInput): WorkflowRun {
     ...(input.dedupeKey === undefined ? {} : { dedupeKey: input.dedupeKey }),
     ...(input.triggerKeys === undefined ? {} : { triggerKeys: input.triggerKeys }),
     ...(input.reviewKey === undefined ? {} : { reviewKey: input.reviewKey }),
+    ...(input.reviewRule === undefined ? {} : { reviewRule: input.reviewRule }),
+    ...(input.reviewStore === undefined ? {} : { reviewStore: input.reviewStore }),
   }
 }
 

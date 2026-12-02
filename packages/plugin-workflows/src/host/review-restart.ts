@@ -281,9 +281,15 @@ export async function supersedeInterruptedReviews(
    */
   const sameUnit = (run: WorkflowRun, definition: Definition, step: Step): boolean => {
     if (run.definition.id !== input.definitionId) return false
-    const recordedRule = typeof run.context.reviewRule === 'string' ? run.context.reviewRule : undefined
+    // The top-level fields are the current format; the earlier build wrote the
+    // same two values inside the signed context, so an upgraded host still
+    // recognizes a predecessor created before the move.
+    const recordedRule =
+      run.reviewRule ??
+      (typeof run.context.reviewRule === 'string' ? run.context.reviewRule : undefined)
     const recordedStore =
-      typeof run.context.reviewStore === 'string' ? run.context.reviewStore : undefined
+      run.reviewStore ??
+      (typeof run.context.reviewStore === 'string' ? run.context.reviewStore : undefined)
     if (run.definition.version === input.definitionVersion) {
       if (reviewIdentityOf(definition, step) !== input.rule) return false
       if (reviewStoreOf(definition, step) !== input.store) return false

@@ -1729,14 +1729,6 @@ export function apply(ctx, config = {}) {
             const runContext = {
                 ...(event.name === undefined ? {} : { name: event.name }),
                 ...extraContext,
-                // The run records the review identity it was created under, so cleanup
-                // can verify a predecessor across a definition-version bump.
-                ...(reviewStep === undefined
-                    ? {}
-                    : {
-                        reviewRule: reviewIdentityOf(definition, reviewStep),
-                        reviewStore: reviewStoreOf(definition, reviewStep),
-                    }),
             };
             const capturedReviewKey = reviewStep === undefined ? undefined : reviewKeyOfContext(reviewStep, runContext);
             const run = createRun({
@@ -1749,6 +1741,12 @@ export function apply(ctx, config = {}) {
                 now: journal.time(),
                 ...(scopedKey === undefined ? {} : { dedupeKey: scopedKey }),
                 ...(capturedReviewKey === undefined ? {} : { reviewKey: capturedReviewKey }),
+                ...(reviewStep === undefined
+                    ? {}
+                    : {
+                        reviewRule: reviewIdentityOf(definition, reviewStep),
+                        reviewStore: reviewStoreOf(definition, reviewStep),
+                    }),
             });
             // A queued trigger evaluation can run after the session was disposed.
             creationCounter += 1;
@@ -6444,24 +6442,23 @@ export function apply(ctx, config = {}) {
         reserveStart(workspace);
         try {
             const reviewStep = definition.steps.find((step) => step.executor === 'review');
-            const signedContext = reviewStep === undefined
-                ? context
-                : {
-                    ...context,
-                    reviewRule: reviewIdentityOf(definition, reviewStep),
-                    reviewStore: reviewStoreOf(definition, reviewStep),
-                };
-            const capturedReviewKey = reviewStep === undefined ? undefined : reviewKeyOfContext(reviewStep, signedContext);
+            const capturedReviewKey = reviewStep === undefined ? undefined : reviewKeyOfContext(reviewStep, context);
             const run = createRun({
                 definition: { id: definition.id, name: definition.name, version: definition.version },
                 trigger: definition.trigger.kind,
                 session: sessionId,
                 workspace,
-                context: signedContext,
+                context,
                 steps: definition.steps.map((step) => step.id),
                 now: journal.time(),
                 ...(dedupeKey === undefined ? {} : { dedupeKey }),
                 ...(capturedReviewKey === undefined ? {} : { reviewKey: capturedReviewKey }),
+                ...(reviewStep === undefined
+                    ? {}
+                    : {
+                        reviewRule: reviewIdentityOf(definition, reviewStep),
+                        reviewStore: reviewStoreOf(definition, reviewStep),
+                    }),
             });
             creationCounter += 1;
             runCreationOrder.set(run.id, creationCounter);
