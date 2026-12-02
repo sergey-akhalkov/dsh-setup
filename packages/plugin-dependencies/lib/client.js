@@ -322,14 +322,17 @@ window.__ModuleLoader__.load({
     function refreshStep(row, step) {
       return step.replaceAll("{target}", row.target ?? "").replaceAll("{range}", row.range ?? "");
     }
+    function followUpsFor(row) {
+      return row.update.followUp.filter(
+        (step) => !(step.includes("{target}") && row.target === null || step.includes("{range}") && row.range === null)
+      );
+    }
     function lineFor(row) {
       const action = row.update.class === "edit" ? "Edit" : "Run";
       const link = row.releaseUrl !== null && validHttpsUrl(row.releaseUrl) ? `
       Release: ${row.releaseUrl}` : "";
       const command = refreshCommand(row) ?? "No concrete command: the check produced no target.";
-      const followUps = row.update.followUp.filter(
-        (step) => !(step.includes("{target}") && row.target === null || step.includes("{range}") && row.range === null)
-      );
+      const followUps = followUpsFor(row);
       const steps = followUps.length === 0 ? "" : `
       Follow-up:
     ${followUps.map((step) => `  - ${refreshStep(row, step)}`).join("\n")}`;
@@ -683,9 +686,9 @@ window.__ModuleLoader__.load({
                     ")"
                   ] })
                 ] }),
-                row.update.followUp.length === 0 ? null : /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
+                followUpsFor(row).length === 0 ? null : /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
                   /* @__PURE__ */ (0, import_jsx_runtime.jsx)("dt", { children: t("detail.followUp") }),
-                  /* @__PURE__ */ (0, import_jsx_runtime.jsx)("dd", { children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("ul", { children: row.update.followUp.map((step) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("li", { children: refreshStep(row, step) }, step)) }) })
+                  /* @__PURE__ */ (0, import_jsx_runtime.jsx)("dd", { children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("ul", { children: followUpsFor(row).map((step) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("li", { children: refreshStep(row, step) }, step)) }) })
                 ] }),
                 row.releaseUrl !== null && validHttpsUrl(row.releaseUrl) ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
                   /* @__PURE__ */ (0, import_jsx_runtime.jsx)("dt", { children: t("detail.release") }),

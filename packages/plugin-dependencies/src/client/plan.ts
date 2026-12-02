@@ -158,6 +158,21 @@ export function refreshStep(row: WireRow, step: string): string {
   return step.replaceAll('{target}', row.target ?? '').replaceAll('{range}', row.range ?? '')
 }
 
+/**
+ * The follow-ups that can be printed: a step needing a target or range the check
+ * did not produce is withheld, so no incomplete command reaches the plan or the
+ * row disclosure.
+ */
+export function followUpsFor(row: WireRow): readonly string[] {
+  return row.update.followUp.filter(
+    (step) =>
+      !(
+        (step.includes('{target}') && row.target === null) ||
+        (step.includes('{range}') && row.range === null)
+      ),
+  )
+}
+
 function lineFor(row: WireRow): PlanLine {
   const action = row.update.class === 'edit' ? 'Edit' : 'Run'
   const link =
@@ -165,15 +180,7 @@ function lineFor(row: WireRow): PlanLine {
   const command = refreshCommand(row) ?? 'No concrete command: the check produced no target.'
   // The inventory pin is part of every refresh: the owning document and the row
   // must agree before the regenerated output can pass `validate:repo`.
-  // A follow-up that needs a missing target or range would print an incomplete
-  // command (for example `npm install -g pkg@`), so it is withheld entirely.
-  const followUps = row.update.followUp.filter(
-    (step) =>
-      !(
-        (step.includes('{target}') && row.target === null) ||
-        (step.includes('{range}') && row.range === null)
-      ),
-  )
+  const followUps = followUpsFor(row)
   const steps =
     followUps.length === 0
       ? ''

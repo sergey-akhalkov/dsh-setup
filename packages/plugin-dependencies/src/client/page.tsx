@@ -16,6 +16,7 @@ import {
   announcedCount,
   decisionDraft,
   defaultSelection,
+  followUpsFor,
   GROUP_LABEL,
   groupedRows,
   isSelectable,
@@ -227,12 +228,12 @@ function RowView(props: RowViewProps): ReactNode {
               )}
               <span className="dsh-deps-updateclass"> ({t(`class.${row.update.class}`)})</span>
             </dd>
-            {row.update.followUp.length === 0 ? null : (
+            {followUpsFor(row).length === 0 ? null : (
               <>
                 <dt>{t('detail.followUp')}</dt>
                 <dd>
                   <ul>
-                    {row.update.followUp.map((step) => (
+                    {followUpsFor(row).map((step) => (
                       <li key={step}>{refreshStep(row, step)}</li>
                     ))}
                   </ul>
