@@ -761,6 +761,16 @@ export function createWorktreeRoutes(host) {
                             detail: await detailOf(finalRow, finalRead.facts, finalRead.identity.baseCommit),
                         });
                     }
+                    // The bounded status inventory after the final hash proves that no
+                    // path appeared during it; the removal is bound to that complete set.
+                    if (host.readStatus === undefined) {
+                        return errorResponse(409, 'The Host cannot verify the final inventory, so removal is refused');
+                    }
+                    const lastStatus = await host.readStatus(finalRead.facts.checkout.path);
+                    if (!lastStatus.complete ||
+                        statusKey(lastStatus.changed) !== statusKey(finalRead.facts.changed)) {
+                        return errorResponse(409, 'The worktree changed after the confirmation; review the refreshed details.', await refreshedDetail(finalRead, host, workspace));
+                    }
                     // No await may follow this synchronous live count before the removal.
                     const afterHashAgents = host.liveAgentCountNow?.(workspace);
                     if (afterHashAgents === undefined) {
