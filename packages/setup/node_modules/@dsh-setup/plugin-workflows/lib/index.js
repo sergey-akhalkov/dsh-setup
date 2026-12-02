@@ -8441,7 +8441,10 @@ export function apply(ctx, config = {}) {
                             if (definition === undefined)
                                 return false;
                             const step = definition.steps.find((entry) => entry.executor === 'review');
-                            return (definition.settings.gate === 'review' &&
+                            // Only the built-in integration definition is completion-triggered;
+                            // a custom turn-close integration review keeps its own condition.
+                            return (definition.id === 'integration-review' &&
+                                definition.settings.gate === 'review' &&
                                 step?.review?.phase === 'integration' &&
                                 definition.trigger.kind === 'turn.stopping');
                         };
