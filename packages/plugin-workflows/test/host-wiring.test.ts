@@ -14677,7 +14677,7 @@ describe('public review start through the workflows tool', () => {
       const otherAgent = {
         ...host.agent,
         session: {
-          ...host.agent.session,
+          ...(host.agent.session as Record<string, unknown>),
           id: 'session-other',
           header: { origin: 'root', cwd: dir },
         },

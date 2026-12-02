@@ -1,36 +1,40 @@
 # Live verification (task 3.4)
 
-Environment: throwaway `DSH_HOME` in `%TEMP%` (profile `dev`, linked from the lane worktree's
-`packages/setup`), host on `127.0.0.1:3191`, headless Edge over CDP. The shared 3080 dev host was
-never accessed or reloaded; the live `~/.dsh` was never used. A temporary bundle
-`@dsh-setup/fixture-settings` added two setup-prefixed fixture rows (one with a profile-patch secret,
-one with an explicit default), then was removed from disk afterwards.
+Environment: throwaway `DSH_HOME` (`.tmp/settings-live/home`, `dev` profile from the `web` template,
+setup bundle linked from the lane worktree) with a temporary fixture bundle adding two
+`dsh-setup-` rows — a number/default row and a secret row. Host on `127.0.0.1:3181` (3191 was not
+listening), headless Edge over CDP. The Desktop and shared dev profiles were never used, and the host
+and browser were stopped afterwards. Evidence (reports, screenshots, export dump) lives under
+`.tmp/settings-live/`; this file records the observed results.
 
-Observed:
+## Observed
 
-1. Rows: `Showing 5 of 5 rows` — the three converted rows plus the two fixtures; values read from the
-   mirrored config.
-2. Save without reload: `worktrees.staleDays` 7→8 on blur showed `Saved and applied to the running
-   plugin.`, explicit marker, same page.
-3. Conflict: another writer set the same field; the blur write was refused with the conflict line and
-   the refreshed stored value kept.
-4. Reset + secret: `Reset values` restored inherited values; the configured secret survived in the
-   profile patch.
-5. Export → import no-op: export reported `0 non-portable value(s) excluded`; re-import reported
-   `applied: 0 · unchanged: 3` and wrote nothing. Exported document:
-   `{"version":1,"settings":{"dsh-setup-fixture":{"mode":"a","note":"custom-note"},"dsh-setup-fixture-plain":{"mode":"a","note":"custom-note"},"dsh-setup-worktrees":{"autoRemove":"managed","minIdleMinutes":15,"staleDays":8}}}`
-   (the worktree siblings appear because the accepted DSH 0.2.2-rc.5 volatile-object rebuild
-   materializes them on write — issue #29).
-6. Misspelled field: `"staleDayz"` rejected only that row (`not an editable, portable field`);
-   the real value stayed 8.
-7. Sparse document: naming only `reviewQueue.maxAttempts` reported unchanged; other rows untouched.
-8. Equal-to-inherited import: applying the inherited value removed the fixture's profile entry
-   (unnamed explicit default dropped) and the page showed `All values are inherited.`
-9. File-only note: all categories render, including `checkpoint.maxBlocks` with its workflows-retro
-   owner, export timers, MCP fleet, and observability rows.
-10. 560 px: fixture fields stack in one column; the last card is fully visible, normal viewport
-    scroll, no sticky bar.
+1. Rows: the three converted rows plus the two fixtures; the file-only note renders all categories
+   including `checkpoint.maxBlocks` with its workflows-retro owner, export timers, MCP fleet, and
+   observability rows.
+2. Writes without reload: `worktrees.staleDays` blur and the `goal-continuity` checkbox each saved
+   inline (`Saved and applied to the running plugin.`) on the same page.
+3. Conflict: a competing Host mutation produced the conflict line and the refreshed stored value
+   while keeping the draft.
+4. Reset + secret: `Reset values` restored inherited values; the configured secret record survived
+   and was never named by the reset write.
+5. Export → import: export was deterministic with the two fixture secrets excluded and counted
+   (`2 non-portable value(s) excluded`); re-import reported `unchanged: 4` and left the profile patch
+   byte-identical.
+6. Misspelled field: rejected only its row (`refused`), the real value intact.
+7. Sparse document: `unchanged: 1`; other rows untouched.
+8. Equal-to-inherited import: applied with effective values preserved. This Host kept the unnamed
+   explicit-default record instead of dropping it — allowed by the spec's "may", recorded as observed.
+9. 560×800: single column (497px), last card fully visible, `elementFromPoint` at its bottom is the
+   card itself, no sticky overlay, horizontal overflow 0.
+10. 375×800 (below the compact breakpoint): single column (312px), Worktrees card top 251.97 /
+    bottom 702.14 fully inside the viewport and the scroller at maximum scroll, `elementFromPoint` at
+    the card bottom is the card, zero fixed/sticky overlapping elements, horizontal overflow 0.
 
-Export text note: the exported file ended `}\n` after the client-bundle fix
-(`JSON.stringify(document, null, 2) + '\n'`); the previous template literal left four spaces after
-the trailing newline via the bundle's line prefix.
+## Open
+
+- `pnpm test` still has one unrelated real failure in `plugin-workflows` (`review-host.test.ts`
+  "supersedes a verdict-less interrupted round with one fresh reviewer", from `c9ef0834`) plus load
+  flakes that pass in isolation; neither belongs to this change.
+- A host-level regression test for the recovery retry (failed write for A reported by id, retry
+  touching only A while a resumed B stays running) is recorded in `issues.md`.

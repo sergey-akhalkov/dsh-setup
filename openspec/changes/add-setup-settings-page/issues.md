@@ -15,6 +15,6 @@
   `plugin-workflows` (`review-host.test.ts`, "supersedes a verdict-less interrupted round with one
   fresh reviewer", test from `c9ef0834`) owned by the parked `resume-review-run-after-restart` work;
   four other failures are load flakes that pass in isolation.
-- **Live verification (3.4).** No isolated throwaway `DSH_HOME`/profile and no fixture row: the only
-  live host is the operator's dev profile, which must not be reloaded. Needs a supervised run on a
-  separate port with a temporary setup-prefixed fixture row.
+- **Live verification (3.4).** Completed on an isolated throwaway host; results are in
+  `verification.md`. A host-level recovery-retry test (failed write for A, retry touching only A while
+  a resumed B stays running) remains a P1 test gap.
