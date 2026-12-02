@@ -534,11 +534,16 @@ function resumeHost(
 async function startWorkflows(host: ResumeHost, args: Record<string, unknown>): Promise<void> {
   const tool = host.toolDefinitions.find((entry) => entry.name === 'workflows') as
     | {
-        execute: (input: Record<string, unknown>, context: { agent: unknown }) => Promise<unknown>
+        execute: (
+          input: Record<string, unknown>,
+          context: { agent: unknown; signal?: AbortSignal },
+        ) => Promise<unknown>
       }
     | undefined
   if (tool === undefined) throw new Error('the workflows tool was not registered')
-  await tool.execute(args, { agent: host.agent })
+  // The live pipeline always supplies a cancellation signal; ordinary starts
+  // here exercise the bound-turn path, not the unbound deferral.
+  await tool.execute(args, { agent: host.agent, signal: new AbortController().signal })
 }
 
 async function waitFor(check: () => boolean | Promise<boolean>, timeoutMs = 20_000): Promise<void> {

@@ -7370,8 +7370,12 @@ export function apply(ctx, config = {}) {
             if (entryTurn === undefined &&
                 exec.signal === undefined &&
                 definitions.some((definition) => definition.steps.some((step) => step.executor === 'review'))) {
+                const liveTurnAtEntry = turns.get(sessionId);
                 entryTurn = await journalTurnOf(workspace, sessionId);
-                if (entryTurn === undefined && services.agents.get(sessionId)?.status === 'running') {
+                // A turn change or a stop observed while the journal was read makes
+                // the resolved turn unreliable, and an unbound start never dispatches.
+                if (turns.get(sessionId) !== liveTurnAtEntry || entryTurn === undefined) {
+                    entryTurn = undefined;
                     reviewStartPending = REVIEW_START_DEFERRED_REASON;
                 }
             }
@@ -9530,8 +9534,14 @@ export function apply(ctx, config = {}) {
                 let startTurn = entryTurn;
                 let pending;
                 if (reviewStep !== undefined && startTurn === undefined && entrySignal === undefined) {
+                    const liveTurnAtEntry = turns.get(sessionId);
                     startTurn = await journalTurnOf(workspace, sessionId);
-                    if (startTurn === undefined && services.agents.get(sessionId)?.status === 'running') {
+                    // A turn change or a stop observed while the journal was read makes
+                    // the resolved turn unreliable: leave the review for the next event.
+                    // An unbound start never dispatches, whether the owner reads running
+                    // or idle; only a watcher event keeps its idle exception.
+                    if (turns.get(sessionId) !== liveTurnAtEntry || startTurn === undefined) {
+                        startTurn = undefined;
                         pending = REVIEW_START_DEFERRED_REASON;
                     }
                 }

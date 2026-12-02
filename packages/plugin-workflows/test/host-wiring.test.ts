@@ -327,7 +327,27 @@ function fakeHost(
         ? { name }
         : undefined,
     register: (definition: unknown) => {
-      toolDefinitions.push(definition as Record<string, unknown>)
+      // The live executor always supplies an execution signal. The fake host
+      // mirrors that contract; a test that exercises the signal-less path opts
+      // out explicitly with `testSignalless: true`.
+      const entry = definition as Record<string, unknown>
+      const execute = entry.execute as
+        | ((args: unknown, exec: { agent?: unknown; signal?: AbortSignal }) => Promise<unknown>)
+        | undefined
+      toolDefinitions.push(
+        typeof execute === 'function'
+          ? {
+              ...entry,
+              execute: (args: unknown, exec: { agent?: unknown; signal?: AbortSignal }) =>
+                execute(
+                  args,
+                  exec.signal === undefined && (exec as { testSignalless?: boolean }).testSignalless !== true
+                    ? { ...exec, signal: new AbortController().signal }
+                    : exec,
+                ),
+            }
+          : entry,
+      )
       return () => {}
     },
   }
@@ -6503,6 +6523,8 @@ describe('configured maxRuns', () => {
           callId: 'review-pre-execute-call',
           name: 'read',
           arguments: {},
+          // The live tool pipeline always supplies a cancellation signal.
+          signal: new AbortController().signal,
         },
         async () => ({ kind: 'continue' }),
       )
@@ -15579,7 +15601,7 @@ describe('public review start through the workflows tool', () => {
     await journalOpenTurn(dir, 7)
     ;(host.agent as { status?: string }).status = 'running'
     const tool = host.toolDefinitions.find((entry) => entry.name === 'workflows') as
-      | { execute: (args: unknown, exec: { agent: unknown }) => Promise<{ text: string }> }
+      | { execute: (args: unknown, exec: { agent: unknown; signal?: AbortSignal; testSignalless?: boolean }) => Promise<{ text: string }> }
       | undefined
     if (tool === undefined) throw new Error('the workflows tool is missing')
     let releaseWrite: () => void = () => undefined
@@ -15595,10 +15617,10 @@ describe('public review start through the workflows tool', () => {
         change: 'auth',
         section: '1',
       }
-      const first = tool.execute(args, { agent: host.agent })
+      const first = tool.execute(args, { agent: host.agent, testSignalless: true })
       await waitFor(() => runStoreFaults.pauseNextWrite === undefined)
       // The second signal-less start waits for the lock and must see the stop.
-      const second = tool.execute(args, { agent: host.agent })
+      const second = tool.execute(args, { agent: host.agent, testSignalless: true })
       const controller = new AbortController()
       controller.abort()
       // The pre-step's stop mark lands synchronously; its queued evaluation
@@ -15652,7 +15674,7 @@ describe('public review start through the workflows tool', () => {
       async () => ({ kind: 'continue' }),
     )
     const tool = host.toolDefinitions.find((entry) => entry.name === 'workflows') as
-      | { execute: (args: unknown, exec: { agent: unknown }) => Promise<{ text: string }> }
+      | { execute: (args: unknown, exec: { agent: unknown; signal?: AbortSignal; testSignalless?: boolean }) => Promise<{ text: string }> }
       | undefined
     if (tool === undefined) throw new Error('the workflows tool is missing')
     let releaseRead: () => void = () => undefined
