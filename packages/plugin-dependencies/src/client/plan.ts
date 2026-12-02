@@ -165,12 +165,19 @@ function lineFor(row: WireRow): PlanLine {
   const command = refreshCommand(row) ?? 'No concrete command: the check produced no target.'
   // The inventory pin is part of every refresh: the owning document and the row
   // must agree before the regenerated output can pass `validate:repo`.
+  // A follow-up that needs a missing target or range would print an incomplete
+  // command (for example `npm install -g pkg@`), so it is withheld entirely.
+  const followUps = row.update.followUp.filter(
+    (step) =>
+      !(
+        (step.includes('{target}') && row.target === null) ||
+        (step.includes('{range}') && row.range === null)
+      ),
+  )
   const steps =
-    row.update.followUp.length === 0
+    followUps.length === 0
       ? ''
-      : `\n  Follow-up:\n${row.update.followUp
-          .map((step) => `  - ${refreshStep(row, step)}`)
-          .join('\n')}`
+      : `\n  Follow-up:\n${followUps.map((step) => `  - ${refreshStep(row, step)}`).join('\n')}`
   return {
     id: row.id,
     group: row.update.class === 'machine' ? 'machine' : 'repository',

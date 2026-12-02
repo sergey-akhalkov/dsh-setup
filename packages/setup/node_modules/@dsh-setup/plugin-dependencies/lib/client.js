@@ -327,9 +327,12 @@ window.__ModuleLoader__.load({
       const link = row.releaseUrl !== null && validHttpsUrl(row.releaseUrl) ? `
       Release: ${row.releaseUrl}` : "";
       const command = refreshCommand(row) ?? "No concrete command: the check produced no target.";
-      const steps = row.update.followUp.length === 0 ? "" : `
+      const followUps = row.update.followUp.filter(
+        (step) => !(step.includes("{target}") && row.target === null || step.includes("{range}") && row.range === null)
+      );
+      const steps = followUps.length === 0 ? "" : `
       Follow-up:
-    ${row.update.followUp.map((step) => `  - ${refreshStep(row, step)}`).join("\n")}`;
+    ${followUps.map((step) => `  - ${refreshStep(row, step)}`).join("\n")}`;
       return {
         id: row.id,
         group: row.update.class === "machine" ? "machine" : "repository",
