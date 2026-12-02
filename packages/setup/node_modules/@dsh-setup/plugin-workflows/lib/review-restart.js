@@ -52,20 +52,43 @@ function reviewKeyOfRun(run, step, loadedVersion) {
     return reviewKeyOfContext(step, run.context);
 }
 /**
- * The unit's authoritative local record as a tri-state read. A missing file is
- * absent; an unreadable, oversized, or malformed file is unreadable, never
- * absent, so a temporarily locked verdict cannot make its publisher look
- * verdict-less. A valid record written by another rule or unit is foreign: a
- * fresh start for this rule may proceed, but its publisher is not this unit's.
+ * The review rule and store a run recorded at start: the signed top-level
+ * fields, or the earlier build's values inside the signed context. Undefined
+ * means the identity is unverifiable and is never guessed.
  */
-export async function unitReviewRecordState(workspace, definition, step, change, recordId) {
+export function recordedReviewIdentity(run) {
+    const rule = run.reviewRule ??
+        (typeof run.context.reviewRule === 'string' ? run.context.reviewRule : undefined);
+    const store = run.reviewStore ??
+        (typeof run.context.reviewStore === 'string' ? run.context.reviewStore : undefined);
+    return {
+        ...(rule === undefined ? {} : { rule }),
+        ...(store === undefined ? {} : { store }),
+    };
+}
+/**
+ * Whether the run's recorded rule/store accept the selected step. A run that
+ * recorded only one of the two is checked on that one; an unrecorded identity
+ * is unverifiable and is left to the captured-key and version guards.
+ */
+function reviewIdentityMatches(run, definition, step) {
+    const recorded = recordedReviewIdentity(run);
+    if (recorded.rule !== undefined && recorded.rule !== reviewIdentityOf(definition, step)) {
+        return false;
+    }
+    if (recorded.store !== undefined && recorded.store !== reviewStoreOf(definition, step)) {
+        return false;
+    }
+    return true;
+}
+export async function unitReviewRecordState(workspace, definition, step, change, recordId, store) {
     const spec = step.review;
     if (spec === undefined)
         return { kind: 'absent' };
     let path;
     try {
         path = localReviewRecordPath({
-            definition: reviewStoreOf(definition, step),
+            definition: store ?? reviewStoreOf(definition, step),
             change,
             scope: spec.scope,
             ...(spec.phase === undefined ? {} : { phase: spec.phase }),
@@ -114,13 +137,13 @@ export async function unitReviewRecordState(workspace, definition, step, change,
     }
 }
 /** The unit's authoritative local record, read tolerantly; absent or malformed is undefined. */
-export async function readUnitReviewRecord(workspace, definition, step, change, recordId) {
-    const state = await unitReviewRecordState(workspace, definition, step, change, recordId);
+export async function readUnitReviewRecord(workspace, definition, step, change, recordId, store) {
+    const state = await unitReviewRecordState(workspace, definition, step, change, recordId, store);
     return state.kind === 'record' ? state.record : undefined;
 }
 /** The publication state: the publisher's run id, or an unreadable record to defer on. */
-export async function publishedReviewState(workspace, definition, step, change, recordId) {
-    const state = await unitReviewRecordState(workspace, definition, step, change, recordId);
+export async function publishedReviewState(workspace, definition, step, change, recordId, store) {
+    const state = await unitReviewRecordState(workspace, definition, step, change, recordId, store);
     if (state.kind === 'unreadable')
         return { unreadable: true };
     // A foreign record is not this unit's publisher, but it may still name a run
@@ -139,8 +162,8 @@ export async function publishedReviewState(workspace, definition, step, change, 
     };
 }
 /** The run id the unit's authoritative record names as publisher, if readable. */
-export async function publishedReviewRunId(workspace, definition, step, change, recordId) {
-    return (await publishedReviewState(workspace, definition, step, change, recordId)).runId;
+export async function publishedReviewRunId(workspace, definition, step, change, recordId, store) {
+    return (await publishedReviewState(workspace, definition, step, change, recordId, store)).runId;
 }
 /**
  * The one resume predicate used by discovery and by the authenticated read
@@ -154,6 +177,8 @@ export function resumeCandidateMatches(input) {
     if (run.session !== input.session)
         return false;
     if (run.definition.id !== input.definition.id)
+        return false;
+    if (!reviewIdentityMatches(run, input.definition, input.step))
         return false;
     if (run.id === input.publishedRunId)
         return false;
@@ -199,28 +224,15 @@ export async function supersedeInterruptedReviews(deps, input) {
     const sameUnit = (run, definition, step) => {
         if (run.definition.id !== input.definitionId)
             return false;
-        // The top-level fields are the current format; the earlier build wrote the
-        // same two values inside the signed context, so an upgraded host still
-        // recognizes a predecessor created before the move.
-        const recordedRule = run.reviewRule ??
-            (typeof run.context.reviewRule === 'string' ? run.context.reviewRule : undefined);
-        const recordedStore = run.reviewStore ??
-            (typeof run.context.reviewStore === 'string' ? run.context.reviewStore : undefined);
-        if (run.definition.version === input.definitionVersion) {
-            if (reviewIdentityOf(definition, step) !== input.rule)
-                return false;
-            if (reviewStoreOf(definition, step) !== input.store)
-                return false;
-        }
-        else {
-            // A version bump can change the rule and the store: only a run that
-            // recorded both can be verified across the bump; an unverifiable
-            // identity is preserved.
-            if (recordedRule === undefined || recordedRule !== input.rule)
-                return false;
-            if (recordedStore === undefined || recordedStore !== input.store)
-                return false;
-        }
+        // The signed recorded identity is authoritative; an unrecorded one is
+        // compared only while its definition version is the loaded one. A version
+        // bump that leaves the identity unverifiable preserves the run.
+        const recorded = recordedReviewIdentity(run);
+        const sameVersion = run.definition.version === input.definitionVersion;
+        const rule = recorded.rule ?? (sameVersion ? reviewIdentityOf(definition, step) : undefined);
+        const store = recorded.store ?? (sameVersion ? reviewStoreOf(definition, step) : undefined);
+        if (rule !== input.rule || store !== input.store)
+            return false;
         const key = reviewKeyOfRun(run, step, input.definitionVersion);
         // A verifiable key is the final decision: a task that moved to another unit
         // must not let that unit's round cancel the run its old unit still needs.

@@ -202,6 +202,51 @@ commit before recording its outcome and consuming its dedupe key.
 - **WHEN** a trigger resumes an existing run and the host restarts again before the next event
 - **THEN** the trigger identity accepted by the resume is restored from the run and a replay of the same event is suppressed
 
+### Requirement: Review start identity and cancellation binding
+
+A resume SHALL compare the run's recorded review rule and store with the selected step before accepting
+it, and MUST NOT resume a run whose recorded identity differs. A run that recorded no identity stays
+verified by its captured key and recorded definition version. An attempt's existing publication SHALL
+be reconciled at the store the run recorded, so a round published under an earlier store is never
+resumed as verdict-less.
+
+A review start SHALL bind the originating turn's cancellation before admission. A watcher event with
+no live turn binding while the owning session may be executing a turn SHALL leave its review due with
+the trigger key unconsumed, while the edit is still journaled and the due work reconciled. A
+signal-less model or pre-execute start SHALL bind the journaled open turn; with no turn binding at all
+it SHALL start no review. A model start whose session was disposed and recreated while it waited for
+admission MUST NOT write the run or dispatch the reviewer.
+
+#### Scenario: Recorded rule or store mismatch falls back
+
+- **WHEN** an interrupted run's recorded review rule or store differs from the selected step
+- **THEN** the run is not resumed and the start creates a fresh run
+
+#### Scenario: Publication under the original store blocks resume
+
+- **WHEN** the attempt's publication was written under the store the run recorded and the selected step's store has moved
+- **THEN** the run is not resumed as verdict-less
+
+#### Scenario: Unbound watcher start stays due
+
+- **WHEN** the tasks.md watcher observes a review change while the owning session may be executing a turn and neither a live turn nor a journaled open boundary exists
+- **THEN** the edit is journaled, the due work is reconciled, the trigger key stays unconsumed, and no review starts until an owner event supplies cancellation
+
+#### Scenario: Signal-less start binds the journaled turn
+
+- **WHEN** a model or pre-execute review start has no execution signal and no cached turn but the journal names an open turn
+- **THEN** the start binds that turn before admission and a user stop during the lock wait prevents the resume write and the reviewer
+
+#### Scenario: A start with no turn binding starts nothing
+
+- **WHEN** a review start has no execution signal, no cached turn, and no journaled open turn
+- **THEN** it creates no run and leaves the review due
+
+#### Scenario: Disposed session invalidates a waiting start
+
+- **WHEN** a model review start waits for admission while its session is disposed and recreated
+- **THEN** the stale start writes no run and dispatches no reviewer
+
 ### Requirement: Unconsumed explicit review retry
 
 An interrupted run with an unconsumed explicit review request SHALL be resumed for its unit even when
