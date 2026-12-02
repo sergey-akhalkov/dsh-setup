@@ -1,5 +1,13 @@
 # Issues and deferred work
 
+- **Round-9 review findings (open, parked).** Two P0s remain: (a) a watcher queued after a reload has
+  no cancellation state, so a stop during the run-lock wait can still persist a resumed run and its
+  trigger key — bind the watcher start to the originating live turn or leave the review due until an
+  owner event supplies cancellation; (b) a display-name-only definition version bump strands a
+  superseded explicit review (the same-version cleanup guard is too broad) — record the rule and
+  store in the run context at review start and compare them across versions, preserving only an
+  unverifiable identity. The due-cache load and the paged journal turn lookup from the same round are
+  fixed. Reload tests for the cancelled and session-ended run states are still missing.
 - **Round-8 review findings (open, parked).** The unit is parked after eight review rounds; the last
   round found three open items: (a) recovery and adoption resolve the *first* review step of a
   definition, so a workflow with two review steps can strand the second one — resolve the owned

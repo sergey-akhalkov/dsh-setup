@@ -3774,11 +3774,21 @@ export function apply(ctx, config = {}) {
      * result that is the owner's first event after the reload can still adopt.
      */
     const journalTurnOf = async (workspace, session) => {
-        const page = await journal.read(workspace, session, 0, 10_000).catch(() => undefined);
-        if (page === undefined)
-            return undefined;
-        for (let index = page.records.length - 1; index >= 0; index -= 1) {
-            const record = page.records[index];
+        // The journal can span several pages; the newest boundary is the last one
+        // on the final page.
+        const records = [];
+        let cursor = 0;
+        for (;;) {
+            const page = await journal.read(workspace, session, cursor, 10_000).catch(() => undefined);
+            if (page === undefined)
+                break;
+            records.push(...page.records);
+            if (page.next === undefined)
+                break;
+            cursor = Number(page.next);
+        }
+        for (let index = records.length - 1; index >= 0; index -= 1) {
+            const record = records[index];
             // Only a turn boundary proves liveness: observational records (a file
             // change stamped with the last turn) must not authorize adoption.
             if (record?.kind !== 'agent/pre-step' && record?.kind !== 'agent/turn-stopping')
@@ -5053,8 +5063,10 @@ export function apply(ctx, config = {}) {
         if (adoptionScannedSessions.has(scanKey))
             return;
         // A reload can deliver the first owner event before the startup recovery
-        // ran: recover (and load the due cache) before listing adoption candidates.
+        // ran: recover and load the saved obligations before listing adoption
+        // candidates, so a settle never races an unloaded due row.
         await recoverIfNeeded(workspace).catch(() => undefined);
+        await ensureDueLoaded(workspace).catch(() => undefined);
         const auth = storedAuth;
         if (auth === undefined)
             return;
