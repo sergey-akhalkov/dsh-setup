@@ -1,5 +1,9 @@
 # Issues and deferred work
 
+- **Close-gate state.** The task-review step is live; the whole-spec review step was interrupted and
+  needs a live start before the change can close (the gate has no refusal budget). The change is
+  unarchived until the three P0s above are fixed in a follow-up pass.
+
 - **Round-10/11 review findings (open, parked).** Remaining P0s: (a) a watcher queued after a reload
   has no cancellation — the naive deferral regressed the watcher-path tests, so the fix must record
   the event, keep its trigger key, and gate only the review dispatch on a live turn; (b) the resume
