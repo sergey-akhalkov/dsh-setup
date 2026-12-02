@@ -278,6 +278,800 @@
   ],
   "task93": {
     "result": "pass",
+    "recordedAt": "2026-12-02T15:55:09.908Z",
+    "environment": {
+      "dshVersion": "0.2.2-rc.5",
+      "dshHome": "<acceptance>/home (throwaway)",
+      "host": "real DSH Web host on 127.0.0.1:3181 from a web-template profile with the linked built @dsh-setup/plugin-worktrees; isolated report root <acceptance>/reports",
+      "reportRoot": "<acceptance>/reports",
+      "fixture": "<fixture>: repo (primary, lane-safe merged+clean, lane-review unmerged+dirty, lane-staged staged-only, lane-big 17 MiB binary, lane-link intermediate junction, lane-locked, lane-parent with registered nested checkout, lane-large 20100 files), other (primary + merged lane), no-base (detached primary without main + lane-unknown)",
+      "sessions": {
+        "repo": "session-9cbc669c-297a-4ad4-b4ae-eaefcf4df009",
+        "other": "session-cea8cdad-295e-448d-9891-dc207eb6121d",
+        "noBase": "session-11138c86-4a65-4f15-b9c6-4250ca3471c8"
+      }
+    },
+    "liveRun": {
+      "checks": {
+        "sizesStatus": true,
+        "partialScanReported": true,
+        "parentAndNestedBothMeasured": true,
+        "primaryMeasuredSeparately": true,
+        "rescanRefreshed": true,
+        "cacheReused": true,
+        "overviewCurrentFirst": true,
+        "overviewThreeWorkspaces": true,
+        "overviewTotalMatchesLinked": true,
+        "primaryExcluded": true,
+        "overviewOtherWorkspacePresent": true,
+        "diffCommits": true,
+        "diffDirtyFiles": true,
+        "reviewFingerprint": true,
+        "stagedOnlyDiff": true,
+        "fingerprintBudgetRefused": true,
+        "intermediateLinkRefused": true,
+        "noExternalContentRead": true,
+        "unknownBaseReview": true,
+        "manualIgnoredWarning": true,
+        "turnConfirmationAvailable": true,
+        "staleFingerprintRefused": true,
+        "samePathEditInvalidates": true,
+        "forceDeleteRemoved": true,
+        "forceDeleteKeptBranch": true,
+        "stagedOnlyRemoved": true,
+        "stagedBranchKept": true,
+        "primaryRefused": true,
+        "lockedRefused": true,
+        "containmentRefused": true,
+        "confirmationRequired": true,
+        "budgetForceUnavailable": true,
+        "linkForceUnavailable": true,
+        "unknownBaseForceUnavailable": true,
+        "bulkPartialOutcome": true,
+        "sweepRemovedSafe": true,
+        "sweepKeptProtected": true,
+        "branchesPreserved": true,
+        "historyRecorded": true,
+        "reportWritten": true,
+        "removedOnlyIntended": true,
+        "inUse_liveAgentObserved": true,
+        "inUse_turnAfterConfirmationRefused": true,
+        "inUse_directInUseRefused": true,
+        "inUse_sweepRemovedNothingWhileInUse": true,
+        "inUse_reviewRefusedWhileInUse": true,
+        "inUse_branchKept": true,
+        "inUse_turnEndedRemovalSucceeded": true,
+        "retained_overviewRetained": true,
+        "retained_reportsAddressable": true,
+        "retained_sweepAddressable": true,
+        "retained_unknownWorkspaceRefused": true,
+        "retained_sweepKeptEveryRemainingLane": true,
+        "retained_retainedAfterLastTurn": true,
+        "allPassed": true
+      },
+      "sizes": {
+        "measuredAtMs": 3826,
+        "rows": [
+          {
+            "path": "<fixture>/lane-big",
+            "size": {
+              "bytes": 17825936,
+              "measuredAt": "2026-12-02T15:55:13.323Z",
+              "partial": false
+            }
+          },
+          {
+            "path": "<fixture>/lane-large",
+            "size": {
+              "bytes": 20161,
+              "measuredAt": "2026-12-02T15:55:14.088Z",
+              "partial": true,
+              "reason": "more than 20000 files; the scan is incomplete"
+            }
+          },
+          {
+            "path": "<fixture>/lane-link",
+            "size": {
+              "bytes": 145,
+              "measuredAt": "2026-12-02T15:55:14.089Z",
+              "partial": false
+            }
+          },
+          {
+            "path": "<fixture>/lane-locked",
+            "size": {
+              "bytes": 168,
+              "measuredAt": "2026-12-02T15:55:14.090Z",
+              "partial": false
+            }
+          },
+          {
+            "path": "<fixture>/lane-parent",
+            "size": {
+              "bytes": 167,
+              "measuredAt": "2026-12-02T15:55:14.091Z",
+              "partial": false
+            }
+          },
+          {
+            "path": "<fixture>/lane-parent/.dsh/nested",
+            "size": {
+              "bytes": 163,
+              "measuredAt": "2026-12-02T15:55:14.092Z",
+              "partial": false
+            }
+          },
+          {
+            "path": "<fixture>/lane-review",
+            "size": {
+              "bytes": 202,
+              "measuredAt": "2026-12-02T15:55:14.092Z",
+              "partial": false
+            }
+          },
+          {
+            "path": "<fixture>/lane-safe",
+            "size": {
+              "bytes": 144,
+              "measuredAt": "2026-12-02T15:55:14.093Z",
+              "partial": false
+            }
+          },
+          {
+            "path": "<fixture>/lane-staged",
+            "size": {
+              "bytes": 158,
+              "measuredAt": "2026-12-02T15:55:14.093Z",
+              "partial": false
+            }
+          },
+          {
+            "path": "<fixture>/lane-turn",
+            "size": {
+              "bytes": 174,
+              "measuredAt": "2026-12-02T15:55:14.094Z",
+              "partial": false
+            }
+          },
+          {
+            "path": "<fixture>/repo",
+            "size": {
+              "bytes": 43792,
+              "measuredAt": "2026-12-02T15:55:13.323Z",
+              "partial": false
+            }
+          },
+          {
+            "path": "<fixture>/wt-manual",
+            "size": {
+              "bytes": 170,
+              "measuredAt": "2026-12-02T15:55:14.094Z",
+              "partial": false
+            }
+          }
+        ],
+        "partialRow": {
+          "bytes": 20161,
+          "measuredAt": "2026-12-02T15:55:14.088Z",
+          "partial": true,
+          "reason": "more than 20000 files; the scan is incomplete"
+        },
+        "linkedSum": 17847588,
+        "primaryBytes": 43792
+      },
+      "overview": {
+        "current": "7d10bf0401e4304e",
+        "workspaces": [
+          {
+            "id": "7d10bf0401e4304e",
+            "name": "repo",
+            "primary": "<fixture>\\repo",
+            "base": "main",
+            "current": true,
+            "linked": 11,
+            "liveAgents": 0,
+            "safe": {
+              "count": 1,
+              "size": {
+                "bytes": 144,
+                "measuredAt": "2026-12-02T15:55:18.906Z",
+                "partial": false
+              }
+            },
+            "review": {
+              "count": 7,
+              "size": {
+                "bytes": 17826948,
+                "measuredAt": "2026-12-02T15:55:18.908Z",
+                "partial": false
+              }
+            },
+            "inUse": {
+              "count": 3,
+              "size": {
+                "bytes": 20496,
+                "measuredAt": "2026-12-02T15:55:18.904Z",
+                "partial": true,
+                "reason": "more than 20000 files; the scan is incomplete"
+              }
+            },
+            "total": {
+              "bytes": 17847588,
+              "measuredAt": "2026-12-02T15:55:18.908Z",
+              "partial": true,
+              "reason": "more than 20000 files; the scan is incomplete"
+            }
+          },
+          {
+            "id": "89d56dd0a3a9234b",
+            "name": "other",
+            "primary": "<fixture>\\other",
+            "base": "main",
+            "current": false,
+            "linked": 1,
+            "liveAgents": 0,
+            "safe": {
+              "count": 1,
+              "size": {
+                "bytes": 147,
+                "measuredAt": "2026-12-02T15:55:22.621Z",
+                "partial": false
+              }
+            },
+            "review": {
+              "count": 0,
+              "size": null
+            },
+            "inUse": {
+              "count": 0,
+              "size": null
+            },
+            "total": {
+              "bytes": 147,
+              "measuredAt": "2026-12-02T15:55:22.621Z",
+              "partial": false
+            }
+          },
+          {
+            "id": "53b802fb270a36ca",
+            "name": "no-base",
+            "primary": "<fixture>\\no-base",
+            "base": null,
+            "current": false,
+            "linked": 1,
+            "liveAgents": 0,
+            "safe": {
+              "count": 0,
+              "size": null
+            },
+            "review": {
+              "count": 0,
+              "size": null
+            },
+            "inUse": {
+              "count": 1,
+              "size": {
+                "bytes": 145,
+                "measuredAt": "2026-12-02T15:55:23.521Z",
+                "partial": false
+              }
+            },
+            "total": {
+              "bytes": 145,
+              "measuredAt": "2026-12-02T15:55:23.521Z",
+              "partial": false
+            }
+          }
+        ]
+      },
+      "rescan": {
+        "firstMeasuredAt": "2026-12-02T15:55:14.093Z",
+        "secondMeasuredAt": "2026-12-02T15:55:18.906Z"
+      },
+      "cache": {
+        "listedMeasuredAt": "2026-12-02T15:55:18.906Z"
+      },
+      "review": {
+        "unmergedCommits": 1,
+        "dirtyFiles": 2,
+        "commitFileDiffPresent": true,
+        "workingDiffPresent": true,
+        "fingerprint": "5f0a590bfe3354b8ca671dc860f7e44f22d85197830db2475468cfb6ccbe1678",
+        "stagedOnly": {
+          "status": 200,
+          "diff": "staged:\ndiff --git a/README.md b/README.md\nindex 9741694..46a0c42 100644\n--- a/R",
+          "fingerprint": "2072a02572eb8dc17f95ecf5a0ea6bc0e6f8a19c2e1d961f94dccdd7fde98fed"
+        },
+        "fingerprintBudget": {
+          "status": 200,
+          "truncated": true,
+          "truncatedReason": "more than 262144 bytes of diff",
+          "confirmation": null,
+          "refusal": "\"big.bin\" is larger than the remaining fingerprint input budget"
+        },
+        "intermediateLink": {
+          "status": 200,
+          "files": [
+            {
+              "path": "linked/secret.txt",
+              "code": "A",
+              "untracked": true,
+              "additions": null,
+              "deletions": null,
+              "binary": false,
+              "diff": "",
+              "truncated": false,
+              "notReviewable": "the path resolves outside the checkout through a symlink or junction"
+            }
+          ],
+          "refusal": "\"linked/secret.txt\" resolves outside the checkout",
+          "leakedOutsideContent": false
+        },
+        "unknownBase": {
+          "status": 200,
+          "base": null,
+          "commitsComplete": false,
+          "confirmationPresent": false,
+          "confirmable": false,
+          "refusal": "ancestry against the base branch is unavailable, so the deletion cannot be reviewed"
+        },
+        "manualIgnored": {
+          "status": 200,
+          "statusRow": "modified",
+          "reason": "1 ignored local file requires an acknowledged force delete",
+          "confirmationPresent": true
+        },
+        "turnLane": {
+          "status": 200,
+          "changedFiles": 1,
+          "fingerprint": "9a822ef04e7b226c8dd145555b2355cb3607bd63d4c2b800d2d24f8b8b46acd2"
+        }
+      },
+      "forceDelete": {
+        "staleStatus": 409,
+        "staleError": "The worktree changed after the confirmation; review the refreshed details.",
+        "refreshedFingerprintChanged": true,
+        "refreshedStatus": 200,
+        "removeStatus": 200,
+        "removed": true,
+        "branchKept": true
+      },
+      "stagedDelete": {
+        "status": 200,
+        "removed": true,
+        "branchKept": true
+      },
+      "refusals": {
+        "primary": {
+          "status": 409,
+          "error": "the primary checkout is never removed"
+        },
+        "locked": {
+          "status": 409,
+          "error": "locked by Git: locked"
+        },
+        "containment": {
+          "status": 409,
+          "error": "contains the registered worktree <fixture>\\lane-parent\\.dsh\\nested"
+        },
+        "unconfirmedManual": {
+          "status": 409,
+          "error": "This worktree is not safely removable; a confirmation is required."
+        },
+        "fingerprintBudget": {
+          "status": 409,
+          "error": "\"big.bin\" is larger than the remaining fingerprint input budget"
+        },
+        "intermediateLink": {
+          "status": 409,
+          "error": "\"linked/secret.txt\" resolves outside the checkout"
+        },
+        "unknownBase": {
+          "status": 409,
+          "error": "ancestry against the base branch is unavailable, so the deletion cannot be reviewed"
+        }
+      },
+      "bulkPartial": {
+        "statuses": [
+          200,
+          409
+        ],
+        "manualRemoved": true,
+        "manualBranchKept": true,
+        "protectedParentKept": true
+      },
+      "sweep": {
+        "status": 200,
+        "trigger": "manual",
+        "removed": [
+          {
+            "path": "<fixture>/lane-safe",
+            "branch": "lane-safe",
+            "status": "merged",
+            "reason": "merged into the base branch and clean; the branch is kept"
+          }
+        ],
+        "kept": [
+          {
+            "path": "<fixture>/repo",
+            "branch": "main",
+            "status": "primary",
+            "reason": "the primary checkout is never removed"
+          },
+          {
+            "path": "<fixture>/lane-big",
+            "branch": "lane-big",
+            "status": "modified",
+            "reason": "1 uncommitted or untracked file"
+          },
+          {
+            "path": "<fixture>/lane-large",
+            "branch": "lane-large",
+            "status": "modified",
+            "reason": "more than 5000 changed files; the read is incomplete"
+          },
+          {
+            "path": "<fixture>/lane-link",
+            "branch": "lane-link",
+            "status": "modified",
+            "reason": "1 uncommitted or untracked file"
+          },
+          {
+            "path": "<fixture>/lane-locked",
+            "branch": "lane-locked",
+            "status": "locked",
+            "reason": "locked by Git: locked"
+          },
+          {
+            "path": "<fixture>/lane-parent",
+            "branch": "lane-parent",
+            "status": "in use",
+            "reason": "contains the registered worktree <fixture>\\lane-parent\\.dsh\\nested"
+          },
+          {
+            "path": "<fixture>/lane-parent/.dsh/nested",
+            "branch": null,
+            "status": "detached",
+            "reason": "a detached checkout has no branch that keeps its commits"
+          },
+          {
+            "path": "<fixture>/lane-turn",
+            "branch": "lane-turn",
+            "status": "modified",
+            "reason": "1 uncommitted or untracked file"
+          }
+        ],
+        "before": {
+          "worktrees": [
+            "<fixture>/repo",
+            "<fixture>/lane-big",
+            "<fixture>/lane-large",
+            "<fixture>/lane-link",
+            "<fixture>/lane-locked",
+            "<fixture>/lane-parent",
+            "<fixture>/lane-parent/.dsh/nested",
+            "<fixture>/lane-safe",
+            "<fixture>/lane-turn"
+          ],
+          "branches": [
+            "refs/heads/feature/manual",
+            "refs/heads/lane-big",
+            "refs/heads/lane-large",
+            "refs/heads/lane-link",
+            "refs/heads/lane-locked",
+            "refs/heads/lane-parent",
+            "refs/heads/lane-review",
+            "refs/heads/lane-safe",
+            "refs/heads/lane-staged",
+            "refs/heads/lane-turn",
+            "refs/heads/main"
+          ]
+        },
+        "after": {
+          "worktrees": [
+            "<fixture>/repo",
+            "<fixture>/lane-big",
+            "<fixture>/lane-large",
+            "<fixture>/lane-link",
+            "<fixture>/lane-locked",
+            "<fixture>/lane-parent",
+            "<fixture>/lane-parent/.dsh/nested",
+            "<fixture>/lane-turn"
+          ],
+          "branches": [
+            "refs/heads/feature/manual",
+            "refs/heads/lane-big",
+            "refs/heads/lane-large",
+            "refs/heads/lane-link",
+            "refs/heads/lane-locked",
+            "refs/heads/lane-parent",
+            "refs/heads/lane-review",
+            "refs/heads/lane-safe",
+            "refs/heads/lane-staged",
+            "refs/heads/lane-turn",
+            "refs/heads/main"
+          ]
+        }
+      },
+      "inUse": {
+        "liveAgents": 1,
+        "statuses": [
+          {
+            "path": "<fixture>/repo",
+            "status": "primary"
+          },
+          {
+            "path": "<fixture>/lane-big",
+            "status": "in use"
+          },
+          {
+            "path": "<fixture>/lane-large",
+            "status": "in use"
+          },
+          {
+            "path": "<fixture>/lane-link",
+            "status": "in use"
+          },
+          {
+            "path": "<fixture>/lane-locked",
+            "status": "locked"
+          },
+          {
+            "path": "<fixture>/lane-parent",
+            "status": "in use"
+          },
+          {
+            "path": "<fixture>/lane-parent/.dsh/nested",
+            "status": "in use"
+          },
+          {
+            "path": "<fixture>/lane-turn",
+            "status": "in use"
+          }
+        ],
+        "turnStartsAfterConfirmation": {
+          "status": 409,
+          "error": "an agent is running a turn in this workspace",
+          "removed": false
+        },
+        "directInUseRemove": {
+          "status": 409,
+          "error": "an agent is running a turn in this workspace",
+          "removed": false
+        },
+        "sweepWhileInUse": {
+          "status": 200,
+          "removed": [],
+          "kept": [
+            {
+              "path": "<fixture>/repo",
+              "branch": "main",
+              "status": "primary",
+              "reason": "the primary checkout is never removed"
+            },
+            {
+              "path": "<fixture>/lane-big",
+              "branch": "lane-big",
+              "status": "in use",
+              "reason": "an agent is running a turn in this workspace"
+            },
+            {
+              "path": "<fixture>/lane-large",
+              "branch": "lane-large",
+              "status": "in use",
+              "reason": "an agent is running a turn in this workspace"
+            },
+            {
+              "path": "<fixture>/lane-link",
+              "branch": "lane-link",
+              "status": "in use",
+              "reason": "an agent is running a turn in this workspace"
+            },
+            {
+              "path": "<fixture>/lane-locked",
+              "branch": "lane-locked",
+              "status": "locked",
+              "reason": "locked by Git: locked"
+            },
+            {
+              "path": "<fixture>/lane-parent",
+              "branch": "lane-parent",
+              "status": "in use",
+              "reason": "contains the registered worktree <fixture>\\lane-parent\\.dsh\\nested"
+            },
+            {
+              "path": "<fixture>/lane-parent/.dsh/nested",
+              "status": "in use",
+              "reason": "an agent is running a turn in this workspace"
+            },
+            {
+              "path": "<fixture>/lane-turn",
+              "branch": "lane-turn",
+              "status": "in use",
+              "reason": "an agent is running a turn in this workspace"
+            }
+          ]
+        },
+        "reviewWhileInUse": {
+          "status": 200,
+          "refusal": "An agent is running a turn in this workspace; removal is refused until the turn ends"
+        },
+        "branchKept": "refs/heads/lane-turn",
+        "turnEnded": {
+          "stop": "Stop generating clicked in the live panel",
+          "removeStatus": 200,
+          "removed": true,
+          "branchKept": "refs/heads/lane-turn",
+          "worktreesAfter": [
+            "<acceptance>/fixtures/repo",
+            "<acceptance>/fixtures/lane-big",
+            "<acceptance>/fixtures/lane-large",
+            "<acceptance>/fixtures/lane-link",
+            "<acceptance>/fixtures/lane-locked",
+            "<acceptance>/fixtures/lane-parent",
+            "<acceptance>/fixtures/lane-parent/.dsh/nested"
+          ]
+        },
+        "checks": {
+          "liveAgentObserved": true,
+          "turnAfterConfirmationRefused": true,
+          "directInUseRefused": true,
+          "sweepRemovedNothingWhileInUse": true,
+          "reviewRefusedWhileInUse": true,
+          "branchKept": true,
+          "turnEndedRemovalSucceeded": true,
+          "allPassed": true
+        }
+      },
+      "retainedWorkspace": {
+        "repoWorkspaceId": "7d10bf0401e4304e",
+        "archivedSession": "session-9cbc669c-297a-4ad4-b4ae-eaefcf4df009",
+        "sessionNote": "DSH 0.2.2-rc.5 has no session-deletion API. The live panel archived the session; the archived session still resolves in this host (status 200), and the Host-issued workspace id remained addressable after the last agent turn ended: reports and Sweep now succeed on that id, an unknown id is refused.",
+        "sessionRefused": {
+          "status": 200
+        },
+        "reportsWithWorkspaceId": {
+          "status": 200,
+          "reportsCount": 4,
+          "latestTrigger": "manual"
+        },
+        "sweepWithWorkspaceId": {
+          "status": 200,
+          "trigger": "manual",
+          "removed": 0,
+          "kept": 7
+        },
+        "unknownWorkspace": {
+          "status": 400,
+          "error": "That workspace is not known in this host."
+        },
+        "checks": {
+          "overviewRetained": true,
+          "reportsAddressable": true,
+          "sweepAddressable": true,
+          "unknownWorkspaceRefused": true,
+          "sweepKeptEveryRemainingLane": true,
+          "retainedAfterLastTurn": true,
+          "allPassed": true
+        }
+      },
+      "before": {
+        "worktrees": {
+          "repo": [
+            "<fixture>/repo",
+            "<fixture>/lane-big",
+            "<fixture>/lane-large",
+            "<fixture>/lane-link",
+            "<fixture>/lane-locked",
+            "<fixture>/lane-parent",
+            "<fixture>/lane-parent/.dsh/nested",
+            "<fixture>/lane-review",
+            "<fixture>/lane-safe",
+            "<fixture>/lane-staged",
+            "<fixture>/lane-turn",
+            "<fixture>/wt-manual"
+          ],
+          "other": [
+            "<fixture>/other",
+            "<fixture>/other-lane"
+          ],
+          "noBase": [
+            "<fixture>/no-base",
+            "<fixture>/lane-unknown"
+          ]
+        },
+        "branches": {
+          "repo": [
+            "refs/heads/feature/manual",
+            "refs/heads/lane-big",
+            "refs/heads/lane-large",
+            "refs/heads/lane-link",
+            "refs/heads/lane-locked",
+            "refs/heads/lane-parent",
+            "refs/heads/lane-review",
+            "refs/heads/lane-safe",
+            "refs/heads/lane-staged",
+            "refs/heads/lane-turn",
+            "refs/heads/main"
+          ],
+          "other": [
+            "refs/heads/lane-other",
+            "refs/heads/main"
+          ],
+          "noBase": [
+            "refs/heads/lane-unknown",
+            "refs/heads/trunk"
+          ]
+        }
+      },
+      "after": {
+        "worktrees": {
+          "repo": [
+            "<fixture>/repo",
+            "<fixture>/lane-big",
+            "<fixture>/lane-large",
+            "<fixture>/lane-link",
+            "<fixture>/lane-locked",
+            "<fixture>/lane-parent",
+            "<fixture>/lane-parent/.dsh/nested",
+            "<fixture>/lane-turn"
+          ],
+          "other": [
+            "<fixture>/other",
+            "<fixture>/other-lane"
+          ],
+          "noBase": [
+            "<fixture>/no-base",
+            "<fixture>/lane-unknown"
+          ]
+        },
+        "branches": {
+          "repo": [
+            "refs/heads/feature/manual",
+            "refs/heads/lane-big",
+            "refs/heads/lane-large",
+            "refs/heads/lane-link",
+            "refs/heads/lane-locked",
+            "refs/heads/lane-parent",
+            "refs/heads/lane-review",
+            "refs/heads/lane-safe",
+            "refs/heads/lane-staged",
+            "refs/heads/lane-turn",
+            "refs/heads/main"
+          ],
+          "other": [
+            "refs/heads/lane-other",
+            "refs/heads/main"
+          ],
+          "noBase": [
+            "refs/heads/lane-unknown",
+            "refs/heads/trunk"
+          ]
+        }
+      },
+      "finalWorktreesRepo": [
+        "<fixture>/repo",
+        "<fixture>/lane-big",
+        "<fixture>/lane-large",
+        "<fixture>/lane-link",
+        "<fixture>/lane-locked",
+        "<fixture>/lane-parent",
+        "<fixture>/lane-parent/.dsh/nested"
+      ],
+      "note": "Machine paths in the JSON are replaced by <fixture> / <acceptance>; the screenshots were redacted the same way before capture. The 2026-11-27 rc.5 record is preserved under task93PreviousLiveRecord."
+    },
+    "screenshots": [
+      "openspec/changes/add-worktree-cleanup/acceptance-evidence/live/cleanup-panel.png",
+      "openspec/changes/add-worktree-cleanup/acceptance-evidence/live/workspaces-overview.png",
+      "openspec/changes/add-worktree-cleanup/acceptance-evidence/live/review-lane-review.png",
+      "openspec/changes/add-worktree-cleanup/acceptance-evidence/live/history.png",
+      "openspec/changes/add-worktree-cleanup/acceptance-evidence/live/in-use-locked.png"
+    ],
+    "screenshotNote": "Captured from the real Web host panel with a headless Edge over CDP; machine paths were replaced with <fixture> before each capture.",
+    "note": "Live walkthrough rerun on 2026-12-02 with the installed DSH CLI 0.2.2-rc.5 against a throwaway DSH_HOME, a seeded three-workspace fixture, and an isolated report root. Every listed check was observed through the real Host routes and the real right-sidebar panel; the in-use phase used a local hanging Messages endpoint selected as the Stub Flash model so a real turn stayed running while the refusals were exercised."
+  },
+  "task93PreviousLiveRecord": {
+    "result": "pass",
     "recordedAt": "2026-11-27T20:09:34.5Z",
     "environment": {
       "dshVersion": "0.2.2-rc.5",
@@ -613,6 +1407,13 @@
       "parity": "six renders regenerated from the current built Client and stored under acceptance-evidence/parity",
       "reportStore": "The 2026-11-27 live record names the superseded checkout report path. The approved mechanism now stores reports under ~/.dsh-setup/worktree-reports/<stable id>/ keyed by the canonical common directory and filesystem identity; report/host unit tests cover shape, retention, restart, per-repository isolation, failed writes, and replacement refusal. The old live paths are preserved as historical evidence, not relabeled.",
       "storeExercise": "The recorded rc.5 live run predates the machine-local report store and exercised only the superseded checkout-local path; the machine-local store, containment refusal, collision handling, and legacy read-only compatibility are covered by report/host tests, not by that live record."
+    }
+  },
+  "remediation": {
+    "liveRerun": {
+      "status": "pass",
+      "at": "2026-12-02",
+      "reason": "The installed DSH CLI is 0.2.2-rc.5. A throwaway DSH_HOME with a web-template profile, the linked built plugin, and a headless Edge over CDP drove the full walkthrough; the previous blocker (rc.2 app.asar profile boot exit and the missing live session/workspace flow) no longer applies. The 2026-11-27 rc.5 record is preserved as task93PreviousLiveRecord, not relabeled."
     }
   }
 }
