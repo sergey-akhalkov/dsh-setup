@@ -1,0 +1,141 @@
+{
+  "header": "Dependencies\n\nReview the setup's upstream pins and hand one ordered update plan to the current session. Nothing is installed here.\n\nLast check: 2 дек. 2026 г., 23:15\n\nCheck now",
+  "label": "Dependencies · 0 updates",
+  "banners": [
+    "The latest attempt did not complete; affected rows report could not check.",
+    "Every source could not be reached. The affected rows are unknown; retry the check.\n\nRetry check"
+  ],
+  "groups": [
+    {
+      "heading": "UP TO DATE\n5",
+      "rows": [
+        {
+          "state": "current",
+          "shape": "range",
+          "text": "DeepSeek Harness dsh-engine Running 0.2.2-rc.5 Latest unavailable Not selectable: a runtime window is reported, not updated Current"
+        },
+        {
+          "state": "current",
+          "shape": "range",
+          "text": "Node.js node Running 24.21.0 Latest unavailable Not selectable: a runtime window is reported, not updated Current"
+        },
+        {
+          "state": "installed",
+          "shape": "presence",
+          "text": "uv uv Not selectable: a command is reported, not selected Installed"
+        },
+        {
+          "state": "installed",
+          "shape": "presence",
+          "text": "Nuphus MCP nuphus-mcp Not selectable: a command is reported, not selected Installed"
+        },
+        {
+          "state": "installed",
+          "shape": "presence",
+          "text": "rtk rtk Not selectable: a command is reported, not selected Installed"
+        }
+      ]
+    },
+    {
+      "heading": "NEEDS ATTENTION\n2",
+      "rows": [
+        {
+          "state": "not-installed",
+          "shape": "presence",
+          "text": "Playwright playwright Not selectable: a command is reported, not selected Not installed"
+        },
+        {
+          "state": "not-installed",
+          "shape": "presence",
+          "text": "ffmpeg ffmpeg Not selectable: a command is reported, not selected Not installed"
+        }
+      ]
+    },
+    {
+      "heading": "COULD NOT CHECK\n16",
+      "rows": [
+        {
+          "state": "could-not-check",
+          "shape": "release",
+          "text": "OpenSpec assets openspec-assets Pinned 1.15.0 Latest unavailable Not selectable: the row could not be checked Could not check"
+        },
+        {
+          "state": "could-not-check",
+          "shape": "release",
+          "text": "OpenSpec CLI openspec-cli Pinned 1.15.0 Latest unavailable Machine: installed at <path> Not selectable: the row could not be checked Could not check"
+        },
+        {
+          "state": "could-not-check",
+          "shape": "release",
+          "text": "Ponytail prompt ponytail-assets Pinned 5.3.2 Latest unavailable Not selectable: the row could not be checked Could not check"
+        },
+        {
+          "state": "could-not-check",
+          "shape": "release",
+          "text": "Answer page renderer answer-page-assets Pinned 0.5.10 Latest unavailable Not selectable: the row could not be checked Could not check"
+        },
+        {
+          "state": "could-not-check",
+          "shape": "commit",
+          "text": "huashu-design bundle huashu-design Pinned 937113133ae446a69ea19d4ceed6cbd2ed3c7735 Latest unavailable Not selectable: the row could not be checked Could not check"
+        },
+        {
+          "state": "could-not-check",
+          "shape": "release",
+          "text": "Hindsight coding agents hindsight-package Pinned 0.8.2 Latest unavailable Not selectable: the row could not be checked Could not check"
+        },
+        {
+          "state": "could-not-check",
+          "shape": "release",
+          "text": "hindsight-embed tool hindsight-embed Pinned 1.1.0 Latest unavailable Machine: installed at <path> Not selectable: the row could not be checked Could not check"
+        },
+        {
+          "state": "could-not-check",
+          "shape": "release",
+          "text": "fflate fflate Pinned 0.8.3 Latest unavailable Not selectable: the row could not be checked Could not check"
+        },
+        {
+          "state": "could-not-check",
+          "shape": "release",
+          "text": "MCP client SDK mcp-client Pinned 2.2.0 Latest unavailable Not selectable: the row could not be checked Could not check"
+        },
+        {
+          "state": "could-not-check",
+          "shape": "release",
+          "text": "yaml yaml Pinned 2.9.1 Latest unavailable Not selectable: the row could not be checked Could not check"
+        },
+        {
+          "state": "could-not-check",
+          "shape": "release",
+          "text": "Schemastery schemastery Pinned 3.18.5 Latest unavailable Not selectable: the row could not be checked Could not check"
+        },
+        {
+          "state": "could-not-check",
+          "shape": "release",
+          "text": "Codex CLI openai-codex Pinned 0.170.0 Latest unavailable Not selectable: the row could not be checked Could not check"
+        },
+        {
+          "state": "could-not-check",
+          "shape": "fork",
+          "text": "subagent-codex fork codex-fork Pinned 0.2.1-rc.3 Latest unavailable Not selectable: the row could not be checked Could not check"
+        },
+        {
+          "state": "could-not-check",
+          "shape": "release",
+          "text": "serena-agent serena-agent Pinned 1.7.0 Latest unavailable Not selectable: the row could not be checked Could not check"
+        },
+        {
+          "state": "could-not-check",
+          "shape": "release",
+          "text": "pnpm pnpm Pinned 11.28.5 Latest unavailable Not selectable: the row could not be checked Could not check"
+        },
+        {
+          "state": "could-not-check",
+          "shape": "presence",
+          "text": "Python python Not selectable: a command is reported, not selected Could not check"
+        }
+      ]
+    }
+  ],
+  "footer": "0 selected\n\nNo live session is open. Open a session, then hand the plan to it.\n\nSelect all eligible\nReview and hand off 0 updates"
+}
