@@ -163,7 +163,7 @@ function workspaceManifests(repo: RepoSource): WorkspaceManifest[] {
 /** A row keyed by the third-party package it describes. */
 /** True when the command appears as complete tokens, not inside a longer token. */
 function containsCommand(document: string, command: string): boolean {
-  const token = /[A-Za-z0-9_@./-]/u
+  const token = /[A-Za-z0-9_@./=-]/u
   let index = document.indexOf(command)
   while (index !== -1) {
     const before = index === 0 ? '' : (document[index - 1] ?? '')
@@ -463,6 +463,11 @@ export function checkDependencies(inventory: Inventory, repo: RepoSource): strin
         )
       }
       for (const row of pnpm) {
+        if (row.source.kind !== 'npm' || row.source.package !== 'pnpm') {
+          fail(
+            `package.json: packageManager installs pnpm from npm, but row "${row.id}" reads its source from ${row.source.kind}`,
+          )
+        }
         if (row.pinned !== version) {
           fail(
             `package.json: packageManager ${version} disagrees with row "${row.id}" pin ${row.pinned ?? 'none'}`,
@@ -733,6 +738,13 @@ export function checkDependencies(inventory: Inventory, repo: RepoSource): strin
         fail(
           `documented OpenSpec CLI command names ${documentVersion}, row "openspec-cli" pins ${String(cliRows[0]?.pinned ?? 'none')}`,
         )
+      } else if (
+        cliRows[0]?.source.kind !== 'npm' ||
+        cliRows[0].source.package !== '@fission-ai/openspec'
+      ) {
+        fail(
+          `openspec-cli: the documented install command uses the npm package @fission-ai/openspec, but the row source is ${cliRows[0]?.source.kind}`,
+        )
       }
       const assets = rows.filter((row) => row.id === 'openspec-assets')
       if (assets.length !== 1) {
@@ -753,8 +765,21 @@ export function checkDependencies(inventory: Inventory, repo: RepoSource): strin
   // because the profile records `$ApiVersion` as HINDSIGHT_EMBED_API_VERSION.
   const installer = repo.read('install.ps1')
   if (installer !== undefined) {
-    const toolVersion = /\$ToolVersion\s*=\s*'([^']+)'/u.exec(installer)?.[1]
-    const apiVersion = /\$ApiVersion\s*=\s*'([^']+)'/u.exec(installer)?.[1]
+    // Only active assignments count: a commented old pin must not mask drift.
+    const activePin = (variable: string): string | undefined => {
+      const pattern = new RegExp(`\\$${variable}\\s*=\\s*'([^']+)'`, 'u')
+      const values = installer
+        .split(/\r?\n/u)
+        .filter((line) => !line.trimStart().startsWith('#'))
+        .map((line) => pattern.exec(line)?.[1])
+        .filter((value): value is string => value !== undefined)
+      if (new Set(values).size > 1) {
+        fail(`install.ps1: $${variable} is assigned more than one active value`)
+      }
+      return values[0]
+    }
+    const toolVersion = activePin('ToolVersion')
+    const apiVersion = activePin('ApiVersion')
     const invocation =
       /'install'\s*,\s*(?:\(\s*)?'([A-Za-z0-9._-]+)==([^']*)'\s*(\+\s*\$ToolVersion\s*)?(?:\)\s*)?\)/u.exec(
         installer,
