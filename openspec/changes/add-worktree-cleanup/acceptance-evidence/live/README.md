@@ -65,4 +65,24 @@ Run on 2026-12-02 against the real Host and the real right-sidebar Worktrees pan
 
 ## Gate
 
-Filled after the full gate run on the committed revision.
+Run on the committed revision (`3fa5806c`) from a clean worktree.
+
+| Step                                                                        | Exit | Result                                                                                 |
+| --------------------------------------------------------------------------- | ---- | -------------------------------------------------------------------------------------- |
+| `pnpm install --frozen-lockfile`                                            | 0    | already up to date                                                                      |
+| `pnpm build`                                                                | 0    | 27 workspace packages, 8 client bundles                                                 |
+| `git diff --exit-code`                                                      | 0    | no generated drift                                                                      |
+| `pnpm gen:check`                                                            | 0    | 844 generated files match, 27 plugins                                                   |
+| `pnpm typecheck`                                                            | 0    | clean                                                                                   |
+| `pnpm lint`                                                                 | 0    | 28 warnings, 74 infos, none in `plugin-worktrees`                                       |
+| `pnpm test`                                                                 | 1    | 2 failed files, 263 passed (5470 tests passed, 16 skipped)                              |
+| `pnpm validate:repo`                                                        | 0    | 1886 files, 27 packages, AGENTS.md 15,980/16,000 bytes                                  |
+| `pnpm validate:composition`                                                 | 0    | setup bundle composes on DSH 0.2.2-rc.2                                                 |
+
+The two failing test files are both in `packages/plugin-workflows`, outside this change:
+
+- `test/review-host.test.ts` "supersedes a verdict-less interrupted round with one fresh
+  reviewer" — the documented repo-wide failure from c9ef0834; it reproduces in isolation
+  (1 failed, 0 passed).
+- `test/host-wiring.test.ts` "keeps an interrupted run when a disposal races the tool resume" —
+  a load flake: it passes in isolation (1 passed) under the full parallel run.

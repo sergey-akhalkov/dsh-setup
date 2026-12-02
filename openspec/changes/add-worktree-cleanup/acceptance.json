@@ -1068,7 +1068,71 @@
       "openspec/changes/add-worktree-cleanup/acceptance-evidence/live/in-use-locked.png"
     ],
     "screenshotNote": "Captured from the real Web host panel with a headless Edge over CDP; machine paths were replaced with <fixture> before each capture.",
-    "note": "Live walkthrough rerun on 2026-12-02 with the installed DSH CLI 0.2.2-rc.5 against a throwaway DSH_HOME, a seeded three-workspace fixture, and an isolated report root. Every listed check was observed through the real Host routes and the real right-sidebar panel; the in-use phase used a local hanging Messages endpoint selected as the Stub Flash model so a real turn stayed running while the refusals were exercised."
+    "note": "Live walkthrough rerun on 2026-12-02 with the installed DSH CLI 0.2.2-rc.5 against a throwaway DSH_HOME, a seeded three-workspace fixture, and an isolated report root. Every listed check was observed through the real Host routes and the real right-sidebar panel; the in-use phase used a local hanging Messages endpoint selected as the Stub Flash model so a real turn stayed running while the refusals were exercised.",
+    "gate": {
+      "at": "2026-12-02T16:12:59.918Z",
+      "revision": "3fa5806c",
+      "steps": [
+        {
+          "step": "pnpm install --frozen-lockfile",
+          "exit": 0,
+          "detail": "already up to date"
+        },
+        {
+          "step": "pnpm build",
+          "exit": 0,
+          "detail": "27 workspace packages, 8 client bundles"
+        },
+        {
+          "step": "git diff --exit-code",
+          "exit": 0,
+          "detail": "no generated drift"
+        },
+        {
+          "step": "pnpm gen:check",
+          "exit": 0,
+          "detail": "844 generated files match, 27 plugins"
+        },
+        {
+          "step": "pnpm typecheck",
+          "exit": 0,
+          "detail": "clean"
+        },
+        {
+          "step": "pnpm lint",
+          "exit": 0,
+          "detail": "28 warnings, 74 infos, none in plugin-worktrees"
+        },
+        {
+          "step": "pnpm test",
+          "exit": 1,
+          "detail": "2 failed files, 263 passed; 5470 tests passed, 16 skipped"
+        },
+        {
+          "step": "pnpm validate:repo",
+          "exit": 0,
+          "detail": "1886 files, 27 packages, AGENTS.md 15980/16000 bytes"
+        },
+        {
+          "step": "pnpm validate:composition",
+          "exit": 0,
+          "detail": "setup bundle composes on DSH 0.2.2-rc.2"
+        }
+      ],
+      "knownFailures": [
+        {
+          "file": "packages/plugin-workflows/test/review-host.test.ts",
+          "test": "supersedes a verdict-less interrupted round with one fresh reviewer",
+          "note": "documented repo-wide failure from c9ef0834; reproduces in isolation (1 failed, 0 passed)"
+        },
+        {
+          "file": "packages/plugin-workflows/test/host-wiring.test.ts",
+          "test": "keeps an interrupted run when a disposal races the tool resume",
+          "note": "load flake; passes in isolation (1 passed)"
+        }
+      ],
+      "note": "The full gate was run from a clean committed worktree; the two failures are outside this change."
+    }
   },
   "task93PreviousLiveRecord": {
     "result": "pass",
