@@ -1,5 +1,9 @@
 # Issues and deferred work
 
+- **Current state.** The integration review is live on the current tree; the task section review is
+  the remaining gate. The three P0s below are the parked blockers, and the change is not archived
+  until the review-owner redesign closes the watcher stop race.
+
 - **Tool-result adoption signal (`a6a5ed9`, fixed).** A tool result now needs its own present,
   non-aborted execution signal before it may adopt, even when a watcher cached a journal-recovered
   turn in the live map; the no-signal and live-signal tests cover both branches.
