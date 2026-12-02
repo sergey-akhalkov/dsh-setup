@@ -240,6 +240,9 @@ export async function supersedeInterruptedReviews(deps, input) {
         // from the stale snapshot.
         await deps
             .withRunLock(candidate.id, async () => {
+            // A stop during the lock wait must not cancel a predecessor.
+            if (input.cancelled?.() === true)
+                return;
             const current = await deps.readRun(candidate.id);
             if (current === undefined || current.status !== 'interrupted')
                 return;

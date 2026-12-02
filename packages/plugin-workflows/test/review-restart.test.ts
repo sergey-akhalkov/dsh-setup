@@ -270,6 +270,13 @@ describe('restart supersede', () => {
     expect(state.writes[0]?.reason).toBe(RESTART_SUPERSEDE_REASON)
   })
 
+  it('keeps a predecessor interrupted when the fresh round is stopped', async () => {
+    const state = harness(interrupted())
+    await supersedeInterruptedReviews(state.deps, { ...INPUT, cancelled: () => true })
+    expect(state.writes).toEqual([])
+    expect(state.current.status).toBe('interrupted')
+  })
+
   it("keeps another rule's interrupted run resumable", async () => {
     const foreign = foreignDefinition()
     const run = setRunStatus(

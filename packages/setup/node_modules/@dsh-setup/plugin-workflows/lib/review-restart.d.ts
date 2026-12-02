@@ -92,5 +92,7 @@ export interface RestartSupersedeInput {
     readonly unitKey: string;
     readonly taskIds: readonly string[];
     readonly freshRunId: string;
+    /** The originating turn's cancellation: a stop during the lock wait writes nothing. */
+    readonly cancelled?: () => boolean;
 }
 export declare function supersedeInterruptedReviews(deps: RestartSupersedeDeps, input: RestartSupersedeInput): Promise<void>;

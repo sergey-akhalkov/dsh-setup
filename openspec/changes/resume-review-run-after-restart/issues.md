@@ -1,5 +1,10 @@
 # Issues and deferred work
 
+- **Parked after six review rounds.** The start/resume/cleanup seam has taken six rounds; every new
+  round found another in-envelope P0 (cross-rule and moved-task cleanup, adoption ownership and
+  ordering, stop safety, unreadable publications, archived changes). The last fixes are committed;
+  the change stays unarchived until the next review round confirms them. The unit's review-threshold
+  envelope (design.md) keeps only a new in-envelope P0 blocking.
 - **Lock-wait race tests.** Two review findings ask for race tests that need a controllable
   per-run lock seam the fake host does not expose: hold the interrupted candidate's run lock, move
   a checked task with a live per-task review into its section, and assert the refusal names the live

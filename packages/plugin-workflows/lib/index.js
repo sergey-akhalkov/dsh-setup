@@ -5813,6 +5813,49 @@ export function apply(ctx, config = {}) {
                     : admissionTree === undefined
                         ? sectionReviewDigest(sectionValue, specDigest)
                         : sectionReviewDigest(sectionValue, specDigest, admissionTree);
+                const cleanupIds = sectionValue === undefined
+                    ? task === undefined
+                        ? []
+                        : [task.id]
+                    : sectionValue.covered.map((entry) => entry.id);
+                // A fresh round supersedes any interrupted predecessor of its unit; a
+                // resumed run must never cancel another interrupted run. The cleanup
+                // runs with the queue enabled or disabled and carries this advance's
+                // cancellation guard, so a stop during its lock wait writes nothing.
+                const cleanupPredecessors = async (taskIds) => {
+                    if (resumedRunIds.has(reviewRun.id))
+                        return;
+                    await supersedeInterruptedReviews({
+                        definitions: definitionsByWorkspace.get(workspace) ?? [],
+                        listRuns: () => listAuthenticatedRuns(workspace, auth),
+                        readRun: (runId) => readAuthenticatedRun(workspace, runId, auth),
+                        withRunLock: (runId, action) => withRunLock(runId, action),
+                        writeRun: async (run) => {
+                            await writeCommit(workspace, run, auth, aborted);
+                            // The cancelled predecessor leaves its session immediately:
+                            // its accepted identities must not keep suppressing a replay.
+                            const accepted = new Set(run.triggerKeys ?? []);
+                            if (run.dedupeKey !== undefined)
+                                accepted.add(run.dedupeKey);
+                            const sessionMap = seen.get(run.session);
+                            if (sessionMap !== undefined) {
+                                for (const key of accepted)
+                                    sessionMap.delete(key);
+                            }
+                        },
+                        now: () => journal.time(),
+                    }, {
+                        change,
+                        scope: spec.scope,
+                        rule: reviewRule,
+                        definitionId: reviewDefinition.id,
+                        definitionVersion: reviewDefinition.version,
+                        unitKey,
+                        taskIds,
+                        freshRunId: reviewRun.id,
+                        cancelled: aborted,
+                    });
+                };
                 if (reviewQueue.enabled) {
                     // The same workflow run must keep its one admission once the scheduler
                     // holds it, even when live inputs changed; the in-flight admission
@@ -5858,39 +5901,10 @@ export function apply(ctx, config = {}) {
                     const covering = reviewScheduler?.liveCovering(workspace, change, coveredIds);
                     if (covering !== undefined && covering.id !== reviewRun.id)
                         return undefined;
-                    // A freshly created round supersedes any interrupted predecessor of
-                    // its unit; a resumed run must never cancel another interrupted run.
-                    if (!resumedRunIds.has(reviewRun.id)) {
-                        await supersedeInterruptedReviews({
-                            definitions: definitionsByWorkspace.get(workspace) ?? [],
-                            listRuns: () => listAuthenticatedRuns(workspace, auth),
-                            readRun: (runId) => readAuthenticatedRun(workspace, runId, auth),
-                            withRunLock: (runId, action) => withRunLock(runId, action),
-                            writeRun: async (run) => {
-                                await writeCommit(workspace, run, auth);
-                                // The cancelled predecessor leaves its session immediately:
-                                // its accepted identities must not keep suppressing a replay.
-                                const accepted = new Set(run.triggerKeys ?? []);
-                                if (run.dedupeKey !== undefined)
-                                    accepted.add(run.dedupeKey);
-                                const sessionMap = seen.get(run.session);
-                                if (sessionMap !== undefined) {
-                                    for (const key of accepted)
-                                        sessionMap.delete(key);
-                                }
-                            },
-                            now: () => journal.time(),
-                        }, {
-                            change,
-                            scope: spec.scope,
-                            rule: reviewRule,
-                            definitionId: reviewDefinition.id,
-                            definitionVersion: reviewDefinition.version,
-                            unitKey,
-                            taskIds: coveredIds,
-                            freshRunId: reviewRun.id,
-                        });
-                    }
+                    await cleanupPredecessors(coveredIds);
+                }
+                else {
+                    await cleanupPredecessors(cleanupIds);
                 }
                 // Reserve the unit before preparing it: the scheduler's live-unit check
                 // cannot cover the interval until admission, and two concurrent starts
@@ -9485,8 +9499,9 @@ export function apply(ctx, config = {}) {
                             // A run this host resumed elsewhere (the watcher) but never
                             // dispatched is claimed here: the marker covers it, and this start
                             // is the dispatch it was waiting for.
-                            if (!reviewLive(complete) && !reviewStarting.has(complete.id))
+                            if (!reviewLive(complete) && !reviewStarting.has(complete.id) && !cancelled()) {
                                 dispatchNow = true;
+                            }
                         }
                         else {
                             const partial = live.find((candidate) => {
@@ -9545,7 +9560,7 @@ export function apply(ctx, config = {}) {
                     // the reviewer before the tool returns, so the gate waits on a live
                     // review instead of a run that only starts when the turn closes.
                     const legacyState = legacySignalState();
-                    const current = await advanceRun(workspace, run, definition, agent, auth, legacyState.installed, legacyState.enabled, entryTurn ?? 1, undefined, undefined, undefined, () => turnCancelled(sessionId, entryTurn));
+                    const current = await advanceRun(workspace, run, definition, agent, auth, legacyState.installed, legacyState.enabled, entryTurn ?? 1, undefined, undefined, undefined, cancelled);
                     return { run: current, firstStep: definition.steps[0]?.id ?? 'end' };
                 }
                 finally {

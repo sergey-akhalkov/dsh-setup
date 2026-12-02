@@ -257,6 +257,8 @@ export interface RestartSupersedeInput {
   readonly unitKey: string
   readonly taskIds: readonly string[]
   readonly freshRunId: string
+  /** The originating turn's cancellation: a stop during the lock wait writes nothing. */
+  readonly cancelled?: () => boolean
 }
 
 export async function supersedeInterruptedReviews(
@@ -312,6 +314,8 @@ export async function supersedeInterruptedReviews(
     // from the stale snapshot.
     await deps
       .withRunLock(candidate.id, async () => {
+        // A stop during the lock wait must not cancel a predecessor.
+        if (input.cancelled?.() === true) return
         const current = await deps.readRun(candidate.id)
         if (current === undefined || current.status !== 'interrupted') return
         const definition = deps.definitions.find((entry) => entry.id === current.definition.id)
