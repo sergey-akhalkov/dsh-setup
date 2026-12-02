@@ -4725,6 +4725,21 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
     }),
   )
 
+  /**
+   * The last turn the durable journal recorded for a session. A reload empties
+   * the in-memory turn map; the journal still names the open turn, so a tool
+   * result that is the owner's first event after the reload can still adopt.
+   */
+  const journalTurnOf = async (workspace: string, session: string): Promise<number | undefined> => {
+    const page = await journal.read(workspace, session, 0, 10_000).catch(() => undefined)
+    if (page === undefined) return undefined
+    for (let index = page.records.length - 1; index >= 0; index -= 1) {
+      const turn = page.records[index]?.turn
+      if (typeof turn === 'number') return turn
+    }
+    return undefined
+  }
+
   listen(() =>
     ctx.on('tools/result', (exec: Readonly<ToolExecution>, result) => {
       let workspace: string | undefined
@@ -5020,11 +5035,20 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
           { kind: 'tool.result', subject: exec.name, tool: exec.name },
         ).catch((error: unknown) => publishListenerError(workspace, error))
         // A mid-turn reload can make this tool result the owner's first live
-        // event: the same bounded adoption pass runs here, not only at pre-step.
-        const ownerTurn = turns.get(String(session.id))
-        if (ownerTurn !== undefined) {
-          void adoptInterruptedReviews(workspace, String(session.id), agent, ownerTurn, exec.signal)
-        }
+        // event: the same bounded adoption pass runs here, resolving the turn
+        // from the durable journal when the reload cleared the in-memory map.
+        void (async () => {
+          const ownerTurn =
+            turns.get(String(session.id)) ?? (await journalTurnOf(workspace, String(session.id)))
+          if (ownerTurn === undefined) return
+          await adoptInterruptedReviews(
+            workspace,
+            String(session.id),
+            agent,
+            ownerTurn,
+            exec.signal,
+          )
+        })().catch((error: unknown) => publishListenerError(workspace, error))
       } catch (error) {
         // Observability never breaks tool dispatch; the failure is published.
         publishListenerError(workspace, error)
@@ -6159,10 +6183,16 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
       if (adoptionAttempts.has(run.id)) continue
       if (run.status !== 'interrupted' || run.reason !== INTERRUPTED_REASON) continue
       if (run.session !== sessionId) continue
+      const definition = definitions.find((entry) => entry.id === run.definition.id)
+      const step = definition?.steps.find((entry) => entry.executor === 'review')
+      if (definition === undefined || step === undefined) continue
+      // Only a review step that is actually pending is adopted or settled: an
+      // intake interrupted before its review keeps its run and pending step.
+      if (!reviewStepPending(run, definition) || pendingStep(run) !== step.id) continue
       const changeName = typeof run.context.name === 'string' ? run.context.name : undefined
-      // The close's archived-change rule applies before adoption: a review of an
-      // archived change is settled cancelled once, never reopened for a failed
-      // attempt against artifacts that are gone.
+      // The close's archived-change rule applies before adoption: a pending
+      // review of an archived change is settled cancelled once, never reopened
+      // for a failed attempt against artifacts that are gone.
       if (
         changeName !== undefined &&
         !activeChanges.has(changeName) &&
@@ -6170,6 +6200,8 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
       ) {
         adoptionAttempts.add(run.id)
         await withRunLock(run.id, async () => {
+          // A stop during the lock wait must not write: the run stays as it is.
+          if (aborted()) return
           const current = await readAuthenticatedRun(workspace, run.id, auth).catch(() => undefined)
           if (current === undefined || current.status !== 'interrupted') return
           const settled = setRunStatus(
@@ -6182,13 +6214,9 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
         }).catch(() => undefined)
         continue
       }
-      const definition = definitions.find((entry) => entry.id === run.definition.id)
-      const step = definition?.steps.find((entry) => entry.executor === 'review')
-      if (definition === undefined || step === undefined) continue
       const unitKey = reviewKeyOfContext(step, run.context)
       const reservation = unitKey === undefined ? undefined : `${definition.id}\u0000${unitKey}`
       if (reservation !== undefined && adoptedUnits.has(reservation)) continue
-      if (!reviewStepPending(run, definition) || pendingStep(run) !== step.id) continue
       const explicit =
         run.context.explicitReview === true && run.context.explicitReviewConsumed !== true
       // A session-ended interruption and an automatic round with autostart off

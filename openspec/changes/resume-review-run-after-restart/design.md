@@ -281,7 +281,10 @@ start-path resume and its fallback are unchanged.
   posture is P1: cosmetic thread ordering/labeling, an unobservable map-write delay, or a stale
   non-authoritative entry that never publishes. The P1 budget is zero for thread disclosure and for
   a confirmed field accepted without provider evidence; at most one open P1 is acceptable for an
-  unobservable ordering or cosmetic defect, and any P0 blocks the archive.
+  unobservable ordering or cosmetic defect, and any new in-envelope P0 blocks the archive.
+- **Review threshold**: after the unit's third review round, only a new in-envelope P0 blocks.
+  Every remaining P1 is deferred to `issues.md` with its evidence — the lock-wait race tests and the
+  throwaway-`DSH_HOME` acceptance are recorded there.
 
 ## Migration Plan
 

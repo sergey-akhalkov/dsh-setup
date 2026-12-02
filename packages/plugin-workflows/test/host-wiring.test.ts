@@ -14798,6 +14798,53 @@ describe('public review start through the workflows tool', () => {
     }
   }, 120_000)
 
+  it('adopts on a tool result that is the owner first event after a reload', async () => {
+    process.env.DSH_WORKFLOWS_HOST_KEY = KEY
+    const dir = await sectionWorkspace('- [x] 1.1 Task\n')
+    const stub = reviewerStub()
+    const host = fakeHost(dir, { subagents: stub.runtime })
+    apply(host.ctx as never, { reviewers: { codex: { provider: 'codex-subagent' } } })
+    await new Promise((resolve) => setTimeout(resolve, 100))
+    const seeded = await seedStrandedReview(dir)
+    // The previous load journaled turn 1; the reload cleared the in-memory turn
+    // map, so the tool result must resolve the turn from the durable journal.
+    const events = join(dir, '.dsh', 'workflows', 'events')
+    await mkdir(events, { recursive: true })
+    await writeFile(
+      join(events, 'session-1.jsonl'),
+      `${JSON.stringify({
+        v: 1,
+        at: 1_000,
+        session: 'session-1',
+        turn: 1,
+        kind: 'agent/pre-step',
+        subject: 'root',
+        summary: 'step 1',
+        bytes: 6,
+        truncated: false,
+      })}\n`,
+      'utf8',
+    )
+    try {
+      await host.emit(
+        'tools/result',
+        { agent: host.agent, callId: 'call-1', name: 'read', arguments: {} },
+        { isError: false, content: [{ type: 'text', text: 'ok' }] },
+      )
+      await waitFor(async () =>
+        stub.prompts.some((prompt) => prompt.includes('review:auth:section:1')),
+      )
+      expect(
+        stub.prompts.filter((prompt) => prompt.includes('review:auth:section:1')),
+      ).toHaveLength(1)
+      for (const release of stub.releases.splice(0)) release()
+      const stored = await seeded.runs.readAuthenticatedRun(dir, seeded.id, seeded.auth as never)
+      expect(stored?.status === 'running' || stored?.status === 'blocked').toBe(true)
+    } finally {
+      delete process.env.DSH_WORKFLOWS_HOST_KEY
+    }
+  }, 120_000)
+
   it('adopts a stranded review when the owner first event is the close', async () => {
     process.env.DSH_WORKFLOWS_HOST_KEY = KEY
     const dir = await sectionWorkspace('- [x] 1.1 Task\n')
