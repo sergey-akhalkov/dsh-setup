@@ -50,7 +50,7 @@ function validRecord(): Record<string, unknown> {
   return {
     definition: 'task-review',
     rule: 'task-review',
-  store: 'task-review',
+    store: 'task-review',
     change: 'auth',
     phase: 'task',
     scope: 'task',
