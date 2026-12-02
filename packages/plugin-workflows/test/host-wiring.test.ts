@@ -1,7 +1,17 @@
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
-import { cp, mkdir, mkdtemp, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
+import {
+  cp,
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  rename,
+  rm,
+  stat,
+  writeFile,
+} from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -14596,7 +14606,14 @@ describe('public review start through the workflows tool', () => {
 
   async function seedStrandedReview(
     dir: string,
-    options: { readonly session?: string; readonly explicit?: boolean; readonly now?: number } = {},
+    options: {
+      readonly session?: string
+      readonly explicit?: boolean
+      readonly now?: number
+      /** Defaults to a host-ended interruption; a reload exclusion seeds its own. */
+      readonly status?: 'interrupted' | 'cancelled'
+      readonly reason?: string
+    } = {},
   ): Promise<{ id: string; auth: unknown; runs: typeof import('../src/host/runs.ts') }> {
     const runs = await import('../src/host/runs.ts')
     const { reviewUnitKey } = await import('../src/host/review.ts')
@@ -14624,9 +14641,9 @@ describe('public review start through the workflows tool', () => {
         steps: ['review', 'complete-review'],
         now: options.now ?? 1_000,
       }),
-      'interrupted',
+      options.status ?? 'interrupted',
       2_000,
-      'the host process ended while this run was unfinished',
+      options.reason ?? 'the host process ended while this run was unfinished',
     )
     await runs.writeRun(dir, run, auth)
     return { id: run.id, auth, runs }
@@ -14861,6 +14878,153 @@ describe('public review start through the workflows tool', () => {
       expect(stored?.status === 'running' || stored?.status === 'blocked').toBe(true)
     } finally {
       delete process.env.DSH_WORKFLOWS_HOST_KEY
+    }
+  }, 120_000)
+
+  it('keeps a watcher-cached recovered turn from adopting on a signal-less tool result', async () => {
+    process.env.DSH_WORKFLOWS_HOST_KEY = KEY
+    const dir = await sectionWorkspace('- [x] 1.1 Task\n')
+    const stub = reviewerStub()
+    const host = fakeHost(dir, { subagents: stub.runtime })
+    apply(host.ctx as never, { reviewers: { codex: { provider: 'codex-subagent' } } })
+    await new Promise((resolve) => setTimeout(resolve, 200))
+    const seeded = await seedStrandedReview(dir)
+    // The previous load journaled turn 1; the reload cleared the in-memory turn
+    // map while the journal still names the open turn.
+    const events = join(dir, '.dsh', 'workflows', 'events')
+    await mkdir(events, { recursive: true })
+    const journalFile = join(events, 'session-1.jsonl')
+    await writeFile(
+      journalFile,
+      `${JSON.stringify({
+        v: 1,
+        at: 1_000,
+        session: 'session-1',
+        turn: 1,
+        kind: 'agent/pre-step',
+        subject: 'root',
+        summary: 'step 1',
+        bytes: 6,
+        truncated: false,
+      })}\n`,
+      'utf8',
+    )
+    const journal = async (): Promise<Array<{ kind?: string; turn?: number }>> =>
+      (await readFile(journalFile, 'utf8').catch(() => ''))
+        .split('\n')
+        .filter((line) => line !== '')
+        .flatMap((line) => {
+          try {
+            return [JSON.parse(line) as { kind?: string; turn?: number }]
+          } catch {
+            return []
+          }
+        })
+    try {
+      // An unrelated watched edit reaches the registered change watcher: it
+      // journals an fs.change stamped with the journal-recovered turn and caches
+      // that turn without starting a review.
+      await writeFile(
+        join(dir, 'openspec', 'changes', 'auth', 'design.md'),
+        '# Design\n\nEdited after the reload.\n',
+        'utf8',
+      )
+      host.fireFs()
+      await waitFor(
+        async () => (await journal()).some((entry) => entry.kind === 'fs.change'),
+        10_000,
+      )
+      expect((await journal()).find((entry) => entry.kind === 'fs.change')?.turn).toBe(1)
+      expect(stub.prompts).toHaveLength(0)
+      expect(
+        (await seeded.runs.readAuthenticatedRun(dir, seeded.id, seeded.auth as never))?.status,
+      ).toBe('interrupted')
+      // The cached turn cannot prove a live turn on its own: a tool result
+      // without an execution signal leaves the run interrupted, unactivated.
+      await host.emit(
+        'tools/result',
+        { agent: host.agent, callId: 'call-0', name: 'read', arguments: {} },
+        { isError: false, content: [{ type: 'text', text: 'ok' }] },
+      )
+      // The adoption pass is asynchronous: give it time to act so a regression
+      // that accepted the cached turn would activate the reviewer here.
+      await new Promise((resolve) => setTimeout(resolve, 1_000))
+      expect(stub.prompts).toHaveLength(0)
+      expect(
+        (await seeded.runs.readAuthenticatedRun(dir, seeded.id, seeded.auth as never))?.status,
+      ).toBe('interrupted')
+      // A live execution signal adopts the same stranded run exactly once.
+      await host.emit(
+        'tools/result',
+        {
+          agent: host.agent,
+          callId: 'call-1',
+          name: 'read',
+          arguments: {},
+          signal: new AbortController().signal,
+        },
+        { isError: false, content: [{ type: 'text', text: 'ok' }] },
+      )
+      await waitFor(async () =>
+        stub.prompts.some((prompt) => prompt.includes('review:auth:section:1')),
+      )
+      expect(
+        stub.prompts.filter((prompt) => prompt.includes('review:auth:section:1')),
+      ).toHaveLength(1)
+      for (const release of stub.releases.splice(0)) release()
+      const stored = await seeded.runs.listAuthenticatedRuns(dir, seeded.auth as never)
+      expect(
+        stored.filter((entry) => entry.definition.id === 'task-review').map((entry) => entry.id),
+      ).toEqual([seeded.id])
+      const adopted = await seeded.runs.readAuthenticatedRun(dir, seeded.id, seeded.auth as never)
+      expect(adopted?.status === 'running' || adopted?.status === 'blocked').toBe(true)
+    } finally {
+      delete process.env.DSH_WORKFLOWS_HOST_KEY
+    }
+  }, 120_000)
+
+  it('never adopts a cancelled or session-ended review after a reload', async () => {
+    const cases = [
+      {
+        status: 'cancelled',
+        reason: 'the user stopped the run',
+      },
+      {
+        status: 'interrupted',
+        reason: 'the session ended while this run was unfinished',
+      },
+    ] as const
+    for (const entry of cases) {
+      process.env.DSH_WORKFLOWS_HOST_KEY = KEY
+      const dir = await sectionWorkspace('- [x] 1.1 Task\n')
+      // Persisted before the host loads: boot recovery and the owner's first
+      // live event must leave the file and its persisted state untouched.
+      const seeded = await seedStrandedReview(dir, {
+        status: entry.status,
+        reason: entry.reason,
+      })
+      const file = join(dir, '.dsh', 'workflows', 'runs', `${seeded.id}.json`)
+      const before = { text: await readFile(file, 'utf8'), mtimeMs: (await stat(file)).mtimeMs }
+      const writeSpy = vi.spyOn(seeded.runs, 'writeRun')
+      const syncWriteSpy = vi.spyOn(seeded.runs, 'writeRunSync')
+      const stub = reviewerStub()
+      try {
+        const host = fakeHost(dir, { subagents: stub.runtime })
+        apply(host.ctx as never, { reviewers: { codex: { provider: 'codex-subagent' } } })
+        await ownerPreStep(host)
+        expect(writeSpy.mock.calls.map((call) => call[1].id)).not.toContain(seeded.id)
+        expect(syncWriteSpy).not.toHaveBeenCalled()
+        expect(await readFile(file, 'utf8')).toBe(before.text)
+        expect((await stat(file)).mtimeMs).toBe(before.mtimeMs)
+        const stored = await seeded.runs.readAuthenticatedRun(dir, seeded.id, seeded.auth as never)
+        expect(stored?.status).toBe(entry.status)
+        expect(stored?.reason).toBe(entry.reason)
+        expect(stub.prompts).toHaveLength(0)
+      } finally {
+        writeSpy.mockRestore()
+        syncWriteSpy.mockRestore()
+        delete process.env.DSH_WORKFLOWS_HOST_KEY
+      }
     }
   }, 120_000)
 
