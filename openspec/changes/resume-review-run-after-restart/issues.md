@@ -1,5 +1,10 @@
 # Issues and deferred work
 
+- **Gate state after the identity upgrade.** The whole-spec and integration reviews hold PASS records
+  on the current plan and code; the task section review is the remaining gate. The only open P0 is the
+  watcher cancellation after a reload (bound the queued review start to its originating turn, or keep
+  the unit due with its key unconsumed); it is the last blocker before the section review can pass.
+
 - **Identity storage upgrade (`37011a1`).** The review rule and store are signed top-level run fields,
   outside the bounded context whose truncation could drop them; cleanup reads them with a fallback to
   the earlier context format. Covered by the cross-version, changed-rule and prior-format tests.
