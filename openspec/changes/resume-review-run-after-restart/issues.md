@@ -1,5 +1,7 @@
 # Issues and deferred work
 
+- **Final integration P1s (deferred).** (a) A committed regression test for a stopped command during definition loading and for a deferred model start that finds an already-resumed run; both probes now show zero activations, the tests are not yet committed. (b) The vendored working-principles contract was stale after the source revert; pnpm gen refreshed it in c9e30a7.
+
 - **Final start-binding fixes (`c8317a8`).** The pre-execute comparison uses the turn captured before
   the definitions await and the journal read, a pending model start returns a covering handle without
   dispatching, and the review-host/recovery test hosts supply the runtime's required execution
