@@ -1,5 +1,7 @@
 # Issues and deferred work
 
+- **Live-map exclusion (4626f2d, fixed).** A journal-recovered watcher turn stays local to the event: writing it into the live map made the next root pre-step skip the implementation fingerprint and let a shell edit bypass the progress gate. The pre-step now also captures a baseline when the map has no entry for the turn.
+
 - **Adoption-test gap (P1).** The adoption test seeds the journal with an empty turn cache and sends
   both tool results; a regression that moved the execution-signal check back inside the cache-miss
   branch would still pass it. Extend the test: deliver a watched edit that caches the journaled turn
