@@ -105,7 +105,7 @@ export async function unitReviewRecordState(workspace, definition, step, change,
             record.scope !== spec.scope ||
             record.phase !== reviewPhase(spec.scope, spec.phase) ||
             (spec.scope === 'task' && record.taskId !== recordId)) {
-            return { kind: 'foreign' };
+            return { kind: 'foreign', record };
         }
         return { kind: 'record', record };
     }
@@ -123,7 +123,14 @@ export async function publishedReviewState(workspace, definition, step, change, 
     const state = await unitReviewRecordState(workspace, definition, step, change, recordId);
     if (state.kind === 'unreadable')
         return { unreadable: true };
-    // A foreign record is not this unit's publisher: a fresh start may proceed.
+    // A foreign record is not this unit's publisher, but it may still name a run
+    // that must not resume: a fresh start proceeds while that publisher is excluded.
+    if (state.kind === 'foreign') {
+        return {
+            unreadable: false,
+            ...(typeof state.record.runId === 'string' ? { runId: state.record.runId } : {}),
+        };
+    }
     if (state.kind !== 'record')
         return { unreadable: false };
     return {

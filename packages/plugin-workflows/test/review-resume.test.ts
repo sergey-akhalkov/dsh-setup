@@ -305,9 +305,11 @@ describe('resume matcher', () => {
       }),
       'utf8',
     )
+    // A validated record of a previous rule still names a run that must not
+    // resume, even though the current rule may start its own fresh round.
     expect(
       await publishedReviewRunId(workspace, definitionValue, stepValue, 'auth'),
-    ).toBeUndefined()
+    ).toBe('run-publisher')
     await writeFile(join(target, 'spec.json'), '{not json', 'utf8')
     expect(
       await publishedReviewRunId(workspace, definitionValue, stepValue, 'auth'),

@@ -14828,7 +14828,13 @@ describe('public review start through the workflows tool', () => {
     try {
       await host.emit(
         'tools/result',
-        { agent: host.agent, callId: 'call-1', name: 'read', arguments: {} },
+        {
+          agent: host.agent,
+          callId: 'call-1',
+          name: 'read',
+          arguments: {},
+          signal: new AbortController().signal,
+        },
         { isError: false, content: [{ type: 'text', text: 'ok' }] },
       )
       await waitFor(async () =>

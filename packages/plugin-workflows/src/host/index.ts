@@ -4734,8 +4734,12 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
     const page = await journal.read(workspace, session, 0, 10_000).catch(() => undefined)
     if (page === undefined) return undefined
     for (let index = page.records.length - 1; index >= 0; index -= 1) {
-      const turn = page.records[index]?.turn
-      if (typeof turn === 'number') return turn
+      const record = page.records[index]
+      const turn = record?.turn
+      if (typeof turn !== 'number') continue
+      // A finished turn's close record is the last word for that turn: only a
+      // turn whose latest record is not its close is still live.
+      return record?.kind === 'agent/turn-stopping' ? undefined : turn
     }
     return undefined
   }
@@ -5035,19 +5039,18 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
           { kind: 'tool.result', subject: exec.name, tool: exec.name },
         ).catch((error: unknown) => publishListenerError(workspace, error))
         // A mid-turn reload can make this tool result the owner's first live
-        // event: the same bounded adoption pass runs here, resolving the turn
-        // from the durable journal when the reload cleared the in-memory map.
+        // event: the same bounded adoption pass runs here. The turn comes from
+        // the live map, or from the durable journal only with a live execution
+        // signal proving the invocation was not stopped; a historical number
+        // alone leaves the attempt for the next event.
         void (async () => {
-          const ownerTurn =
-            turns.get(String(session.id)) ?? (await journalTurnOf(workspace, String(session.id)))
-          if (ownerTurn === undefined) return
-          await adoptInterruptedReviews(
-            workspace,
-            String(session.id),
-            agent,
-            ownerTurn,
-            exec.signal,
-          )
+          const sessionKey = String(session.id)
+          let ownerTurn = turns.get(sessionKey)
+          if (ownerTurn === undefined && exec.signal !== undefined && !exec.signal.aborted) {
+            ownerTurn = await journalTurnOf(workspace, sessionKey)
+          }
+          if (ownerTurn === undefined || turnCancelled(sessionKey, ownerTurn)) return
+          await adoptInterruptedReviews(workspace, sessionKey, agent, ownerTurn, exec.signal)
         })().catch((error: unknown) => publishListenerError(workspace, error))
       } catch (error) {
         // Observability never breaks tool dispatch; the failure is published.
@@ -6164,6 +6167,9 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
     if (aborted()) return
     const scanKey = `${workspace}\u0000${sessionId}`
     if (adoptionScannedSessions.has(scanKey)) return
+    // A reload can deliver the first owner event before the startup recovery
+    // ran: recover (and load the due cache) before listing adoption candidates.
+    await recoverIfNeeded(workspace).catch(() => undefined)
     const auth = storedAuth
     if (auth === undefined) return
     // Newest first: the round that carries the review is the newest resumable
@@ -6204,13 +6210,21 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
           if (aborted()) return
           const current = await readAuthenticatedRun(workspace, run.id, auth).catch(() => undefined)
           if (current === undefined || current.status !== 'interrupted') return
+          if (aborted()) return
           const settled = setRunStatus(
             current,
             'cancelled',
             journal.time(),
             'the change was archived; the review no longer runs',
           )
-          await writeCommit(workspace, settled, auth).catch(() => undefined)
+          const published = await writeCommit(workspace, settled, auth, aborted).catch(() => false)
+          if (aborted()) {
+            // A stop that raced the rename restores the interrupted state.
+            if (published) await writeCommit(workspace, current, auth).catch(() => undefined)
+            return
+          }
+          // A cancelled run releases every accepted trigger identity.
+          forgetSettledTriggerKey(seen, settled)
         }).catch(() => undefined)
         continue
       }

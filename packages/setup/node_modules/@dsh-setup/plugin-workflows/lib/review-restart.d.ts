@@ -21,6 +21,7 @@ export type UnitReviewRecordState = {
     readonly kind: 'unreadable';
 } | {
     readonly kind: 'foreign';
+    readonly record: Record<string, unknown>;
 } | {
     readonly kind: 'record';
     readonly record: Record<string, unknown>;

@@ -61,7 +61,7 @@ function reviewKeyOfRun(run: WorkflowRun, step: Step, loadedVersion: number): st
 export type UnitReviewRecordState =
   | { readonly kind: 'absent' }
   | { readonly kind: 'unreadable' }
-  | { readonly kind: 'foreign' }
+  | { readonly kind: 'foreign'; readonly record: Record<string, unknown> }
   | { readonly kind: 'record'; readonly record: Record<string, unknown> }
 
 /**
@@ -122,7 +122,7 @@ export async function unitReviewRecordState(
       record.phase !== reviewPhase(spec.scope, spec.phase) ||
       (spec.scope === 'task' && record.taskId !== recordId)
     ) {
-      return { kind: 'foreign' }
+      return { kind: 'foreign', record }
     }
     return { kind: 'record', record }
   } catch {
@@ -152,7 +152,14 @@ export async function publishedReviewState(
 ): Promise<{ readonly runId?: string; readonly unreadable: boolean }> {
   const state = await unitReviewRecordState(workspace, definition, step, change, recordId)
   if (state.kind === 'unreadable') return { unreadable: true }
-  // A foreign record is not this unit's publisher: a fresh start may proceed.
+  // A foreign record is not this unit's publisher, but it may still name a run
+  // that must not resume: a fresh start proceeds while that publisher is excluded.
+  if (state.kind === 'foreign') {
+    return {
+      unreadable: false,
+      ...(typeof state.record.runId === 'string' ? { runId: state.record.runId } : {}),
+    }
+  }
   if (state.kind !== 'record') return { unreadable: false }
   return {
     unreadable: false,
