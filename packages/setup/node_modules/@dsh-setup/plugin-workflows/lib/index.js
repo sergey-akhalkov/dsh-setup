@@ -2229,6 +2229,13 @@ export function apply(ctx, config = {}) {
                 if (result.reconciled.length > 0) {
                     console.error(`workflows: ${String(result.reconciled.length)} run(s) reconciled from their authoritative review record`);
                 }
+                if (result.failed.length > 0) {
+                    // A rejected write must not end the workspace's one recovery: drop
+                    // the cache so the next event retries the remaining runs and keep the
+                    // failure visible instead of silently leaving them running.
+                    recoveries.delete(workspace);
+                    console.error(`workflows: ${String(result.failed.length)} run(s) failed to recover; the next event retries them`);
+                }
                 if (!pluginDisposed) {
                     // Retention runs at boot, before the next session adds history.
                     await pruneRuns(workspace, { auth });
