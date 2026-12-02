@@ -4378,8 +4378,15 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
             batch: event.batch,
           },
           // The originating turn's cancellation, read when the queued event
-          // finally runs rather than when it was observed.
-          turn === undefined ? undefined : () => stoppedTurnKeys.has(`${session}\u0000${turn}`),
+          // finally runs rather than when it was observed. A journal-recovered
+          // turn has no live signal in this process: defer the queued
+          // evaluation (the edit stays journaled, the unit stays due, and its
+          // trigger key stays unconsumed) until an owner event supplies one.
+          liveTurn === undefined
+            ? turn === undefined
+              ? undefined
+              : () => true
+            : () => stoppedTurnKeys.has(`${session}\u0000${turn}`),
         )
       },
       onError: (error) => {
