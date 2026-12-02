@@ -137,6 +137,23 @@ Then escalate with the four things that let someone decide: the cause as far as 
 consequence, the remedy you recommend, and the route you can take meanwhile. If no authorized path
 remains, leave the state safe and report the exact blocker and the decision needed.
 
+## Review and iteration budget
+
+Unbounded review is how a working change becomes an endless one: each round finds a new theoretical
+race, the fix moves the reviewed state, and the next round starts over. The budget keeps the
+classification honest. A blocker needs a reproduction through a supported path, because an agent can
+imagine interleavings forever and nobody can test them all; a finding without one is scheduled work.
+Interleavings that require a caller to violate its documented contract are hardening — a real concern
+for the contract's owner, not a reason to hold this change.
+
+Three rounds is enough for one unit: the first finds the real defects, the second verifies the fixes,
+the third confirms and exposes only drift. After that, the remaining scheduled findings go to the
+written deferral list; the work ships, parks, or the user decides. The same budget applies to tests:
+one regression per fixed defect, at the seam, not a harness for every hypothetical ordering.
+
+A review that only reports scheduled findings passes and records them; "blocked" is a reproduced
+blocker or a user decision, never a list of worries.
+
 ## Environment and paths
 
 Before dependent work, confirm that the tools, commands and inputs you are about to rely on exist and
