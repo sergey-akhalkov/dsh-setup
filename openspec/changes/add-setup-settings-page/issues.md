@@ -1,5 +1,9 @@
 # Issues and deferred work
 
+- **Review state.** The spec review holds a PASS; section 1's task review holds a PASS with its
+  portable approvals committed. Sections 2 and 3 still need their task reviews, and the integration
+  review follows them.
+
 - **Spec-review P1s (open).** (a) Import can report a field as unchanged after another writer
   replaced it with an expression of the same effective value: revalidate each named path against the
   current projection before reporting unchanged, and reject the now-read-only path without a write.
