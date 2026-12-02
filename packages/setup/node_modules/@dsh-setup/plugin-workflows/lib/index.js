@@ -9534,12 +9534,11 @@ export function apply(ctx, config = {}) {
                 let startTurn = entryTurn;
                 let pending;
                 if (reviewStep !== undefined && startTurn === undefined && entrySignal === undefined) {
-                    const liveTurnAtEntry = turns.get(sessionId);
+                    // The comparison turn is the one captured at tool entry, before the
+                    // tool helper's first await; a later turn that appears while the
+                    // journal is read must defer this call.
+                    const liveTurnAtEntry = entryTurn;
                     startTurn = await journalTurnOf(workspace, sessionId);
-                    // A turn change or a stop observed while the journal was read makes
-                    // the resolved turn unreliable: leave the review for the next event.
-                    // An unbound start never dispatches, whether the owner reads running
-                    // or idle; only a watcher event keeps its idle exception.
                     if (turns.get(sessionId) !== liveTurnAtEntry || startTurn === undefined) {
                         startTurn = undefined;
                         pending = REVIEW_START_DEFERRED_REASON;
