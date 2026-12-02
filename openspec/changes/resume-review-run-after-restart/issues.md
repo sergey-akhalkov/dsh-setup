@@ -1,5 +1,9 @@
 # Issues and deferred work
 
+- **Identity storage upgrade (`37011a1`).** The review rule and store are signed top-level run fields,
+  outside the bounded context whose truncation could drop them; cleanup reads them with a fallback to
+  the earlier context format. Covered by the cross-version, changed-rule and prior-format tests.
+
 - **Close-gate state.** The task-review step is live; the whole-spec review step was interrupted and
   needs a live start before the change can close (the gate has no refusal budget). The change is
   unarchived until the three P0s above are fixed in a follow-up pass.
