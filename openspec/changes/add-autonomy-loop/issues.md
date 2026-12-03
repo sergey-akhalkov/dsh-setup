@@ -138,3 +138,5 @@ Campaign state: nine changes are finalized in this batch; this change owns the r
 
 Checkpoint remedy: this note is the lead-action write for the current checkpoint; the parked backlog and
 the live section rounds above are current.
+
+Campaign update: eleven changes are finalized, including the Telegram bridge and assistant-stream pair; this change remains the single owner of the close/decision state-machine backlog.
