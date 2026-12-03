@@ -192,6 +192,16 @@ only these matches:
   `packages/plugin-question-timeout/src/host/index.ts`, its generated `lib/index.js`, the vendored
   copy, the test that pins the name, `docs/autonomy.md`, and the synced `session-guidance`
   requirement `Configurable question wait`;
+- the persisted state paths that must keep the old spelling because renaming them loses owner data:
+  `.dsh-setup-telegram.json` (Telegram routing state), `~/.dsh-setup/worktree-reports/` (persisted
+  sweep reports), `~/.dsh-setup/goal-continuity-session-roots.json` and
+  `~/.dsh-setup/goal-continuity-review.key` (review authority), the client preference keys
+  `dsh-setup-notifications`, `dsh-setup-workflows-reviews-dismissed`, and the OpenSpec
+  `root-segment` key, and the settings export filename `dsh-setup-settings.json`;
+- the settings page CSS/DOM prefix `dsh-setup-*` in `packages/plugin-settings/src/client/page.tsx`
+  and its tests: internal-only styling and element ids with no identity function;
+- the functional `SETUP_PREFIX` in `packages/plugin-settings/src/client/model.ts` is NOT an
+  exception: it must move with the row ids to `dsh-studio-`, or the Settings page lists nothing;
 - the legacy GitHub comment markers read for compatibility: `<!-- dsh-setup:change=… -->` in
   `packages/plugin-issue-triage/assets/issue-triage/SKILL.md`, its vendored copy, and
   `docs/plugins.md`, and `<!-- dsh-setup:closed-by=… -->` in `scripts/close-issues.ts`, plus the
