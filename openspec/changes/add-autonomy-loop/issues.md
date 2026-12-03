@@ -105,7 +105,10 @@ predicate listed above; the concrete repros are recorded here so the design pass
 - The bottleneck-age check reads checkpoint records from the current working directory instead of
   the session starting directory, so changing the directory disables the age requirement.
 - A failed checkpoint amendment leaves the older done checkpoint authorizing the close.
-- Resolving one decision releases a second unanswered checkpoint decision.
+- ~~Resolving one decision releases a second unanswered checkpoint decision~~ NOT REPRODUCIBLE
+  (two audits + dynamic run): an answer never clears the durable hold (it is rewritten pending-decision ->
+  user_decision), releaseForPlan clears only the named decisions and re-derives the stop, remainingWait
+  keeps siblings held, and autonomy.test.ts:628 plus decision-ack.test.ts:469 pass.
 - A round-limit restart resumes a goal whose persisted checkpoint says done.
 - Earlier work counts toward threshold adoption of a later informational question.
 
