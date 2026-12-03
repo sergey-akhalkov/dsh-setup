@@ -8157,47 +8157,61 @@ export function apply(ctx, config) {
             if (claim.revision !== goal.revision ||
                 settledTurn === undefined ||
                 claim.turn !== settledTurn) {
-                removeStateRecord(recoveryClaimPath(workspace, sessionId));
                 if (claim.phase === 'compacted' && resumeEventCommitted(agent, goal.id, claim.revision)) {
                     // The resume committed before the crash; the claim is already settled.
+                    removeStateRecord(recoveryClaimPath(workspace, sessionId));
                     appendStatus(workspace, sessionId, 'recovery', 'the claimed resume already committed');
                     return false;
                 }
                 writeWithholding(workspace, sessionId, 'fault', 'an interrupted compaction recovery does not match the restored goal', { goalId: goal.id, revision: goal.revision });
-                terminate(agent, state, goal, 'restart', 'an interrupted compaction recovery could not be verified after the restart', 'review the goal and resume with /goal resume');
+                if (terminate(agent, state, goal, 'restart', 'an interrupted compaction recovery could not be verified after the restart', 'review the goal and resume with /goal resume')) {
+                    // The unverified claim stays behind a rejected block: it is the only
+                    // durable evidence that the restored goal may not re-arm.
+                    removeStateRecord(recoveryClaimPath(workspace, sessionId));
+                }
                 return false;
             }
             if (!resolved.recovery.enabled) {
-                removeStateRecord(recoveryClaimPath(workspace, sessionId));
                 writeWithholding(workspace, sessionId, 'fault', 'compaction recovery is disabled', {
                     goalId: goal.id,
                     revision: goal.revision,
                 });
-                terminate(agent, state, goal, 'restart', 'compaction recovery is disabled for the restored claim', 'enable recovery or resume the goal manually');
+                if (terminate(agent, state, goal, 'restart', 'compaction recovery is disabled for the restored claim', 'enable recovery or resume the goal manually')) {
+                    removeStateRecord(recoveryClaimPath(workspace, sessionId));
+                }
                 return false;
             }
             if (goal.roundsStarted >= goal.maxGoalRounds ||
                 goal.roundsStarted >= resolved.hardMaxGoalRounds) {
-                removeStateRecord(recoveryClaimPath(workspace, sessionId));
                 writeWithholding(workspace, sessionId, 'fault', 'the round cap is exhausted and recovery does not bypass it', { goalId: goal.id, revision: goal.revision });
-                terminate(agent, state, goal, 'restart', 'the round cap is exhausted and recovery does not bypass it', 'raise the goal round cap with the goal tool, then resume with /goal resume');
+                if (terminate(agent, state, goal, 'restart', 'the round cap is exhausted and recovery does not bypass it', 'raise the goal round cap with the goal tool, then resume with /goal resume')) {
+                    removeStateRecord(recoveryClaimPath(workspace, sessionId));
+                }
                 return false;
             }
             if (claim.phase === 'compacted' && resolved.resumeAfterRestart !== false) {
                 const resumed = resumeWithRetry(agent, goal);
                 if (resumed !== undefined) {
+                    removeStateRecord(recoveryClaimPath(workspace, sessionId));
                     appendStatus(workspace, sessionId, 'recovery', 'resumed a verified compaction after restart');
                     deliverNotice(agent, `Goal continuity resumed the goal after a verified compaction recovery. Automatic resume ${state.resumes} of ${resolved.maxSessionResumes} for this session.`, 'goal-continuity: recovered after restart');
                 }
+                else if (terminate(agent, state, goal, 'agent-error', 'a verified compaction recovery could not resume the goal after the restart', 'review the goal and resume with /goal resume')) {
+                    removeStateRecord(recoveryClaimPath(workspace, sessionId));
+                }
                 else {
-                    terminate(agent, state, goal, 'agent-error', 'a verified compaction recovery could not resume the goal after the restart', 'review the goal and resume with /goal resume');
+                    appendStatus(workspace, sessionId, 'recovery', 'the block that withholds the unverified recovery was rejected; the claim is kept');
                 }
             }
             else {
                 appendStatus(workspace, sessionId, 'recovery', 'an interrupted recovery claim cannot be verified');
-                terminate(agent, state, goal, 'agent-error', 'an interrupted compaction recovery could not be verified after the restart', 'review the goal and resume with /goal resume');
+                if (terminate(agent, state, goal, 'agent-error', 'an interrupted compaction recovery could not be verified after the restart', 'review the goal and resume with /goal resume')) {
+                    removeStateRecord(recoveryClaimPath(workspace, sessionId));
+                }
+                else {
+                    appendStatus(workspace, sessionId, 'recovery', 'the block that withholds the unverified recovery was rejected; the claim is kept');
+                }
             }
-            removeStateRecord(recoveryClaimPath(workspace, sessionId));
             return false;
         }
         if (resolved.resumeAfterRestart === false) {
@@ -8258,7 +8272,10 @@ export function apply(ctx, config) {
         if (agent.status !== 'running')
             startRecovery(agent, state);
     }
-    /** One failed recovery: release the claim, write the fault, and block visibly. */
+    /**
+     * One failed recovery: write the fault, block visibly, and release the claim
+     * only once the block is durable, so a rejected block cannot hide the claim.
+     */
     function recoveryFailure(agent, state, goal, cause, detail) {
         const workspace = stateWorkspaceFor(ctx, agent);
         const sessionId = agent.session.id;
@@ -8267,13 +8284,15 @@ export function apply(ctx, config) {
         const claim = readRecoveryClaim(workspace, sessionId);
         if (claim !== undefined && retireReplacedRecoveryClaim(agent, claim))
             return;
-        removeStateRecord(recoveryClaimPath(workspace, sessionId));
         writeWithholding(workspace, sessionId, 'fault', detail, {
             goalId: goal.id,
             revision: goal.revision,
         });
         appendStatus(workspace, sessionId, 'recovery', detail);
-        terminate(agent, state, goal, cause, detail, 'review the goal and resume with /goal resume');
+        // The claim is the durable guard: a rejected block must not delete it.
+        if (terminate(agent, state, goal, cause, detail, 'review the goal and resume with /goal resume')) {
+            removeStateRecord(recoveryClaimPath(workspace, sessionId));
+        }
     }
     /** Wake the driver for one diagnostic turn; a disposed agent fails open. */
     function wake(agent, text, summary) {
@@ -8331,11 +8350,12 @@ export function apply(ctx, config) {
     function retryOrBlock(agent, state, goal, cause, detail) {
         const workspace = stateWorkspaceFor(ctx, agent);
         const sessionId = agent.session.id;
-        removeStateRecord(recoveryClaimPath(workspace, sessionId));
         clearPendingOperation(workspace, sessionId);
         // A user Stop owns the settlement and must not be retried.
-        if (readStopMarker(workspace, sessionId) !== undefined)
+        if (readStopMarker(workspace, sessionId) !== undefined) {
+            removeStateRecord(recoveryClaimPath(workspace, sessionId));
             return;
+        }
         const bound = resolved.recovery.maxContinuityStops;
         const attempts = recoveryRetriesFor(ctx).get(goal.id) ?? 0;
         if (bound <= 0) {
@@ -8350,9 +8370,11 @@ export function apply(ctx, config) {
             }
             const dispatched = wall.phase === 'dispatched' || wallAskDispatched(agent, wall);
             wallSteersFor(ctx).delete(goal.id);
-            terminate(agent, state, goal, cause, dispatched
+            if (terminate(agent, state, goal, cause, dispatched
                 ? `a terminal stop recurred after the wall question without an effective round; options: ${(wall.dispatchedOptions ?? wall.options).join('; ')}`
-                : `the wall-question steer failed: the steered turn settled without a dispatched ask; options: ${(wall.dispatchedOptions ?? wall.options).join('; ')}`, 'answer the wall question, or resume manually with /goal resume');
+                : `the wall-question steer failed: the steered turn settled without a dispatched ask; options: ${(wall.dispatchedOptions ?? wall.options).join('; ')}`, 'answer the wall question, or resume manually with /goal resume')) {
+                removeStateRecord(recoveryClaimPath(workspace, sessionId));
+            }
             return;
         }
         const nextAttempt = attempts + 1;
@@ -8361,6 +8383,7 @@ export function apply(ctx, config) {
         // reservation and session budget as every other resume.
         const paid = hasPaidResume(agent, state, current);
         if (!paid && state.resumes >= resolved.maxSessionResumes) {
+            removeStateRecord(recoveryClaimPath(workspace, sessionId));
             stopForBudget(agent, state, current, cause);
             return;
         }
@@ -8395,10 +8418,13 @@ export function apply(ctx, config) {
             clearPendingOperation(workspace, sessionId);
             writeWithholding(workspace, sessionId, 'fault', `the changed-route retry could not resume the goal: ${detail}`, { goalId: goal.id, revision: goal.revision });
             appendStatus(workspace, sessionId, 'recovery', `the changed-route retry could not resume: ${detail}`);
-            terminate(agent, state, goal, cause, `the changed-route retry could not resume the goal (${detail})`, 'review the goal and resume with /goal resume');
+            if (terminate(agent, state, goal, cause, `the changed-route retry could not resume the goal (${detail})`, 'review the goal and resume with /goal resume')) {
+                removeStateRecord(recoveryClaimPath(workspace, sessionId));
+            }
             return;
         }
         clearPendingOperation(workspace, sessionId);
+        removeStateRecord(recoveryClaimPath(workspace, sessionId));
         appendStatus(workspace, sessionId, 'recovery', `changed-route retry ${nextAttempt} of ${bound} after ${causeLabel(cause)}: ${detail}`);
         deliverNotice(agent, `Goal continuity retried after ${causeLabel(cause)} instead of blocking (retry ${nextAttempt} of ${bound}). Changed route: do not restate the previous attempt; execute ${next ?? 'the next concrete step'}.`, `goal-continuity: retried after ${causeLabel(cause)}`);
     }
@@ -8467,14 +8493,15 @@ export function apply(ctx, config) {
     function recoveryVeto(agent, state, goal, cause, veto) {
         const workspace = stateWorkspaceFor(ctx, agent);
         const sessionId = agent.session.id;
-        removeStateRecord(recoveryClaimPath(workspace, sessionId));
         writeWithholding(workspace, sessionId, veto.reason, veto.detail, {
             goalId: goal.id,
             revision: goal.revision,
             ...(veto.subject === undefined ? {} : { subject: veto.subject }),
         });
         appendStatus(workspace, sessionId, 'recovery', `vetoed: ${veto.detail}`);
-        terminate(agent, state, goal, cause, `the terminal stop cannot resume because ${veto.detail}`, 'answer or withdraw the decision, or record a resumable work_checkpoint, then resume with /goal resume');
+        if (terminate(agent, state, goal, cause, `the terminal stop cannot resume because ${veto.detail}`, 'answer or withdraw the decision, or record a resumable work_checkpoint, then resume with /goal resume')) {
+            removeStateRecord(recoveryClaimPath(workspace, sessionId));
+        }
     }
     /** Whether maintenance cancellation was a user Stop rather than a compaction fault. */
     function compactionWasCancelled(error) {
@@ -8579,8 +8606,9 @@ export function apply(ctx, config) {
         const wall = wallSteersFor(ctx).get(goal.id);
         if (wall !== undefined && wallAskDispatched(agent, wall)) {
             wallSteersFor(ctx).delete(goal.id);
-            removeStateRecord(recoveryClaimPath(workspace, sessionId));
-            terminate(agent, state, goal, cause, `a terminal stop recurred after the wall question without an effective round; options: ${(wall.dispatchedOptions ?? wall.options).join('; ')}`, 'answer the wall question, or resume manually with /goal resume');
+            if (terminate(agent, state, goal, cause, `a terminal stop recurred after the wall question without an effective round; options: ${(wall.dispatchedOptions ?? wall.options).join('; ')}`, 'answer the wall question, or resume manually with /goal resume')) {
+                removeStateRecord(recoveryClaimPath(workspace, sessionId));
+            }
             return;
         }
         const turn = state.turn ?? 0;
@@ -8636,12 +8664,14 @@ export function apply(ctx, config) {
             // replaced while it ran is never retried under the old claim.
             const settled = recoveryClaimGoal(agent, state, claim);
             if (settled === undefined) {
-                removeStateRecord(recoveryClaimPath(workspace, sessionId));
                 // A replaced goal is not blocked by the old claim; an in-place goal change
                 // still surfaces one visible recovery failure.
                 const current = readGoal(agent);
                 if (current !== undefined && current.id === claim.goalId) {
                     recoveryFailure(agent, state, current, cause, 'the goal or turn changed during compaction, so the recovery cannot be verified');
+                }
+                else {
+                    removeStateRecord(recoveryClaimPath(workspace, sessionId));
                 }
                 return;
             }
@@ -8670,17 +8700,18 @@ export function apply(ctx, config) {
             return;
         }
         if (current.revision !== claim.revision || state.turn !== claim.turn) {
-            removeStateRecord(recoveryClaimPath(workspace, sessionId));
             recoveryFailure(agent, state, current, cause, 'the goal or turn changed during compaction, so the recovery cannot be verified');
             return;
         }
         if (result === null || result === undefined) {
             const settled = recoveryClaimGoal(agent, state, claim);
             if (settled === undefined) {
-                removeStateRecord(recoveryClaimPath(workspace, sessionId));
                 const replacement = readGoal(agent);
                 if (replacement !== undefined && replacement.id === claim.goalId) {
                     recoveryFailure(agent, state, replacement, cause, 'the goal or turn changed during compaction, so the recovery cannot be verified');
+                }
+                else {
+                    removeStateRecord(recoveryClaimPath(workspace, sessionId));
                 }
                 return;
             }
@@ -8743,10 +8774,9 @@ export function apply(ctx, config) {
         }
         const resumed = resumeWithRetry(agent, current);
         clearPendingOperation(workspace, sessionId);
-        removeStateRecord(recoveryClaimPath(workspace, sessionId));
         if (resumed === undefined) {
-            // A clean failure mutated nothing: release the claim and the reservation,
-            // then enter the ladder so a persistent failure ends in a visible block.
+            // A clean failure mutated nothing: release the claim and the reservation
+            // only onto the ladder's durable block.
             if (!paid) {
                 state.resumes = reserved - 1;
                 writeConsumed(workspace, sessionId, state.resumes, state.extensions);
@@ -8754,6 +8784,7 @@ export function apply(ctx, config) {
             retryOrBlock(agent, state, goal, cause, 'compaction succeeded but the goal could not be resumed');
             return;
         }
+        removeStateRecord(recoveryClaimPath(workspace, sessionId));
         appendStatus(workspace, sessionId, 'recovery', `compacted and resumed after ${causeLabel(cause)}`);
         deliverNotice(agent, `Goal continuity recovered after ${causeLabel(cause)}: compacted the context and resumed the goal. Automatic resume ${state.resumes} of ${resolved.maxSessionResumes} for this session; ${resolved.maxSessionResumes - state.resumes} remain.`, `goal-continuity: recovered after ${causeLabel(cause)}`);
     }
@@ -9045,11 +9076,15 @@ export function apply(ctx, config) {
             : `extended the round cap from ${from} to ${goal.maxGoalRounds} but could not resume the goal automatically`;
         deliverNotice(agent, `Goal continuity ${action}. Next: review the goal and resume with /goal resume.`, 'goal-continuity: resume failed');
     }
-    /** Record a terminal refusal: block an active goal where allowed, keep a native block. */
+    /**
+     * Record a terminal refusal: block an active goal where allowed, keep a native
+     * block. Returns false only when `ctx.goals.block` rejected a live goal, so the
+     * caller keeps the evidence that would otherwise become invisible to a restart.
+     */
     function terminate(agent, state, goal, cause, detail, nextAction) {
         const refusal = `${goal.id}:${goal.revision}`;
         if (goal.phase === 'blocked' && state.refusal === refusal)
-            return;
+            return true;
         const remaining = resolved.maxSessionResumes - state.resumes;
         const budget = `Automatic resumes used ${state.resumes} of ${resolved.maxSessionResumes} for this session (${remaining} remain).`;
         const message = bound(`Goal continuity stopped automatic continuation after ${causeLabel(cause)}: ${detail}. ${budget} Next: ${nextAction}.`, BLOCK_MESSAGE_MAX_CHARS);
@@ -9059,25 +9094,27 @@ export function apply(ctx, config) {
             }
             catch (error) {
                 if (!isStale(error))
-                    return;
+                    return false;
                 const current = readGoal(agent);
+                // A concurrent edit, pause, complete, or clear already settled the goal.
                 if (current === undefined || current.phase !== 'active')
-                    return;
+                    return true;
                 try {
                     ctx.goals.block(agent, goalRef(current), { code: 'continuity-stopped', message });
                 }
                 catch {
-                    return;
+                    return false;
                 }
             }
         }
         else if (goal.phase !== 'blocked') {
             // A user pause or completion is preserved and is not explained by a notice.
-            return;
+            return true;
         }
         if (goal.phase === 'blocked')
             state.refusal = refusal;
         deliverNotice(agent, message, `goal-continuity: stopped after ${causeLabel(cause)}`);
+        return true;
     }
     /** Refuse an automatic resume whose session budget is spent. */
     function stopForBudget(agent, state, goal, cause) {
@@ -9267,14 +9304,16 @@ export function apply(ctx, config) {
         const committed = claim.goalId === goal.id &&
             claim.phase === 'compacted' &&
             resumeEventCommitted(agent, goal.id, claim.revision);
-        removeStateRecord(recoveryClaimPath(workspace, sessionId));
         if (committed) {
+            removeStateRecord(recoveryClaimPath(workspace, sessionId));
             appendStatus(workspace, sessionId, 'recovery', 'the claimed cap-recovery resume already committed');
             return true;
         }
         writeWithholding(workspace, sessionId, 'fault', 'an interrupted compaction recovery does not match the restored round-limit goal', { goalId: goal.id, revision: goal.revision });
         appendStatus(workspace, sessionId, 'withholding', 'the round cap was not extended because the recovery claim could not be verified');
-        terminate(agent, state, goal, 'restart', 'an interrupted compaction recovery could not be verified after the restart', 'review the goal and resume with /goal resume');
+        if (terminate(agent, state, goal, 'restart', 'an interrupted compaction recovery could not be verified after the restart', 'review the goal and resume with /goal resume')) {
+            removeStateRecord(recoveryClaimPath(workspace, sessionId));
+        }
         return false;
     }
     /** One deferred decision for one settled agent. */
@@ -9354,13 +9393,17 @@ export function apply(ctx, config) {
                 const committed = claim.goalId === goal.id &&
                     claim.phase === 'compacted' &&
                     resumeEventCommitted(agent, goal.id, claim.revision);
-                removeStateRecord(claimPath);
                 if (committed) {
+                    removeStateRecord(claimPath);
                     appendStatus(workspace, sessionId, 'recovery', 'the claimed resume already committed');
                 }
                 else {
                     writeWithholding(workspace, sessionId, 'fault', 'an interrupted compaction recovery could not be verified after the restart', { goalId: goal.id, revision: goal.revision });
-                    terminate(agent, state, goal, 'restart', 'an interrupted compaction recovery could not be verified after the restart', 'review the goal and resume with /goal resume');
+                    // A rejected block leaves the claim in place: an armed goal must not
+                    // silently continue past an unverified recovery on the next restart.
+                    if (terminate(agent, state, goal, 'restart', 'an interrupted compaction recovery could not be verified after the restart', 'review the goal and resume with /goal resume')) {
+                        removeStateRecord(claimPath);
+                    }
                 }
             }
             return;

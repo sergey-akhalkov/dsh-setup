@@ -473,6 +473,97 @@ describe('recovery claim retirement', () => {
     expect(exists(harness, 'recovery.json')).toBe(false)
   })
 
+  it('keeps the claim when the block is rejected, so the next restart cannot re-arm', async () => {
+    const goalId = 'goal-block-failure'
+    const harness = createHarness({
+      restart: true,
+      knownClear: true,
+      initialGoal: { id: goalId, revision: 2, roundsStarted: 2, activation: 'armed' },
+    })
+    writeState(harness, 'recovery.json', {
+      version: 1,
+      goalId,
+      revision: 1,
+      turn: 1,
+      cause: 'final-hook',
+      phase: 'claimed',
+      at: 'seeded',
+    })
+    // A non-stale block failure is swallowed by terminate; the claim must
+    // survive as the only durable evidence that the recovery is unverified.
+    vi.spyOn(harness.goals, 'block').mockImplementationOnce(() => {
+      throw Object.assign(new Error('injected'), { code: 'GOAL_INVALID_TRANSITION' })
+    })
+    await settle(harness)
+    expect(harness.goals.goal?.phase).toBe('active')
+    expect(exists(harness, 'recovery.json')).toBe(true)
+    expect(readState(harness, 'withholding.json').reason).toBe('fault')
+
+    const goal = harness.goals.goal
+    if (goal === undefined) throw new Error('test goal missing')
+    const restarted = createHarness({
+      restart: true,
+      knownClear: true,
+      workspace: harness.workspace,
+      sessionId: harness.session.id,
+      events: [...harness.session.snapshotEvents()],
+      initialGoal: { ...goal, phase: 'active', activation: 'armed' },
+    })
+    await settle(restarted)
+    // The surviving claim still gates the restart: the retried block succeeds
+    // and only then is the claim released.
+    expect(countCalls(restarted, 'block')).toBe(1)
+    expect(restarted.goals.goal?.blockedReason?.code).toBe('continuity-stopped')
+    expect(countCalls(restarted, 'resume')).toBe(0)
+    expect(exists(restarted, 'recovery.json')).toBe(false)
+  })
+
+  it('keeps a disarmed restart claim when the block is rejected, so the next restart does not resume', async () => {
+    const goalId = 'goal-restart-block-failure'
+    const harness = createHarness({
+      restart: true,
+      knownClear: true,
+      // A settled turn makes the seeded claim match the restored goal, so the
+      // unverified branch (not the mismatch branch) owns the block.
+      events: [
+        { type: 'turn/start', data: { turn: 1 }, seq: 1 },
+        { type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } }, seq: 2 },
+      ],
+      initialGoal: { id: goalId, revision: 2, roundsStarted: 1, activation: 'disarmed' },
+    })
+    writeState(harness, 'recovery.json', {
+      version: 1,
+      goalId,
+      revision: 2,
+      turn: 1,
+      cause: 'final-hook',
+      phase: 'claimed',
+      at: 'seeded',
+    })
+    vi.spyOn(harness.goals, 'block').mockImplementationOnce(() => {
+      throw Object.assign(new Error('injected'), { code: 'GOAL_INVALID_TRANSITION' })
+    })
+    await settle(harness)
+    expect(harness.goals.goal?.blockedReason).toBeUndefined()
+    expect(exists(harness, 'recovery.json')).toBe(true)
+
+    const goal = harness.goals.goal
+    if (goal === undefined) throw new Error('test goal missing')
+    const restarted = createHarness({
+      restart: true,
+      knownClear: true,
+      workspace: harness.workspace,
+      sessionId: harness.session.id,
+      events: [...harness.session.snapshotEvents()],
+      initialGoal: { ...goal, phase: 'active', activation: 'disarmed' },
+    })
+    await settle(restarted)
+    expect(countCalls(restarted, 'block')).toBe(1)
+    expect(countCalls(restarted, 'resume')).toBe(0)
+    expect(restarted.goals.goal?.blockedReason?.code).toBe('continuity-stopped')
+    expect(exists(restarted, 'recovery.json')).toBe(false)
+  })
+
   it('retires a cleared subject claim without blocking its armed replacement', async () => {
     const harness = createHarness({
       restart: true,

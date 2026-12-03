@@ -353,6 +353,38 @@ describe('bounded recovery ladder', () => {
     expect(stateExists(harness, 'recovery.json')).toBe(false)
   })
 
+  it('keeps the claim when recoveryFailure cannot block, and the next restart gates on it', async () => {
+    const harness = createHarness({ config: { recovery: { maxContinuityStops: 0 } } })
+    setGoal(harness, { roundsStarted: 2 })
+    // A non-stale block rejection is the one failure terminate cannot swallow
+    // durably: the claim must stay as the guard the next restart reads.
+    vi.spyOn(harness.goals, 'block').mockImplementationOnce(() => {
+      throw Object.assign(new Error('injected'), { code: 'GOAL_INVALID_TRANSITION' })
+    })
+    await abortTurn(harness, 1)
+    expect(harness.goals.goal?.blockedReason).toBeUndefined()
+    expect(stateExists(harness, 'recovery.json')).toBe(true)
+    expect(readState(harness, 'withholding.json').reason).toBe('fault')
+
+    const goal = harness.goals.goal
+    if (goal === undefined) throw new Error('test goal missing')
+    const restarted = createHarness({
+      restart: true,
+      knownClear: true,
+      workspace: harness.workspace,
+      sessionId: harness.agent.session.id,
+      events: [...harness.agent.session.snapshotEvents()],
+      initialGoal: { ...goal, activation: 'armed' },
+    })
+    await settle(restarted)
+    // The surviving claim still gates the restart: the retried block succeeds
+    // and no automatic resume follows.
+    expect(countCalls(restarted, 'block')).toBe(1)
+    expect(countCalls(restarted, 'resume')).toBe(0)
+    expect(restarted.goals.goal?.blockedReason?.code).toBe('continuity-stopped')
+    expect(stateExists(restarted, 'recovery.json')).toBe(false)
+  })
+
   it('does not retry a done plan, an outstanding decision, a spent budget, or the hard cap', async () => {
     const done = createHarness()
     const doneGoal = setGoal(done, { roundsStarted: 2 })
