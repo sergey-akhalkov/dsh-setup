@@ -37,6 +37,7 @@ export function defaultState() {
         archiveRenames: {},
         callbackReceipts: [],
         archiveReported: [],
+        ownerEcho: {},
         deliverySuspended: true,
         suspensionReason: 'not bound',
     };
@@ -416,6 +417,13 @@ export function parseState(raw) {
         // Reported identities outlive the capped receipts they describe.
         state.archiveReported = raw.archiveReported.filter((value) => typeof value === 'string');
     }
+    if (isRecord(raw.ownerEcho)) {
+        // Live watermarks are exempt from the caps: the echo guarantee outlives restarts.
+        for (const [sessionId, value] of Object.entries(raw.ownerEcho)) {
+            if (sessionId !== '' && isSafeId(value))
+                state.ownerEcho[sessionId] = value;
+        }
+    }
     if (Array.isArray(raw.receipts)) {
         state.receipts = raw.receipts.flatMap((entry) => {
             const parsed = readReceipt(entry);
@@ -442,6 +450,8 @@ export function parseState(raw) {
         state.pendingNotices = [];
         state.archiveRenames = {};
         state.callbackReceipts = [];
+        // The mapping that gave the watermark meaning is gone; a later binding starts fresh.
+        state.ownerEcho = {};
     }
     if (isFiniteNumber(raw.audienceVerifiedAt))
         state.audienceVerifiedAt = raw.audienceVerifiedAt;
@@ -622,6 +632,8 @@ export class StateStore {
                 };
             }
             delete state.topics[topic.sessionId];
+            // A retired session mapping takes its owner-echo watermark with it.
+            delete state.ownerEcho[topic.sessionId];
         }
         // Deferred archive edits are not routing data: keep them until a successful
         // edit or rebind retires them, even beyond the mapping cap.
@@ -696,6 +708,8 @@ export class StateStore {
                 // Archive renames carry a thread id from the previous group; retire them.
                 state.archiveRenames = {};
                 state.archiveReported = [];
+                // Session topics were dropped; their echo watermarks no longer bind anything.
+                state.ownerEcho = {};
                 this.clearTransitionState(state);
                 state.pendingRebindReport = undefined;
             });
@@ -919,6 +933,28 @@ export class StateStore {
         });
         return this.current.offset;
     }
+    /** The highest direct owner-message sequence already claimed for one session. */
+    ownerEchoWatermark(sessionId) {
+        return this.current.ownerEcho[sessionId];
+    }
+    /**
+     * Claim one direct owner prompt before its echo is attempted. One atomic
+     * write covers a delivered and a refused echo; false means the sequence was
+     * already claimed, and a failed write throws so the echo is never sent.
+     */
+    claimOwnerEcho(sessionId, seq) {
+        if (this.revoked)
+            throw new Error('the bridge state is retired');
+        if (!isSafeId(seq))
+            return false;
+        const claimed = this.current.ownerEcho[sessionId];
+        if (claimed !== undefined && seq <= claimed)
+            return false;
+        this.save((state) => {
+            state.ownerEcho[sessionId] = seq;
+        });
+        return true;
+    }
     /** Read the durable receipt for one session, newest first. */
     receiptFor(sessionId) {
         return [...this.current.receipts].reverse().find((entry) => entry.sessionId === sessionId);
@@ -980,6 +1016,8 @@ export class StateStore {
             // Deferred archive renames are chat-scoped: retire them with the old binding.
             state.archiveRenames = {};
             state.archiveReported = [];
+            // The old topic mappings are retired, so their echo watermarks go too.
+            state.ownerEcho = {};
             this.clearTransitionState(state);
             state.pendingRebindReport = { delivered, skipped };
             report = { delivered, skipped };
@@ -1042,6 +1080,7 @@ export class StateStore {
             state.topics = {};
             state.questions = {};
             state.pendingNotices = [];
+            state.ownerEcho = {};
             state.audienceVerifiedAt = undefined;
             state.audienceExpiresAt = undefined;
             state.deliverySuspended = true;

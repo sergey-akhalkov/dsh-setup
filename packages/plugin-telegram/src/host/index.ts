@@ -249,6 +249,7 @@ export function apply(ctx: Context, config: Config = {}): void {
   const observer = new SessionObserver({
     topics,
     outbox,
+    state,
     maxTextChars: resolvedConfig.maxTextChars,
     titleFor,
     warn: (message) => logger.warn(message),

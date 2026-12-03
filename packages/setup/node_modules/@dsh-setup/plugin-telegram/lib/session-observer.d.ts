@@ -3,12 +3,15 @@
  * notifications, turn tracking for /stop, and archive reconciliation input.
  */
 import { type Outbox } from './outbox.js';
+import type { StateStore } from './state.js';
 import { type SessionEventLike, type SessionLike } from './surfaces.js';
 import type { TopicManager } from './topics.js';
 /** Observer seams. */
 export interface SessionObserverOptions {
     readonly topics: TopicManager;
     readonly outbox: Outbox;
+    /** Durable echo watermark: read before forwarding and claimed before any send. */
+    readonly state: StateStore;
     readonly maxTextChars: number;
     readonly titleFor: (sessionId: string) => string | undefined;
     readonly warn?: (message: string) => void;
@@ -79,6 +82,12 @@ export declare class SessionObserver {
     /** Append one handler to its session's ordered chain and forget the chain when idle. */
     private enqueue;
     private handle;
+    /**
+     * Claim and forward one direct owner prompt as one quoted message. The claim
+     * is durable before any send and covers refused outcomes too; a refused echo
+     * is warned about once and never queued, retained, or replayed.
+     */
+    private forwardOwnerEcho;
     /** Send to the live thread now, or retain one completion until the topic activates. */
     private sendCompletion;
     /** Forward one assistant text message, at most once per message identity. */

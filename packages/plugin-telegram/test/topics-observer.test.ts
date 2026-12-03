@@ -4,6 +4,7 @@ import { stripTelegramHtml } from '../src/host/format.js'
 import { Outbox, TRIM_MARKER } from '../src/host/outbox.js'
 import { renderPanel } from '../src/host/router.js'
 import { SessionObserver } from '../src/host/session-observer.js'
+import { ownerPromptMessageOf } from '../src/host/surfaces.js'
 import { TelegramClient, TelegramError } from '../src/host/telegram-client.js'
 import { displayTitle } from '../src/host/title.js'
 import { TOPIC_NAME_LIMIT, topicName } from '../src/host/topics.js'
@@ -13,11 +14,13 @@ import {
   event,
   type FakeClock,
   FakeSession,
+  type Harness,
   networkError,
   questionReply,
   threadMissingError,
   turnEnd,
   turnStart,
+  userPrompt,
 } from './support/fakes.js'
 
 describe('topic naming', () => {
@@ -1212,6 +1215,7 @@ describe('assistant text streaming', () => {
     const observer = new SessionObserver({
       topics: harness.topics,
       outbox: harness.outbox,
+      state: harness.state,
       maxTextChars: 4096,
       titleFor: () => 'Suspended session',
       warn: (message) => warnings.push(message),
@@ -1847,6 +1851,7 @@ describe('assistant text streaming', () => {
     const reloaded = new SessionObserver({
       topics: harness.topics,
       outbox: harness.outbox,
+      state: harness.state,
       maxTextChars: 4096,
       titleFor: () => 'Reloaded',
       warn: (line) => harness.warnings.push(line),
@@ -1871,6 +1876,7 @@ describe('assistant text streaming', () => {
     const reloaded = new SessionObserver({
       topics: harness.topics,
       outbox: harness.outbox,
+      state: harness.state,
       maxTextChars: 4096,
       titleFor: () => 'Reloaded',
       warn: (line) => harness.warnings.push(line),
@@ -2038,6 +2044,7 @@ describe('assistant text streaming', () => {
     const reloaded = new SessionObserver({
       topics: harness.topics,
       outbox: harness.outbox,
+      state: harness.state,
       maxTextChars: 4096,
       titleFor: () => 'New title',
       warn: (line) => harness.warnings.push(line),
@@ -2454,6 +2461,7 @@ describe('assistant text streaming', () => {
     const observer = new SessionObserver({
       topics: harness.topics,
       outbox,
+      state: harness.state,
       maxTextChars: 4096,
       titleFor: () => 'Gateway',
       warn: (line) => warnings.push(line),
@@ -2790,6 +2798,7 @@ describe('assistant text streaming', () => {
     const reloaded = new SessionObserver({
       topics: harness.topics,
       outbox: harness.outbox,
+      state: harness.state,
       maxTextChars: 4096,
       titleFor: () => 'Overlap reload',
       warn: (line) => harness.warnings.push(line),
@@ -3034,6 +3043,7 @@ describe('assistant text streaming', () => {
     const reloaded = new SessionObserver({
       topics: harness.topics,
       outbox: harness.outbox,
+      state: harness.state,
       maxTextChars: 4096,
       titleFor: () => 'New title',
       warn: (line) => harness.warnings.push(line),
@@ -3056,6 +3066,7 @@ describe('assistant text streaming', () => {
     const reloaded = new SessionObserver({
       topics: harness.topics,
       outbox: harness.outbox,
+      state: harness.state,
       maxTextChars: 4096,
       titleFor: () => 'Live title',
       warn: (line) => harness.warnings.push(line),
@@ -3570,6 +3581,283 @@ describe('topic creation and marker regressions', () => {
     expect(sent[0]?.text.endsWith(TRIM_MARKER)).toBe(true)
   })
 })
+
+describe('owner echo', () => {
+  /** A replacement observer over the same harness, as after a plugin reload. */
+  function reloadObserver(harness: Harness): SessionObserver {
+    return new SessionObserver({
+      topics: harness.topics,
+      outbox: harness.outbox,
+      state: harness.state,
+      maxTextChars: 4096,
+      titleFor: (sessionId) => harness.titles.titles.get(sessionId),
+      warn: (line) => harness.warnings.push(line),
+      suspension: () => harness.state.deliveryEpoch(),
+    })
+  }
+
+  it('quotes one direct GUI prompt into its lazily created topic', async () => {
+    const harness = createHarness()
+    const session = harness.sessions.add(new FakeSession('session-a'))
+    harness.titles.titles.set('session-a', 'Quoted prompt')
+    harness.observer.observe(
+      session,
+      userPrompt('Fix the **parser** <b>now</b> & then\nsecond line', 15),
+    )
+    await harness.observer.idle()
+    await harness.outbox.idle()
+    expect(harness.telegram.topics).toHaveLength(1)
+    const sent = harness.telegram.sent.at(-1)
+    expect(sent?.threadId).toBe(harness.telegram.topics[0]?.threadId)
+    expect(sent?.parseMode).toBe('HTML')
+    expect(sent?.text).toBe(
+      '<blockquote>You: Fix the **parser** &lt;b&gt;now&lt;/b&gt; &amp; then\nsecond line</blockquote>',
+    )
+    expect(harness.state.state.ownerEcho['session-a']).toBe(15)
+  })
+
+  it('does not echo a bridge-admitted prompt, a /new idea, or a command source', async () => {
+    const harness = createHarness()
+    const session = harness.sessions.add(new FakeSession('session-a'))
+    harness.observer.observe(
+      session,
+      userPrompt('from telegram', 20, { rpcId: 'telegram-900-0-5' }),
+    )
+    harness.observer.observe(session, userPrompt('from /new', 21, { rpcId: 'telegram-new-900-6' }))
+    harness.observer.observe(
+      session,
+      userPrompt('/start', 22, { kind: 'command', rpcId: 'command-1' }),
+    )
+    await harness.observer.idle()
+    await harness.outbox.idle()
+    expect(harness.telegram.sent).toEqual([])
+    expect(harness.telegram.createAttempts).toBe(0)
+    expect(harness.state.state.ownerEcho).toEqual({})
+  })
+
+  it('does not echo a non-direct source or a subagent session', async () => {
+    const harness = createHarness()
+    const session = harness.sessions.add(new FakeSession('session-a'))
+    const child = harness.sessions.add(new FakeSession('session-child', { origin: 'subagent' }))
+    harness.observer.observe(
+      session,
+      userPrompt('retried', 20, { kind: 'retry-rpc', rpcId: 'retry-1' }),
+    )
+    harness.observer.observe(session, questionReply('call-1', 21))
+    harness.observer.observe(
+      session,
+      event('tool/result', { message: { toolCallId: 'call-1' } }, 22),
+    )
+    harness.observer.observe(child, userPrompt('child prompt', 23))
+    await harness.observer.idle()
+    await harness.outbox.idle()
+    expect(harness.telegram.sent).toEqual([])
+    expect(harness.telegram.topics).toEqual([])
+    expect(harness.state.state.ownerEcho).toEqual({})
+  })
+
+  it('keeps the message identity and falls back to the event sequence', () => {
+    expect(ownerPromptMessageOf(userPrompt('identified', 40, { id: 'message-1' }))?.messageId).toBe(
+      'id:message-1',
+    )
+    expect(ownerPromptMessageOf(userPrompt('fallback', 41, { id: '' }))?.messageId).toBe('seq:41')
+  })
+
+  it('skips an empty direct prompt and joins multiline text blocks', async () => {
+    const harness = createHarness()
+    const session = harness.sessions.add(new FakeSession('session-a'))
+    harness.observer.observe(session, userPrompt('', 14))
+    harness.observer.observe(
+      session,
+      userPrompt('', 15, {
+        content: [
+          { type: 'text', text: 'first block' },
+          { type: 'text', text: 'second block' },
+        ],
+      }),
+    )
+    await harness.observer.idle()
+    await harness.outbox.idle()
+    expect(harness.telegram.sent.map((sent) => sent.text)).toEqual([
+      '<blockquote>You: first block\nsecond block</blockquote>',
+    ])
+  })
+
+  it('sends one echo for a duplicate event and keeps the durable watermark', async () => {
+    const harness = createHarness()
+    const session = harness.sessions.add(new FakeSession('session-a'))
+    const prompt = userPrompt('duplicate prompt', 15)
+    harness.observer.observe(session, prompt)
+    harness.observer.observe(session, prompt)
+    await harness.observer.idle()
+    await harness.outbox.idle()
+    expect(harness.telegram.sent).toHaveLength(1)
+    expect(harness.state.state.ownerEcho['session-a']).toBe(15)
+  })
+
+  it('delivers the quote before the turn assistant text', async () => {
+    const harness = createHarness()
+    const session = harness.sessions.add(new FakeSession('session-a'))
+    harness.titles.titles.set('session-a', 'Echo order')
+    const prompt = userPrompt('asked once', 15)
+    const answer = assistant(1, 'answered once', 16)
+    session.push(turnStart(1), prompt, answer, turnEnd(1))
+    for (const event of session.events) harness.observer.observe(session, event)
+    await harness.observer.idle()
+    await harness.outbox.idle()
+    expect(harness.telegram.sent.map((sent) => sent.text)).toEqual([
+      '<blockquote>You: asked once</blockquote>',
+      'answered once',
+    ])
+  })
+
+  it('refuses a suspended echo once and never replays it after a reload and resume', async () => {
+    const harness = createHarness()
+    const session = harness.sessions.add(new FakeSession('session-a'))
+    harness.titles.titles.set('session-a', 'Suspended echo')
+    harness.state.setAudience(false, 'suspended')
+    const prompt = userPrompt('suspended prompt', 15)
+    harness.observer.observe(session, prompt)
+    await harness.observer.idle()
+    await harness.outbox.idle()
+    expect(harness.telegram.sent).toEqual([])
+    expect(harness.warnings.filter((line) => line.includes('owner echo refused'))).toHaveLength(1)
+    expect(harness.state.state.ownerEcho['session-a']).toBe(15)
+
+    harness.state.setAudience(true)
+    const reloaded = reloadObserver(harness)
+    reloaded.observe(session, prompt)
+    await reloaded.idle()
+    await harness.outbox.idle()
+    expect(harness.telegram.sent).toEqual([])
+
+    // A later prompt above the watermark still echoes after the refusal.
+    reloaded.observe(session, userPrompt('after resume', 16))
+    await reloaded.idle()
+    await harness.outbox.idle()
+    expect(harness.telegram.sent.map((sent) => sent.text)).toEqual([
+      '<blockquote>You: after resume</blockquote>',
+    ])
+  })
+
+  it('refuses an archived echo without changing the archive', async () => {
+    const harness = createHarness()
+    const session = harness.sessions.add(new FakeSession('session-a'))
+    harness.titles.titles.set('session-a', 'Archived echo')
+    await harness.topics.ensure('session-a', 'Archived echo')
+    harness.observer.archive('session-a')
+    await harness.outbox.idle()
+    const before = harness.state.state.topics['session-a']?.archived
+    harness.observer.observe(session, userPrompt('archived prompt', 30))
+    await harness.observer.idle()
+    await harness.outbox.idle()
+    expect(harness.telegram.sent).toEqual([])
+    expect(harness.warnings.some((line) => line.includes('the topic is archived'))).toBe(true)
+    expect(harness.state.state.topics['session-a']?.archived).toBe(before)
+    expect(harness.state.state.ownerEcho['session-a']).toBe(30)
+  })
+
+  it('refuses an echo for an inactive or failed topic mapping', async () => {
+    const harness = createHarness()
+    const session = harness.sessions.add(new FakeSession('session-a'))
+    harness.titles.titles.set('session-a', 'Failed echo')
+    await harness.topics.ensure('session-a', 'Failed echo')
+    harness.state.save((state) => {
+      const record = state.topics['session-a']
+      if (record !== undefined) record.status = 'failed'
+    })
+    harness.observer.observe(session, userPrompt('failed prompt', 25))
+    await harness.observer.idle()
+    await harness.outbox.idle()
+    expect(harness.telegram.sent).toEqual([])
+    expect(harness.warnings.some((line) => line.includes('inactive or failed'))).toBe(true)
+    expect(harness.state.state.ownerEcho['session-a']).toBe(25)
+  })
+
+  it('trims an oversized echo to one message with a closed quote', async () => {
+    const harness = createHarness({ maxTextChars: 40 })
+    const session = harness.sessions.add(new FakeSession('session-a'))
+    harness.observer.observe(session, userPrompt('w'.repeat(200), 15))
+    await harness.observer.idle()
+    await harness.outbox.idle()
+    expect(harness.telegram.sent).toHaveLength(1)
+    const sent = harness.telegram.sent[0]?.text ?? ''
+    expect(sent.startsWith('<blockquote>You: ')).toBe(true)
+    expect(sent.endsWith(`</blockquote>${TRIM_MARKER}`)).toBe(true)
+    expect([...stripTelegramHtml(sent)].length).toBeLessThanOrEqual(40)
+  })
+
+  it('falls back once to plain visible text when Telegram rejects the quote entities', async () => {
+    const harness = createHarness()
+    const session = harness.sessions.add(new FakeSession('session-a'))
+    harness.telegram.sendErrors.push(
+      new TelegramError('bad-request', "Bad Request: can't parse entities: bad markup"),
+    )
+    harness.observer.observe(session, userPrompt('**bold** <b>x</b> & y', 15))
+    await harness.observer.idle()
+    await harness.outbox.idle()
+    expect(harness.telegram.sent).toHaveLength(1)
+    expect(harness.telegram.sent[0]?.parseMode).toBeUndefined()
+    expect(harness.telegram.sent[0]?.text).toBe('You: **bold** <b>x</b> & y')
+  })
+
+  it('does not repeat a delivered echo after an observer replacement', async () => {
+    const harness = createHarness()
+    const session = harness.sessions.add(new FakeSession('session-a'))
+    const prompt = userPrompt('delivered once', 15)
+    harness.observer.observe(session, prompt)
+    await harness.observer.idle()
+    await harness.outbox.idle()
+    expect(harness.telegram.sent).toHaveLength(1)
+
+    const reloaded = reloadObserver(harness)
+    reloaded.observe(session, prompt)
+    await reloaded.idle()
+    await harness.outbox.idle()
+    expect(harness.telegram.sent).toHaveLength(1)
+
+    // Only a higher-sequence prompt is a new echo.
+    reloaded.observe(session, userPrompt('next prompt', 16))
+    await reloaded.idle()
+    await harness.outbox.idle()
+    expect(harness.telegram.sent.map((sent) => sent.text)).toEqual([
+      '<blockquote>You: delivered once</blockquote>',
+      '<blockquote>You: next prompt</blockquote>',
+    ])
+  })
+
+  it('does not repeat an echo claimed before a crash and not sent', async () => {
+    const harness = createHarness()
+    const session = harness.sessions.add(new FakeSession('session-a'))
+    const prompt = userPrompt('claimed but lost', 25)
+    expect(harness.state.claimOwnerEcho('session-a', 25)).toBe(true)
+
+    const reloaded = reloadObserver(harness)
+    reloaded.observe(session, prompt)
+    await reloaded.idle()
+    await harness.outbox.idle()
+    expect(harness.telegram.sent).toEqual([])
+    expect(harness.telegram.topics).toEqual([])
+  })
+
+  it('refuses the echo with one warning when the watermark cannot be written', async () => {
+    const harness = createHarness()
+    const session = harness.sessions.add(new FakeSession('session-a'))
+    const save = vi.spyOn(harness.state, 'save').mockImplementationOnce(() => {
+      throw new Error('disk full')
+    })
+    harness.observer.observe(session, userPrompt('never sent', 15))
+    await harness.observer.idle()
+    await harness.outbox.idle()
+    save.mockRestore()
+    expect(harness.telegram.sent).toEqual([])
+    expect(
+      harness.warnings.filter((line) => line.includes('the watermark could not be written')),
+    ).toHaveLength(1)
+    expect(harness.state.state.ownerEcho).toEqual({})
+  })
+})
+
 /** Poll a condition with real time; the observer queues are microtask-driven. */
 async function waitFor(check: () => boolean, timeoutMs = 1500): Promise<void> {
   const start = Date.now()

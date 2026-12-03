@@ -197,6 +197,20 @@ export interface AssistantTextMessage {
 export declare function assistantTextMessageOf(event: SessionEventLike): AssistantTextMessage | undefined;
 /** Read the last assistant text message of one turn, or undefined when it has none. */
 export declare function assistantTextMessageOfTurn(events: readonly SessionEventLike[], turn: number): AssistantTextMessage | undefined;
+/** The bridge's reserved prompt request-id namespace: its own admitted prompts never echo. */
+export declare const BRIDGE_REQUEST_ID_PREFIX = "telegram-";
+/** One direct owner prompt parsed from a `user/message` event. */
+export interface OwnerPromptMessage {
+    readonly messageId: string;
+    readonly seq: number;
+    readonly text: string;
+}
+/**
+ * Read one direct owner prompt: only a `user/message` whose source kind is
+ * `user`, whose string text blocks join to non-empty text, and whose request
+ * identity is outside the bridge's reserved namespace.
+ */
+export declare function ownerPromptMessageOf(event: SessionEventLike, reservedRequestPrefix?: string): OwnerPromptMessage | undefined;
 /** Read the assistant text of one turn, last message first. */
 export declare function assistantTextOfTurn(events: readonly SessionEventLike[], turn: number): string | undefined;
 /** Every turn that started and has not ended in a session log. */

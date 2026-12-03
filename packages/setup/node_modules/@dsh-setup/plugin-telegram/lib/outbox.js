@@ -3,7 +3,7 @@
  * short-term per-chat spacing, `retry_after`, coalesced topic-name edits,
  * typing actions, and session-text splitting.
  */
-import { formatTelegramHtml, isParseEntitiesError, splitFormattedHtml, splitPlainText, stripTelegramHtml, TELEGRAM_TEXT_LIMIT, trimFormattedHtml, } from './format.js';
+import { formatOwnerQuote, formatTelegramHtml, isParseEntitiesError, splitFormattedHtml, splitPlainText, stripTelegramHtml, TELEGRAM_TEXT_LIMIT, trimFormattedHtml, } from './format.js';
 import { TelegramError } from './telegram-client.js';
 /** The marker appended when a message is trimmed to the configured cap. */
 export const TRIM_MARKER = '\n\n[… trimmed]';
@@ -151,15 +151,15 @@ export class Outbox {
     }
     /** Send one new message and return Telegram's message identity. */
     sendMessage(threadId, text, options = {}) {
-        const parseHtml = options.format === 'html';
-        const prepared = this.prepare(text, options.maxChars ?? 3500, parseHtml);
+        const format = options.format;
+        const prepared = this.prepare(text, options.maxChars ?? 3500, format);
         const generation = this.generation;
         const force = options.force === true;
         return this.enqueue(async () => {
             if (options.shouldRun !== undefined && !options.shouldRun()) {
                 throw new TelegramError('suspended', 'the actionable copy is no longer current');
             }
-            const sent = await this.sendWithRetry(threadId, prepared, options.replyMarkup, generation, undefined, force, parseHtml, undefined, options.shouldRun, options.onRepairedThread);
+            const sent = await this.sendWithRetry(threadId, prepared, options.replyMarkup, generation, undefined, force, format === 'html' || format === 'quote', undefined, options.shouldRun, options.onRepairedThread);
             if (sent === undefined) {
                 throw new TelegramError('suspended', 'the topic is no longer eligible; the send was cancelled');
             }
@@ -176,15 +176,15 @@ export class Outbox {
      * prefix reports the count instead of replaying it.
      */
     sendResolved(resolveThread, text, options = {}) {
-        const parseHtml = options.format === 'html';
+        const format = options.format;
         const maxChars = options.maxChars ?? 3500;
         let prepared;
         if (options.single === true) {
-            const one = this.prepare(text, maxChars, parseHtml);
+            const one = this.prepare(text, maxChars, format);
             prepared = one === '' ? [] : [one];
         }
         else {
-            prepared = this.prepareParts(text, maxChars, parseHtml);
+            prepared = this.prepareParts(text, maxChars, format);
         }
         const generation = this.generation;
         const epoch = this.deliveryEpoch?.();
@@ -223,7 +223,7 @@ export class Outbox {
                 const last = index === prepared.length - 1;
                 let sent;
                 try {
-                    sent = await this.sendWithRetry(threadId, part, last ? options.replyMarkup : undefined, generation, epoch, force, parseHtml, resolveThread, options.shouldRun, options.onRepairedThread);
+                    sent = await this.sendWithRetry(threadId, part, last ? options.replyMarkup : undefined, generation, epoch, force, format === 'html' || format === 'quote', resolveThread, options.shouldRun, options.onRepairedThread);
                 }
                 catch (error) {
                     // An accepted prefix stands: never resend it from a later recovery.
@@ -601,20 +601,26 @@ export class Outbox {
         }
         this.nextAllowedAt = this.now() + this.minIntervalMs;
     }
-    /** Trim the visible text for a single-message send, parsing markup first so tags never consume the cap. */
-    prepare(text, maxChars, parseHtml) {
-        if (!parseHtml)
+    /** Trim the visible text for a single-message send, rendering markup before the cap. */
+    prepare(text, maxChars, format) {
+        if (format === undefined)
             return trimText(text, maxChars);
         if (maxChars <= 0)
             return '';
         const marker = maxChars < [...TRIM_MARKER].length ? '…' : TRIM_MARKER;
-        return trimFormattedHtml(formatTelegramHtml(text), maxChars, marker);
+        const html = format === 'quote' ? formatOwnerQuote(text) : formatTelegramHtml(text);
+        return trimFormattedHtml(html, maxChars, marker);
     }
     /** Split session text into cap-sized parts; each part is one Telegram send. */
-    prepareParts(text, maxChars, parseHtml) {
+    prepareParts(text, maxChars, format) {
         if (maxChars <= 0)
             return [];
-        if (!parseHtml)
+        // One quote is always one message: the visible cap trims it instead of splitting.
+        if (format === 'quote') {
+            const one = this.prepare(text, maxChars, format);
+            return one === '' ? [] : [one];
+        }
+        if (format === undefined)
             return splitPlainText(text, maxChars);
         return splitFormattedHtml(formatTelegramHtml(text), maxChars);
     }
@@ -629,7 +635,7 @@ export class Outbox {
         if (error.code === 'forbidden')
             this.onForbidden?.(error);
     }
-    async sendWithRetry(requestedThreadId, text, markup, generation, epoch, force, parseHtml = false, revalidate, shouldRun, onRepairedThread) {
+    async sendWithRetry(requestedThreadId, text, markup, generation, epoch, force, htmlMode = false, revalidate, shouldRun, onRepairedThread) {
         let threadId = requestedThreadId;
         let replaced = false;
         let attempts = 0;
@@ -663,14 +669,14 @@ export class Outbox {
                 return await this.client.sendMessage(this.chatId, text, {
                     ...(threadId === undefined ? {} : { threadId }),
                     ...(markup === undefined ? {} : { replyMarkup: markup }),
-                    ...(parseHtml ? { parseMode: 'HTML' } : {}),
+                    ...(htmlMode ? { parseMode: 'HTML' } : {}),
                 });
             }
             catch (error) {
-                if (parseHtml && !parseFallback && isParseEntitiesError(error)) {
+                if (htmlMode && !parseFallback && isParseEntitiesError(error)) {
                     // Telegram rejected the entity markup: resend the visible text once,
                     // through the normal group gate so the fallback reserves its own slot.
-                    parseHtml = false;
+                    htmlMode = false;
                     parseFallback = true;
                     text = stripTelegramHtml(text);
                     continue;

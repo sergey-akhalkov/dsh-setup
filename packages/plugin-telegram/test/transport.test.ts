@@ -197,6 +197,7 @@ describe('production poller and outbox against a local Telegram server', () => {
       observer: new SessionObserver({
         topics,
         outbox,
+        state,
         maxTextChars: 4096,
         titleFor: () => undefined,
       }),

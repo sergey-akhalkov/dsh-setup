@@ -180,6 +180,37 @@ describe('outbound queue', () => {
     expect(telegram.sent[1]?.text).toBe('bold <b>literal</b>')
   })
 
+  it('sends a quoted owner prompt as literal escaped text in one blockquote', async () => {
+    const { outbox, telegram } = makeOutbox(0)
+    await outbox.send(1, '**bold** <b>literal</b> & x\nnext', { format: 'quote' })
+    const quoted = telegram.sent.at(-1)
+    expect(quoted?.parseMode).toBe('HTML')
+    expect(quoted?.text).toBe(
+      '<blockquote>You: **bold** &lt;b&gt;literal&lt;/b&gt; &amp; x\nnext</blockquote>',
+    )
+  })
+
+  it('falls back once to plain visible quote text on a parse-entities rejection', async () => {
+    const { outbox, telegram } = makeOutbox(0)
+    telegram.sendErrors.push(
+      new TelegramError('bad-request', "Bad Request: can't parse entities: bad markup"),
+    )
+    await outbox.send(1, '**bold** <b>x</b> & y', { format: 'quote' })
+    expect(telegram.sent).toHaveLength(1)
+    expect(telegram.sent[0]?.parseMode).toBeUndefined()
+    expect(telegram.sent[0]?.text).toBe('You: **bold** <b>x</b> & y')
+  })
+
+  it('trims an oversized quote to one message with a closed blockquote', async () => {
+    const { outbox, telegram } = makeOutbox(0)
+    await outbox.sendResolved(() => 7, 'w'.repeat(200), { format: 'quote', maxChars: 40 })
+    expect(telegram.sent).toHaveLength(1)
+    const text = telegram.sent[0]?.text ?? ''
+    expect(text.startsWith('<blockquote>You: ')).toBe(true)
+    expect(text.endsWith(`</blockquote>${TRIM_MARKER}`)).toBe(true)
+    expect([...stripTelegramHtml(text)].length).toBeLessThanOrEqual(40)
+  })
+
   it('keeps a short link label with a long URL under the cap', async () => {
     const { outbox, telegram } = makeOutbox(0)
     const url = `https://example.com/${'a'.repeat(200)}`

@@ -140,6 +140,8 @@ export interface BridgeState {
     callbackReceipts: string[];
     /** Archived prompt settlements already reported by archive reconciliation. */
     archiveReported: string[];
+    /** Highest direct owner-message sequence claimed per session, for the echo. */
+    ownerEcho: Record<string, number>;
     deliverySuspended: boolean;
     suspensionReason?: string;
 }
@@ -281,6 +283,14 @@ export declare class StateStore {
      * @returns the committed offset after the advance.
      */
     advance(): number;
+    /** The highest direct owner-message sequence already claimed for one session. */
+    ownerEchoWatermark(sessionId: string): number | undefined;
+    /**
+     * Claim one direct owner prompt before its echo is attempted. One atomic
+     * write covers a delivered and a refused echo; false means the sequence was
+     * already claimed, and a failed write throws so the echo is never sent.
+     */
+    claimOwnerEcho(sessionId: string, seq: number): boolean;
     /** Read the durable receipt for one session, newest first. */
     receiptFor(sessionId: string): InboxEntry | undefined;
     /**

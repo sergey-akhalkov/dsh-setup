@@ -311,6 +311,32 @@ export function assistant(
   )
 }
 
+/** One `user/message` as DSH records it; only the default kind is a direct prompt. */
+export function userPrompt(
+  text: string,
+  seq = 90,
+  options: {
+    readonly id?: string
+    readonly rpcId?: string
+    readonly kind?: string
+    readonly content?: readonly unknown[]
+  } = {},
+): SessionEventLike {
+  return event(
+    'user/message',
+    {
+      id: options.id ?? `user-${String(seq)}`,
+      role: 'user',
+      source: {
+        kind: options.kind ?? 'user',
+        ...(options.rpcId === undefined ? {} : { rpcId: options.rpcId }),
+      },
+      content: options.content ?? [{ type: 'text', text }],
+    },
+    seq,
+  )
+}
+
 /** One question-reply user message that settles a call. */
 export function questionReply(callId: string, seq = 99): SessionEventLike {
   return event(
@@ -603,6 +629,7 @@ export function createHarness(
   const observer = new SessionObserver({
     topics,
     outbox,
+    state,
     maxTextChars,
     titleFor,
     warn: (message) => warnings.push(message),

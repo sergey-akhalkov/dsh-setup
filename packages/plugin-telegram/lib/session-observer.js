@@ -4,7 +4,7 @@
  */
 import { formatTelegramHtml, stripTelegramHtml } from './format.js';
 import { PartialSendError } from './outbox.js';
-import { assistantTextMessageOf, assistantTextMessageOfTurn, errorMessageOf, isRootSession, openTurnsOf, turnEndOf, } from './surfaces.js';
+import { assistantTextMessageOf, assistantTextMessageOfTurn, BRIDGE_REQUEST_ID_PREFIX, errorMessageOf, isRootSession, openTurnsOf, ownerPromptMessageOf, turnEndOf, } from './surfaces.js';
 import { TelegramError } from './telegram-client.js';
 import { displayTitle } from './title.js';
 /** Observes root sessions only; subagent and fork children stay silent. */
@@ -48,6 +48,14 @@ export class SessionObserver {
     observe(session, event) {
         if (this.stopped || !isRootSession(session))
             return;
+        // The durable watermark is the single source of truth: a re-observed or
+        // already-claimed prompt never echoes again, even after an observer reload.
+        const ownerPrompt = ownerPromptMessageOf(event, BRIDGE_REQUEST_ID_PREFIX);
+        if (ownerPrompt !== undefined) {
+            const watermark = this.options.state.ownerEchoWatermark(session.id);
+            if (watermark !== undefined && ownerPrompt.seq <= watermark)
+                return;
+        }
         const message = assistantTextMessageOf(event);
         if (message !== undefined) {
             if (this.isStaleTurn(session.id, message.turn))
@@ -64,10 +72,11 @@ export class SessionObserver {
         // this session's queue; the queued typing job rechecks the active turn.
         if (end !== undefined)
             this.recordTurnEndAtArrival(session.id, end.turn);
-        // Delivery state at turn-end arrival decides whether the completion may send.
+        // Delivery state at turn-end or echo arrival decides whether it may send.
         const suspensionAtArrival = this.options.suspension?.();
-        const closedAtArrival = end !== undefined && !this.options.outbox.deliveryEnabled;
-        this.enqueue(session.id, () => this.handle(session, event, closedAtArrival, suspensionAtArrival), `session event handling failed for ${session.id}`);
+        const deliveryOpenAtArrival = this.options.outbox.deliveryEnabled;
+        const closedAtArrival = end !== undefined && !deliveryOpenAtArrival;
+        this.enqueue(session.id, () => this.handle(session, event, closedAtArrival, suspensionAtArrival, ownerPrompt, deliveryOpenAtArrival), `session event handling failed for ${session.id}`);
     }
     /** Observe an `agent/error` outside the turn-end path. */
     observeAgentError(agent, turn, error) {
@@ -344,10 +353,16 @@ export class SessionObserver {
                 this.queues.delete(sessionId);
         });
     }
-    async handle(session, event, closedAtArrival = false, suspensionAtArrival) {
+    async handle(session, event, closedAtArrival = false, suspensionAtArrival, ownerPrompt, deliveryOpenAtArrival = true) {
         if (this.stopped)
             return;
         const sessionId = session.id;
+        // Echo eligibility was captured at arrival; a refusal here is final and is
+        // never queued, retained, or replayed after delivery resumes.
+        if (ownerPrompt !== undefined) {
+            await this.forwardOwnerEcho(sessionId, ownerPrompt, deliveryOpenAtArrival);
+            return;
+        }
         const title = this.options.titleFor(sessionId);
         // After a reload the local turn map is empty; restore every outstanding turn
         // from history before a turn end can advance the closed-turn watermark.
@@ -487,6 +502,59 @@ export class SessionObserver {
         }
         finally {
             this.retireErrorDecision(sessionId, end.turn);
+        }
+    }
+    /**
+     * Claim and forward one direct owner prompt as one quoted message. The claim
+     * is durable before any send and covers refused outcomes too; a refused echo
+     * is warned about once and never queued, retained, or replayed.
+     */
+    async forwardOwnerEcho(sessionId, prompt, deliveryOpenAtArrival) {
+        try {
+            if (!this.options.state.claimOwnerEcho(sessionId, prompt.seq))
+                return;
+        }
+        catch (error) {
+            this.options.warn?.(`owner echo refused for ${sessionId}: the watermark could not be written: ${errorMessageOf(error)}`);
+            return;
+        }
+        const refuse = (reason) => {
+            this.options.warn?.(`owner echo refused for ${sessionId}: ${reason}`);
+        };
+        // Arrival-time eligibility decides: a gate that reopened in the meantime
+        // must not send a prompt observed while delivery was closed.
+        if (!deliveryOpenAtArrival)
+            return refuse('delivery was suspended when the prompt arrived');
+        if (!this.options.outbox.deliveryEnabled)
+            return refuse('delivery is suspended');
+        if (this.options.topics.isArchived(sessionId))
+            return refuse('the topic is archived');
+        const arrivalEpoch = this.options.suspension?.();
+        try {
+            if (this.options.topics.currentThreadId(sessionId) === undefined) {
+                await this.options.topics.ensure(sessionId);
+                if (this.stopped)
+                    return;
+                // Creation can outlive an archive or a delivery close: never send then.
+                if (this.options.topics.isArchived(sessionId))
+                    return refuse('the topic is archived');
+                if (!this.options.outbox.deliveryEnabled)
+                    return refuse('delivery is suspended');
+                if (arrivalEpoch !== undefined && this.options.suspension?.() !== arrivalEpoch) {
+                    return refuse('delivery was suspended during topic creation');
+                }
+                if (this.options.topics.currentThreadId(sessionId) === undefined) {
+                    return refuse('the topic is inactive or failed');
+                }
+            }
+            // The live resolver checks the mapping again at dispatch; a quote is one
+            // message, trimmed to the configured cap with a closed blockquote.
+            const sent = await this.options.outbox.sendResolved(() => this.options.topics.currentThreadId(sessionId), prompt.text, { maxChars: this.options.maxTextChars, format: 'quote', single: true });
+            if (sent === 0)
+                refuse('the topic is inactive or failed');
+        }
+        catch (error) {
+            refuse(errorMessageOf(error));
         }
     }
     /** Send to the live thread now, or retain one completion until the topic activates. */

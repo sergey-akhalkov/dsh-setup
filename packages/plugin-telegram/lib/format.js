@@ -8,7 +8,7 @@ const INLINE_CODE = /`([^`\n]+)`/g;
 // grows until it is absent from the source.
 const PLACEHOLDER_OPEN = '\uE000';
 const PLACEHOLDER_CLOSE = '\uE001';
-const CLOSEABLE_TAGS = new Set(['b', 'i', 's', 'code', 'pre', 'a']);
+const CLOSEABLE_TAGS = new Set(['b', 'i', 's', 'code', 'pre', 'a', 'blockquote']);
 const WORD_CHAR = /[\p{L}\p{M}\p{N}_]/u;
 const SPACE = /\s/u;
 function escapeHtml(text) {
@@ -325,6 +325,13 @@ export function formatTelegramHtml(text) {
     rendered = formatEmphasis(escapeHtml(rendered));
     return resolve(rendered);
 }
+/**
+ * Render one owner prompt as one Telegram HTML quote. The owner text is
+ * escaped first, so its Markdown and literal HTML stay literal; newlines stay.
+ */
+export function formatOwnerQuote(text) {
+    return `<blockquote>You: ${escapeHtml(text)}</blockquote>`;
+}
 /** Telegram's per-message visible-text limit, in UTF-16 code units. */
 export const TELEGRAM_TEXT_LIMIT = 4096;
 /**
@@ -602,7 +609,7 @@ export function splitPlainText(text, maxChars) {
 /** Remove Telegram's supported entities, restoring the visible plain text. */
 export function stripTelegramHtml(html) {
     return html
-        .replace(/<\/?(?:b|i|s|code|pre|a)(?:\s[^>]*)?>/gi, '')
+        .replace(/<\/?(?:b|i|s|code|pre|a|blockquote)(?:\s[^>]*)?>/gi, '')
         .replaceAll('&lt;', '<')
         .replaceAll('&gt;', '>')
         .replaceAll('&quot;', '"')

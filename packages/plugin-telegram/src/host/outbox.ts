@@ -4,6 +4,7 @@
  * typing actions, and session-text splitting.
  */
 import {
+  formatOwnerQuote,
   formatTelegramHtml,
   isParseEntitiesError,
   splitFormattedHtml,
@@ -238,7 +239,8 @@ export class Outbox {
       readonly replyMarkup?: InlineKeyboard | null
       readonly maxChars?: number
       readonly force?: boolean
-      readonly format?: 'html'
+      /** `html` renders assistant Markdown; `quote` escapes owner text into one quote. */
+      readonly format?: 'html' | 'quote'
     } = {},
   ): Promise<void> {
     return this.sendMessage(threadId, text, options).then(() => undefined)
@@ -252,15 +254,16 @@ export class Outbox {
       readonly replyMarkup?: InlineKeyboard | null
       readonly maxChars?: number
       readonly force?: boolean
-      readonly format?: 'html'
+      /** `html` renders assistant Markdown; `quote` escapes owner text into one quote. */
+      readonly format?: 'html' | 'quote'
       /** Rechecked at dispatch: a decided/retired copy must not receive the send. */
       readonly shouldRun?: () => boolean
       /** Persist a repaired destination before the redirected send dispatches. */
       readonly onRepairedThread?: (threadId: number) => void
     } = {},
   ): Promise<TelegramMessage> {
-    const parseHtml = options.format === 'html'
-    const prepared = this.prepare(text, options.maxChars ?? 3500, parseHtml)
+    const format = options.format
+    const prepared = this.prepare(text, options.maxChars ?? 3500, format)
     const generation = this.generation
     const force = options.force === true
     return this.enqueue(async () => {
@@ -274,7 +277,7 @@ export class Outbox {
         generation,
         undefined,
         force,
-        parseHtml,
+        format === 'html' || format === 'quote',
         undefined,
         options.shouldRun,
         options.onRepairedThread,
@@ -305,20 +308,21 @@ export class Outbox {
       readonly replyMarkup?: InlineKeyboard | null
       readonly maxChars?: number
       readonly force?: boolean
-      readonly format?: 'html'
+      /** `html` renders assistant Markdown; `quote` escapes owner text into one quote. */
+      readonly format?: 'html' | 'quote'
       readonly single?: boolean
       readonly shouldRun?: () => boolean
       readonly onRepairedThread?: (threadId: number) => void
     } = {},
   ): Promise<number> {
-    const parseHtml = options.format === 'html'
+    const format = options.format
     const maxChars = options.maxChars ?? 3500
     let prepared: string[]
     if (options.single === true) {
-      const one = this.prepare(text, maxChars, parseHtml)
+      const one = this.prepare(text, maxChars, format)
       prepared = one === '' ? [] : [one]
     } else {
-      prepared = this.prepareParts(text, maxChars, parseHtml)
+      prepared = this.prepareParts(text, maxChars, format)
     }
     const generation = this.generation
     const epoch = this.deliveryEpoch?.()
@@ -368,7 +372,7 @@ export class Outbox {
               generation,
               epoch,
               force,
-              parseHtml,
+              format === 'html' || format === 'quote',
               resolveThread,
               options.shouldRun,
               options.onRepairedThread,
@@ -779,18 +783,28 @@ export class Outbox {
     this.nextAllowedAt = this.now() + this.minIntervalMs
   }
 
-  /** Trim the visible text for a single-message send, parsing markup first so tags never consume the cap. */
-  private prepare(text: string, maxChars: number, parseHtml: boolean): string {
-    if (!parseHtml) return trimText(text, maxChars)
+  /** Trim the visible text for a single-message send, rendering markup before the cap. */
+  private prepare(text: string, maxChars: number, format: 'html' | 'quote' | undefined): string {
+    if (format === undefined) return trimText(text, maxChars)
     if (maxChars <= 0) return ''
     const marker = maxChars < [...TRIM_MARKER].length ? '…' : TRIM_MARKER
-    return trimFormattedHtml(formatTelegramHtml(text), maxChars, marker)
+    const html = format === 'quote' ? formatOwnerQuote(text) : formatTelegramHtml(text)
+    return trimFormattedHtml(html, maxChars, marker)
   }
 
   /** Split session text into cap-sized parts; each part is one Telegram send. */
-  private prepareParts(text: string, maxChars: number, parseHtml: boolean): string[] {
+  private prepareParts(
+    text: string,
+    maxChars: number,
+    format: 'html' | 'quote' | undefined,
+  ): string[] {
     if (maxChars <= 0) return []
-    if (!parseHtml) return splitPlainText(text, maxChars)
+    // One quote is always one message: the visible cap trims it instead of splitting.
+    if (format === 'quote') {
+      const one = this.prepare(text, maxChars, format)
+      return one === '' ? [] : [one]
+    }
+    if (format === undefined) return splitPlainText(text, maxChars)
     return splitFormattedHtml(formatTelegramHtml(text), maxChars)
   }
 
@@ -811,7 +825,7 @@ export class Outbox {
     generation: number,
     epoch: number | undefined,
     force: boolean,
-    parseHtml = false,
+    htmlMode = false,
     revalidate?: () => number | undefined,
     shouldRun?: () => boolean,
     onRepairedThread?: (threadId: number) => void,
@@ -847,13 +861,13 @@ export class Outbox {
         return await this.client.sendMessage(this.chatId, text, {
           ...(threadId === undefined ? {} : { threadId }),
           ...(markup === undefined ? {} : { replyMarkup: markup }),
-          ...(parseHtml ? { parseMode: 'HTML' as const } : {}),
+          ...(htmlMode ? { parseMode: 'HTML' as const } : {}),
         })
       } catch (error) {
-        if (parseHtml && !parseFallback && isParseEntitiesError(error)) {
+        if (htmlMode && !parseFallback && isParseEntitiesError(error)) {
           // Telegram rejected the entity markup: resend the visible text once,
           // through the normal group gate so the fallback reserves its own slot.
-          parseHtml = false
+          htmlMode = false
           parseFallback = true
           text = stripTelegramHtml(text)
           continue

@@ -5,6 +5,11 @@
  */
 /** Convert the supported Markdown subset to Telegram HTML. */
 export declare function formatTelegramHtml(text: string): string;
+/**
+ * Render one owner prompt as one Telegram HTML quote. The owner text is
+ * escaped first, so its Markdown and literal HTML stay literal; newlines stay.
+ */
+export declare function formatOwnerQuote(text: string): string;
 /** Telegram's per-message visible-text limit, in UTF-16 code units. */
 export declare const TELEGRAM_TEXT_LIMIT = 4096;
 /**

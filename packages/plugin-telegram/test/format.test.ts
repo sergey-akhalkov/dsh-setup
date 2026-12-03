@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
+  formatOwnerQuote,
   formatTelegramHtml,
   splitFormattedHtml,
   splitPlainText,
@@ -288,5 +289,25 @@ describe('Telegram assistant formatting', () => {
 
   it('does not collide with private-use text in the source', () => {
     expect(formatTelegramHtml('\uE0000\uE001 **bold**')).toBe('\uE0000\uE001 <b>bold</b>')
+  })
+})
+
+describe('owner quote formatting', () => {
+  it('escapes the owner text and keeps its Markdown, HTML, and newlines literal', () => {
+    expect(formatOwnerQuote('<b>literal</b> & **bold**\n  _soft_')).toBe(
+      '<blockquote>You: &lt;b&gt;literal&lt;/b&gt; &amp; **bold**\n  _soft_</blockquote>',
+    )
+    expect(stripTelegramHtml(formatOwnerQuote('<b>literal</b> & **bold**'))).toBe(
+      'You: <b>literal</b> & **bold**',
+    )
+  })
+
+  it('trims a quote to the visible cap and always closes the blockquote', () => {
+    const trimmed = trimFormattedHtml(formatOwnerQuote('x'.repeat(50)), 20, '…')
+    expect(trimmed.startsWith('<blockquote>You: ')).toBe(true)
+    expect(trimmed.endsWith('</blockquote>…')).toBe(true)
+    expect([...stripTelegramHtml(trimmed)].length).toBe(20)
+    expect(trimmed.match(/<blockquote>/gu)).toHaveLength(1)
+    expect(trimmed.match(/<\/blockquote>/gu)).toHaveLength(1)
   })
 })

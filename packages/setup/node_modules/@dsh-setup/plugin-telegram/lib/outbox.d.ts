@@ -105,14 +105,16 @@ export declare class Outbox {
         readonly replyMarkup?: InlineKeyboard | null;
         readonly maxChars?: number;
         readonly force?: boolean;
-        readonly format?: 'html';
+        /** `html` renders assistant Markdown; `quote` escapes owner text into one quote. */
+        readonly format?: 'html' | 'quote';
     }): Promise<void>;
     /** Send one new message and return Telegram's message identity. */
     sendMessage(threadId: number | undefined, text: string, options?: {
         readonly replyMarkup?: InlineKeyboard | null;
         readonly maxChars?: number;
         readonly force?: boolean;
-        readonly format?: 'html';
+        /** `html` renders assistant Markdown; `quote` escapes owner text into one quote. */
+        readonly format?: 'html' | 'quote';
         /** Rechecked at dispatch: a decided/retired copy must not receive the send. */
         readonly shouldRun?: () => boolean;
         /** Persist a repaired destination before the redirected send dispatches. */
@@ -131,7 +133,8 @@ export declare class Outbox {
         readonly replyMarkup?: InlineKeyboard | null;
         readonly maxChars?: number;
         readonly force?: boolean;
-        readonly format?: 'html';
+        /** `html` renders assistant Markdown; `quote` escapes owner text into one quote. */
+        readonly format?: 'html' | 'quote';
         readonly single?: boolean;
         readonly shouldRun?: () => boolean;
         readonly onRepairedThread?: (threadId: number) => void;
@@ -180,7 +183,7 @@ export declare class Outbox {
     private pump;
     /** Reserve one send slot for the group budget, rechecking after every wake. */
     private gate;
-    /** Trim the visible text for a single-message send, parsing markup first so tags never consume the cap. */
+    /** Trim the visible text for a single-message send, rendering markup before the cap. */
     private prepare;
     /** Split session text into cap-sized parts; each part is one Telegram send. */
     private prepareParts;

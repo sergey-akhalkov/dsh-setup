@@ -764,8 +764,10 @@ describe('durable bridge state', () => {
     store.save((state) => {
       for (let index = 0; index < MAX_ARCHIVED_TOPICS; index += 1) {
         state.topics[`archived-${String(index)}`] = topic(`archived-${String(index)}`, true, index)
+        state.ownerEcho[`archived-${String(index)}`] = index + 1
       }
       state.topics.live = topic('live', false, MAX_ARCHIVED_TOPICS + 1)
+      state.ownerEcho.live = 99
     })
     expect(store.archiveTopic('live')?.archived).toBe(true)
     const archived = Object.values(store.state.topics).filter((record) => record.archived)
@@ -773,6 +775,47 @@ describe('durable bridge state', () => {
     expect(Object.values(new StateStore(path).state.topics).filter((r) => r.archived)).toHaveLength(
       MAX_ARCHIVED_TOPICS,
     )
+    // The oldest archived mapping and its watermark are retired together.
+    expect(store.ownerEchoWatermark('archived-0')).toBeUndefined()
+    expect(store.ownerEchoWatermark('live')).toBe(99)
+  })
+
+  it('claims the owner-echo watermark durably and only forward', () => {
+    const path = tempPath()
+    const store = new StateStore(path)
+    expect(store.ownerEchoWatermark('session-a')).toBeUndefined()
+    expect(store.claimOwnerEcho('session-a', 12)).toBe(true)
+    expect(store.ownerEchoWatermark('session-a')).toBe(12)
+    expect(store.claimOwnerEcho('session-a', 12)).toBe(false)
+    expect(store.claimOwnerEcho('session-a', 11)).toBe(false)
+    expect(store.claimOwnerEcho('session-a', 13)).toBe(true)
+    expect(store.claimOwnerEcho('session-b', 3)).toBe(true)
+    expect(new StateStore(path).state.ownerEcho).toEqual({ 'session-a': 13, 'session-b': 3 })
+  })
+
+  it('drops invalid persisted owner-echo watermarks', () => {
+    const parsed = parseState({
+      version: 1,
+      ownerEcho: { 'session-a': 4, '': 5, 'session-b': -1, 'session-c': 'x', 'session-d': 2.5 },
+    })
+    expect(parsed.ownerEcho).toEqual({ 'session-a': 4 })
+  })
+
+  it('refuses an owner-echo claim after the state was retired', () => {
+    const store = new StateStore(tempPath())
+    store.revoke()
+    expect(() => store.claimOwnerEcho('session-a', 6)).toThrow()
+  })
+
+  it('prunes every owner-echo watermark when a rebind retires the topics', () => {
+    const path = tempPath()
+    const store = new StateStore(path)
+    store.confirmIdentity(900, 42)
+    store.bind(-100, 'instance-a')
+    store.claimOwnerEcho('session-a', 5)
+    store.settleForRebind(new Map())
+    expect(store.state.ownerEcho).toEqual({})
+    expect(new StateStore(path).state.ownerEcho).toEqual({})
   })
 
   it('restores every pending entry from every stream after a reset', () => {
@@ -886,14 +929,18 @@ describe('durable bridge state', () => {
     store.bind(-100, 'instance-a')
     store.save((state) => {
       state.archiveRenames.old = { threadId: 7, title: 'old title', updatedAt: 1 }
+      state.ownerEcho.old = 7
     })
     store.rebind(-200, 'instance-a', { stream: 0, updateId: 5, offset: 6 })
     expect(store.state.archiveRenames).toEqual({})
+    expect(store.state.ownerEcho).toEqual({})
     store.save((state) => {
       state.archiveRenames.stale = { threadId: 7, title: 'stale title', updatedAt: 1 }
+      state.ownerEcho.stale = 8
     })
     store.confirmIdentity(900, 43)
     expect(store.state.archiveRenames).toEqual({})
+    expect(store.state.ownerEcho).toEqual({})
   })
 
   it('preserves later-stream entries and the current cursor for an older /start', () => {
@@ -965,11 +1012,13 @@ describe('durable bridge state', () => {
       },
       pendingNotices: [{ text: 'old route', chatId: -100 }],
       archiveRenames: { s: { threadId: 7, title: 'Old route', updatedAt: 0 } },
+      ownerEcho: { s: 9 },
     })
     expect(parsed.boundChatId).toBeUndefined()
     expect(parsed.topics).toEqual({})
     expect(parsed.pendingNotices).toEqual([])
     expect(parsed.archiveRenames).toEqual({})
+    expect(parsed.ownerEcho).toEqual({})
   })
 
   it('keeps deferred archive edits beyond the routing cap and reported identities', () => {

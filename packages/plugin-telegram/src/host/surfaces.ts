@@ -270,6 +270,44 @@ export function assistantTextMessageOfTurn(
   return undefined
 }
 
+/** The bridge's reserved prompt request-id namespace: its own admitted prompts never echo. */
+export const BRIDGE_REQUEST_ID_PREFIX = 'telegram-'
+
+/** One direct owner prompt parsed from a `user/message` event. */
+export interface OwnerPromptMessage {
+  readonly messageId: string
+  readonly seq: number
+  readonly text: string
+}
+
+/**
+ * Read one direct owner prompt: only a `user/message` whose source kind is
+ * `user`, whose string text blocks join to non-empty text, and whose request
+ * identity is outside the bridge's reserved namespace.
+ */
+export function ownerPromptMessageOf(
+  event: SessionEventLike,
+  reservedRequestPrefix: string = BRIDGE_REQUEST_ID_PREFIX,
+): OwnerPromptMessage | undefined {
+  if (event.type !== 'user/message' || !isRecord(event.data)) return undefined
+  const data = event.data
+  const source = data.source
+  if (!isRecord(source) || source.kind !== 'user') return undefined
+  const requestId = messageSourceRequestId(data)
+  if (requestId?.startsWith(reservedRequestPrefix)) return undefined
+  if (!Array.isArray(data.content)) return undefined
+  const text = data.content
+    .filter(isTextBlock)
+    .map((block) => block.text)
+    .join('\n')
+    .trim()
+  if (text === '') return undefined
+  const id = data.id
+  // Distinct namespaces: an explicit id "seq:7" can never collide with a fallback.
+  const messageId = typeof id === 'string' && id !== '' ? `id:${id}` : `seq:${String(event.seq)}`
+  return { messageId, seq: event.seq, text }
+}
+
 /** Read the assistant text of one turn, last message first. */
 export function assistantTextOfTurn(
   events: readonly SessionEventLike[],
