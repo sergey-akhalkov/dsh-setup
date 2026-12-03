@@ -777,6 +777,51 @@ async function raceAbort(pending, signal) {
 	}
 }
 /**
+* Project one terminal command execution into readable text. The command is
+* shown with a non-completed status marker so a refused or crashed command is
+* not mistaken for a successful one; output and exit code are shown when the
+* app-server reported them.
+* @param item - one completed `commandExecution` item.
+* @returns the projected text, or undefined for a non-terminal status.
+*/
+function commandExecutionText(item) {
+	const status = String(item.status);
+	if (!["completed", "failed", "declined"].includes(status)) return void 0;
+	const lines = [`$ ${string(item.command, "item/completed command")}${status === "completed" ? "" : ` (${status})`}`];
+	const output = typeof item.aggregatedOutput === "string" ? item.aggregatedOutput.trimEnd() : "";
+	if (output.length > 0) lines.push(output);
+	if (typeof item.exitCode === "number" && Number.isSafeInteger(item.exitCode)) lines.push(`exit code: ${item.exitCode}`);
+	return lines.join("\n");
+}
+/**
+* Project one file change item into readable text.
+* @param item - one completed `fileChange` item.
+* @returns the projected path/kind/diff text, or undefined without changes.
+*/
+function fileChangeText(item) {
+	const parts = [];
+	for (const change of Array.isArray(item.changes) ? item.changes : []) {
+		if (change === null || typeof change !== "object" || Array.isArray(change) || typeof change.path !== "string") continue;
+		const kind = change.kind !== null && typeof change.kind === "object" && !Array.isArray(change.kind) && typeof change.kind.type === "string" ? change.kind.type : "changed";
+		const header = `file change (${kind}): ${change.path}`;
+		const diff = typeof change.diff === "string" ? change.diff.trimEnd() : "";
+		parts.push(diff.length === 0 ? header : `${header}\n${diff}`);
+	}
+	return parts.length === 0 ? void 0 : parts.join("\n\n");
+}
+/**
+* Project one reasoning item into readable text.
+* @param item - one completed `reasoning` item.
+* @returns the summary/content text, or undefined when both are empty.
+*/
+function reasoningText(item) {
+	const lines = [
+		...Array.isArray(item.summary) ? item.summary : [],
+		...Array.isArray(item.content) ? item.content : []
+	].filter((text) => typeof text === "string" && text.trim().length > 0).map((text) => text.trimEnd());
+	return lines.length === 0 ? void 0 : `reasoning:\n${lines.join("\n")}`;
+}
+/**
 * One app-server connection and its single ephemeral thread/turn.
 *
 * The class deliberately exposes no generic request surface. Supporting
@@ -798,6 +843,7 @@ var CodexAppServerWire = class {
 	lastFinalAnswer;
 	lastPartialAnswer;
 	lastUnphasedAnswer;
+	transcript = [];
 	diagnostic;
 	failure;
 	terminalStatus;
@@ -1000,6 +1046,15 @@ var CodexAppServerWire = class {
 		}] : [];
 	}
 	/**
+	* The readable turn transcript: assistant messages, terminal command
+	* executions, file changes, and reasoning in observation order. A blank line
+	* separates items; a single newline separates an item's own lines.
+	* @returns the joined transcript text, possibly empty before any item.
+	*/
+	collectTranscript() {
+		return this.transcript.join("\n\n");
+	}
+	/**
 	* The latest safe unattended permission fact observed for this run.
 	* @returns provider-authored diagnostic text, when one was observed.
 	*/
@@ -1179,15 +1234,20 @@ var CodexAppServerWire = class {
 			}
 			if (id !== this.turnId) return;
 			const item = object(params.item, "item/completed item");
-			if (this.recordDeclinedItem(item, order)) return;
-			if (item.type !== "agentMessage") return;
-			const text = typeof item.text === "string" ? item.text : (() => {
-				throw new Error("subagent-codex: app-server returned an invalid agent message");
-			})();
-			if (item.phase === "final_answer") this.lastFinalAnswer = text;
-			else if (item.phase === "partial_answer") this.lastPartialAnswer = text;
-			else if (item.phase === null) this.lastUnphasedAnswer = text;
-			else if (item.phase !== "commentary") throw new Error(`subagent-codex: app-server returned an unknown agent message phase ${JSON.stringify(item.phase)}`);
+			this.recordDeclinedItem(item, order);
+			if (item.type === "agentMessage") {
+				const text = typeof item.text === "string" ? item.text : (() => {
+					throw new Error("subagent-codex: app-server returned an invalid agent message");
+				})();
+				if (text.trim().length > 0) this.transcript.push(text);
+				if (item.phase === "final_answer") this.lastFinalAnswer = text;
+				else if (item.phase === "partial_answer") this.lastPartialAnswer = text;
+				else if (item.phase === null) this.lastUnphasedAnswer = text;
+				else if (item.phase !== "commentary") throw new Error(`subagent-codex: app-server returned an unknown agent message phase ${JSON.stringify(item.phase)}`);
+				return;
+			}
+			const projected = item.type === "commandExecution" ? commandExecutionText(item) : item.type === "fileChange" ? fileChangeText(item) : item.type === "reasoning" ? reasoningText(item) : void 0;
+			if (projected !== void 0) this.transcript.push(projected);
 			return;
 		}
 		if (method === "thread/tokenUsage/updated") {
@@ -1946,7 +2006,7 @@ async function* streamCodexAdapter(options, spec) {
 		stage = "turn";
 		const terminal = await Promise.race([wire.runTurn(texts, runAbort.signal), publishedProcessFailure]);
 		const usage = wire.collectUsage();
-		const text = terminal.output.map((block) => block.text).join("");
+		const text = wire.collectTranscript();
 		if (text.length > 0) {
 			yield {
 				type: "block-start",

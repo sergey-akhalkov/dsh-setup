@@ -258,6 +258,8 @@ interface FakeAppServerOptions {
   usage?: boolean
   /** Override the canonical 0.170.0 token counts. */
   usageCounts?: FakeUsageCounts
+  /** Scripted completed items; when set, they replace the default final answer. */
+  items?: readonly Record<string, unknown>[]
 }
 
 function createAppServer(mode: AppServerMode, options: FakeAppServerOptions = {}): FakeAppServer {
@@ -366,15 +368,16 @@ function createAppServer(mode: AppServerMode, options: FakeAppServerOptions = {}
           })
         }
         if (mode === 'success') {
-          send({
-            jsonrpc: '2.0',
-            method: 'item/completed',
-            params: {
-              threadId: activeThreadId,
-              turnId: 'turn-1',
-              item: { type: 'agentMessage', phase: 'final_answer', text: 'review passed' },
-            },
-          })
+          const items = options.items ?? [
+            { type: 'agentMessage', phase: 'final_answer', text: 'review passed' },
+          ]
+          for (const item of items) {
+            send({
+              jsonrpc: '2.0',
+              method: 'item/completed',
+              params: { threadId: activeThreadId, turnId: 'turn-1', item },
+            })
+          }
           sendUsage()
           send({
             jsonrpc: '2.0',
@@ -1328,6 +1331,55 @@ const ADAPTER_USAGE = {
   reasoningTokens: 0,
 } as const
 
+/** A completed command item the adapter must project as readable text. */
+const SCRIPTED_COMMAND_ITEM = {
+  type: 'commandExecution',
+  id: 'cmd-1',
+  command: 'npm test',
+  cwd: '/workspace',
+  status: 'completed',
+  aggregatedOutput: 'ok 1 passed\n',
+  exitCode: 0,
+}
+
+/** One completed turn covering every item kind the adapter projects. */
+const SCRIPTED_TURN_ITEMS: readonly Record<string, unknown>[] = [
+  SCRIPTED_COMMAND_ITEM,
+  {
+    type: 'fileChange',
+    id: 'change-1',
+    status: 'completed',
+    changes: [
+      {
+        path: 'src/review.ts',
+        kind: { type: 'update' },
+        diff: '--- a/src/review.ts\n+++ b/src/review.ts\n@@ -1 +1 @@\n-old\n+new\n',
+      },
+    ],
+  },
+  { type: 'reasoning', id: 'reason-1', summary: ['Checked the failing test.'], content: [] },
+  { type: 'agentMessage', id: 'message-1', phase: 'final_answer', text: 'review passed' },
+]
+
+/** Golden transcript: one blank line between items, one newline within an item. */
+const SCRIPTED_TRANSCRIPT = [
+  '$ npm test',
+  'ok 1 passed',
+  'exit code: 0',
+  '',
+  'file change (update): src/review.ts',
+  '--- a/src/review.ts',
+  '+++ b/src/review.ts',
+  '@@ -1 +1 @@',
+  '-old',
+  '+new',
+  '',
+  'reasoning:',
+  'Checked the failing test.',
+  '',
+  'review passed',
+].join('\n')
+
 /** Collect every chunk one adapter stream yields. */
 async function collectAdapterChunks(stream: AsyncIterable<unknown>): Promise<unknown[]> {
   const chunks: unknown[] = []
@@ -1407,6 +1459,51 @@ describe('codex-cli LLM adapter stream', () => {
       threadId: 'thread-1',
       input: [{ type: 'text', text: 'Explain the change.', text_elements: [] }],
     })
+  })
+
+  it('projects commands, a file change, reasoning, and the final answer into one text stream', async () => {
+    const { adapter } = await adapterFor(['success'], { items: SCRIPTED_TURN_ITEMS })
+    const chunks = await collectAdapterChunks(adapter.stream(createAdapterRequest()))
+
+    expect(chunks.map((chunk) => (chunk as { type: string }).type)).toEqual([
+      'block-start',
+      'text-delta',
+      'block-end',
+      'usage',
+      'finish',
+    ])
+    expect(chunks).toEqual([
+      { type: 'block-start', index: 0, blockType: 'text' },
+      { type: 'text-delta', index: 0, text: SCRIPTED_TRANSCRIPT },
+      { type: 'block-end', index: 0, block: { type: 'text', text: SCRIPTED_TRANSCRIPT } },
+      { type: 'usage', usage: ADAPTER_USAGE },
+      { type: 'finish', reason: { kind: 'stop' } },
+    ])
+    expect(chunks.some((chunk) => (chunk as { type: string }).type === 'tool-call-delta')).toBe(
+      false,
+    )
+    expect(chunks.some((chunk) => (chunk as { blockType?: string }).blockType === 'tool')).toBe(
+      false,
+    )
+  })
+
+  it('fails a completed turn with a blank final answer despite projected command text', async () => {
+    const { adapter } = await adapterFor(['success'], {
+      items: [
+        SCRIPTED_COMMAND_ITEM,
+        { type: 'agentMessage', id: 'message-1', phase: 'final_answer', text: '   \n' },
+      ],
+    })
+    const chunks = await collectAdapterChunks(adapter.stream(createAdapterRequest()))
+    const finish = finishOf(chunks)
+
+    expect(finish.reason).toMatchObject({ kind: 'error', failure: { code: 'UNKNOWN' } })
+    const failure = (finish.reason as { failure: { message: string } }).failure
+    expect(failure.message).toContain('category: invalid-result')
+    expect(chunks.some((chunk) => (chunk as { type: string }).type === 'text-delta')).toBe(false)
+    expect(chunks.some((chunk) => (chunk as { type: string }).type === 'tool-call-delta')).toBe(
+      false,
+    )
   })
 
   it('subtracts cache reads and cache writes from the uncached input count', async () => {
