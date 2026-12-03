@@ -7413,11 +7413,15 @@ export function apply(ctx, config) {
     function restoreConsumed(agent, state) {
         const workspace = stateWorkspaceFor(ctx, agent);
         const sessionId = agent.session.id;
-        // An invalid existing record must be preserved and withhold the resume; the
-        // journal merge would overwrite it before the validation could see it.
+        const consumed = readConsumed(workspace, sessionId);
+        // The durable counters load even when another safety record is invalid: a
+        // withheld resume must never refill an exhausted budget.
+        state.resumes = consumed?.resumes ?? 0;
+        state.extensions = new Map(Object.entries(consumed?.extensions ?? {}));
+        // An invalid existing record must be preserved and the journal merge refused;
+        // merging it would overwrite the record before the validation could see it.
         if (invalidStateRecord(workspace, sessionId) !== undefined)
             return;
-        const consumed = readConsumed(workspace, sessionId);
         const pending = readPendingOperation(workspace, sessionId);
         // The reservation precedes the edit: a current-format journal has already
         // spent the counters it names, so a restart must not refund them.
@@ -8786,6 +8790,10 @@ export function apply(ctx, config) {
             state.resumes >= pending.resumes);
     }
     function resumeAndNotify(agent, state, goal, cause, extension) {
+        // A failed counter write holds every automatic resume: replaying the
+        // reservation before its counters are durable would spend the slot twice.
+        if (state.restartHold)
+            return 'failed';
         const workspace = stateWorkspaceFor(ctx, agent);
         const sessionId = agent.session.id;
         const pending = readPendingOperation(workspace, sessionId);
