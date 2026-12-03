@@ -102,6 +102,23 @@ export class Bridge {
         if (botId === undefined || this.stopped)
             return;
         this.botId = botId;
+        // Capture the stored binding before confirmIdentity can fill a missing bot
+        // or owner id; the migration must compare only what was actually stored.
+        const storedBinding = this.options.state.bindingSnapshot();
+        try {
+            // A legacy or foreign binding settles and retires here, before the bot or
+            // owner reset below can erase its journal evidence.
+            this.options.state.migrateBinding(storedBinding, {
+                botId,
+                ownerId: this.options.config.ownerId,
+                chatId: this.options.config.chatId,
+                instanceId: this.options.config.instanceId,
+            });
+        }
+        catch (error) {
+            this.options.logger.warn(`telegram bridge: instance migration write failed; no polling (${messageOf(error)})`);
+            return;
+        }
         try {
             const identity = this.options.state.confirmIdentity(botId, this.options.config.ownerId);
             if (identity.reset) {
@@ -116,7 +133,8 @@ export class Bridge {
             return;
         this.options.questions.reconcileExpiry();
         const bound = this.options.state.state.boundChatId;
-        if (bound === this.options.config.chatId) {
+        if (bound === this.options.config.chatId &&
+            this.options.state.state.instanceId === this.options.config.instanceId) {
             this.outboxGroup(bound);
             this.mode = 'active';
             // Apply restored restrictions with delivery closed before the fresh check.
@@ -139,7 +157,7 @@ export class Bridge {
             this.mode = 'binding-only';
             if (bound !== undefined)
                 this.outboxGroup(bound);
-            this.options.state.setAudience(false, bound === undefined ? 'not bound' : 'configured chat id changed; rebind required');
+            this.options.state.setAudience(false, this.bindingSuspensionReason(bound));
         }
         if (this.stopped)
             return;
@@ -576,6 +594,17 @@ export class Bridge {
             this.scheduleAudienceRetry();
         return false;
     }
+    /**
+     * Why the restored binding may not serve: the conversation never shows a
+     * stored instance other than the configured one as the configured binding.
+     */
+    bindingSuspensionReason(bound) {
+        if (bound === undefined)
+            return 'not bound';
+        return bound !== this.options.config.chatId
+            ? 'configured chat id changed; rebind required'
+            : 'configured instance id changed; rebind required';
+    }
     /** One fresh audience read; distinguishes transient failure from a real result. */
     async checkAudience(quiet = false) {
         const bound = this.options.state.state.boundChatId;
@@ -583,8 +612,9 @@ export class Bridge {
             this.options.state.setAudience(false, 'not bound');
             return 'restricted';
         }
-        if (bound !== this.options.config.chatId) {
-            this.options.state.setAudience(false, 'configured chat id changed; rebind required');
+        if (bound !== this.options.config.chatId ||
+            this.options.state.state.instanceId !== this.options.config.instanceId) {
+            this.options.state.setAudience(false, this.bindingSuspensionReason(bound));
             return 'restricted';
         }
         // Telegram's retry_after applies to every new audience check.

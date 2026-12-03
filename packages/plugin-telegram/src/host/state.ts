@@ -156,6 +156,25 @@ export interface BridgeState {
   suspensionReason?: string
 }
 
+/**
+ * The binding exactly as stored on disk, captured before any identity write.
+ * An absent field was not stored: it never becomes a match by later filling.
+ */
+export interface BindingSnapshot {
+  readonly botId?: number
+  readonly ownerId?: number
+  readonly instanceId?: string
+  readonly boundChatId?: number
+}
+
+/** The configured identity the one-time instance migration compares against. */
+export interface BindingIdentity {
+  readonly botId: number
+  readonly ownerId: number
+  readonly chatId: number
+  readonly instanceId: string
+}
+
 /** One owner notice waiting for delivery to reopen. */
 export interface PendingNotice {
   readonly id: string
@@ -430,6 +449,26 @@ function readQuestion(value: unknown): QuestionRecord | undefined {
   }
 }
 
+/**
+ * The raw binding values before `parseState` can drop a bound chat whose bot or
+ * owner is missing. A corrupt or foreign document has no legacy binding.
+ */
+function bindingSnapshotOf(raw: unknown): BindingSnapshot {
+  if (!isRecord(raw) || raw.version !== STATE_VERSION) return {}
+  return {
+    ...(isPositiveId(raw.botId) ? { botId: raw.botId } : {}),
+    ...(isPositiveId(raw.ownerId) ? { ownerId: raw.ownerId } : {}),
+    ...(typeof raw.instanceId === 'string' && raw.instanceId !== ''
+      ? { instanceId: raw.instanceId }
+      : {}),
+    ...(typeof raw.boundChatId === 'number' &&
+    Number.isSafeInteger(raw.boundChatId) &&
+    raw.boundChatId !== 0
+      ? { boundChatId: raw.boundChatId }
+      : {}),
+  }
+}
+
 /** Parse one state document; any unreadable or foreign shape falls back to defaults. */
 export function parseState(raw: unknown): BridgeState {
   if (!isRecord(raw) || raw.version !== STATE_VERSION) return defaultState()
@@ -589,12 +628,56 @@ export class StateStore {
   private deliveryGeneration = 0
   /** A retiring plugin instance may no longer write bridge state. */
   private revoked = false
+  /** The binding as stored when this store opened, before any identity write. */
+  private storedBinding: BindingSnapshot | undefined
 
   constructor(
     readonly path: string,
     private readonly now: () => number = Date.now,
   ) {
     this.current = this.load()
+  }
+
+  /** The binding exactly as stored before any identity write. */
+  bindingSnapshot(): BindingSnapshot {
+    return this.storedBinding ?? {}
+  }
+
+  /**
+   * Apply the one-time instance migration against the binding as stored before
+   * any identity write. An unbound state only takes the configured instance; a
+   * complete pre-instance binding is adopted by writing it in place. A legacy
+   * or foreign binding is never adopted or overwritten: its journal settles
+   * first, its chat-scoped routing is retired, and only `/start` can rebind it.
+   */
+  migrateBinding(stored: BindingSnapshot, configured: BindingIdentity): void {
+    if (stored.boundChatId === undefined) {
+      // Stale records must not reach a later `/start`, which would serve them.
+      if (stored.instanceId !== undefined && stored.instanceId !== configured.instanceId) {
+        this.settleForRebind()
+      }
+      if (this.current.instanceId !== configured.instanceId) {
+        this.save((state) => {
+          state.instanceId = configured.instanceId
+        })
+      }
+      return
+    }
+    const completeLegacyMatch =
+      stored.botId === configured.botId &&
+      stored.ownerId === configured.ownerId &&
+      stored.boundChatId === configured.chatId
+    if (stored.instanceId === undefined && completeLegacyMatch) {
+      this.save((state) => {
+        state.instanceId = configured.instanceId
+      })
+      return
+    }
+    // A bound foreign instance or an incomplete/mismatched legacy binding is
+    // never adopted. Settle before the identity write can reset the journal.
+    if (stored.instanceId === undefined || stored.instanceId !== configured.instanceId) {
+      this.settleForRebind()
+    }
   }
 
   /** The current in-memory state. Mutate through the store only. */
@@ -618,6 +701,9 @@ export class StateStore {
     }
     try {
       const parsed: unknown = JSON.parse(text)
+      // Capture the binding here, before parseState normalizes it and before any
+      // identity write can fill a missing bot or owner id.
+      this.storedBinding ??= bindingSnapshotOf(parsed)
       this.loadFailure = undefined
       return parseState(parsed)
     } catch {

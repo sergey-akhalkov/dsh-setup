@@ -95,6 +95,37 @@ function reply(body: unknown): Response {
   })
 }
 
+/** Fake Telegram API for the startup migration tests; the long poll stays open. */
+function migrationFetch(
+  calls: string[],
+  inFlight: Promise<Response>,
+): (url: string | URL | Request, init?: RequestInit) => Promise<Response> {
+  return async (url, init) => {
+    const method = String(url).split('/').at(-1) ?? ''
+    calls.push(method)
+    const body = JSON.parse(typeof init?.body === 'string' ? init.body : '{}') as {
+      user_id?: number
+    }
+    if (method === 'getMe') return reply({ ok: true, result: { id: 900, is_bot: true } })
+    if (method === 'getChatMemberCount') return reply({ ok: true, result: 2 })
+    if (method === 'getChatMember') {
+      return reply({
+        ok: true,
+        result: {
+          status: body.user_id === 42 ? 'member' : 'administrator',
+          user: { id: body.user_id },
+        },
+      })
+    }
+    if (method === 'getUpdates') return inFlight
+    return reply({ ok: true, result: true })
+  }
+}
+
+function readState(path: string): Record<string, unknown> {
+  return JSON.parse(readFileSync(path, 'utf8')) as Record<string, unknown>
+}
+
 const previousHome = process.env.DSH_HOME
 
 afterEach(() => {
@@ -304,5 +335,136 @@ describe('telegram plugin entry point', () => {
     await expect(pending).resolves.toBe('unavailable')
     expect(calls).toContain('createForumTopic')
     for (const disposer of host.disposers) disposer()
+  })
+
+  it('adopts a complete pre-instance binding once across two starts', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'dsh-telegram-adopt-'))
+    process.env.DSH_HOME = home
+    const statePath = join(home, '.dsh-setup-telegram.json')
+    writeFileSync(
+      statePath,
+      JSON.stringify({
+        version: 1,
+        botId: 900,
+        ownerId: 42,
+        boundChatId: -100,
+        boundAt: 123,
+        offset: 0,
+        uncommittedOffset: 0,
+        topics: {},
+        questions: {},
+        inbox: [],
+        receipts: [],
+        deliverySuspended: false,
+      }),
+    )
+    const calls: string[] = []
+    const inFlight = new Promise<Response>(() => undefined)
+    vi.stubGlobal('fetch', migrationFetch(calls, inFlight))
+    const config = {
+      token: 'secret',
+      ownerId: 42,
+      chatId: -100,
+      instanceId: 'instance-a',
+    }
+
+    const first = fakeHost()
+    try {
+      apply(first.ctx, config)
+      await waitFor(() => calls.includes('getUpdates'))
+      const adopted = readState(statePath)
+      expect(adopted.instanceId).toBe('instance-a')
+      expect(adopted.boundChatId).toBe(-100)
+      expect(adopted.boundAt).toBe(123)
+      expect(adopted.deliverySuspended).toBe(false)
+      expect(adopted.pendingRebindReport).toBeUndefined()
+    } finally {
+      for (const disposer of first.disposers) disposer()
+    }
+
+    // A second start must see the stored instance and adopt nothing again.
+    const second = fakeHost()
+    try {
+      apply(second.ctx, config)
+      await waitFor(() => calls.filter((method) => method === 'getUpdates').length >= 2)
+      const restarted = readState(statePath)
+      expect(restarted.instanceId).toBe('instance-a')
+      expect(restarted.boundChatId).toBe(-100)
+      expect(restarted.boundAt).toBe(123)
+      expect(restarted.pendingRebindReport).toBeUndefined()
+    } finally {
+      for (const disposer of second.disposers) disposer()
+    }
+  })
+
+  it('keeps a bound foreign instance binding-only without overwriting it', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'dsh-telegram-foreign-'))
+    process.env.DSH_HOME = home
+    const statePath = join(home, '.dsh-setup-telegram.json')
+    writeFileSync(
+      statePath,
+      JSON.stringify({
+        version: 1,
+        botId: 900,
+        ownerId: 42,
+        instanceId: 'instance-b',
+        boundChatId: -100,
+        boundAt: 1,
+        offset: 0,
+        uncommittedOffset: 0,
+        topics: {},
+        questions: {},
+        inbox: [],
+        receipts: [],
+        deliverySuspended: false,
+      }),
+    )
+    const calls: string[] = []
+    const inFlight = new Promise<Response>(() => undefined)
+    vi.stubGlobal('fetch', migrationFetch(calls, inFlight))
+    const host = fakeHost()
+    try {
+      apply(host.ctx, {
+        token: 'secret',
+        ownerId: 42,
+        chatId: -100,
+        instanceId: 'instance-a',
+      })
+      // The positive barrier: binding-only still starts polling, but never
+      // reaches the audience check that would open delivery.
+      await waitFor(() => calls.includes('getUpdates'))
+      const state = readState(statePath)
+      expect(state.instanceId).toBe('instance-b')
+      expect(state.boundChatId).toBe(-100)
+      expect(state.deliverySuspended).toBe(true)
+      expect(calls).not.toContain('getChatMemberCount')
+    } finally {
+      for (const disposer of host.disposers) disposer()
+    }
+  })
+
+  it('stamps the configured instance on a fresh start and warns nothing', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'dsh-telegram-fresh-'))
+    process.env.DSH_HOME = home
+    const calls: string[] = []
+    const inFlight = new Promise<Response>(() => undefined)
+    vi.stubGlobal('fetch', migrationFetch(calls, inFlight))
+    const host = fakeHost()
+    try {
+      apply(host.ctx, {
+        token: 'secret',
+        ownerId: 42,
+        chatId: -100,
+        instanceId: 'instance-a',
+      })
+      await waitFor(() => calls.includes('getUpdates'))
+      const state = readState(join(home, '.dsh-setup-telegram.json'))
+      expect(state.instanceId).toBe('instance-a')
+      expect(state.boundChatId).toBeUndefined()
+      expect(state.deliverySuspended).toBe(true)
+      expect(host.warn).toEqual([])
+    } finally {
+      for (const disposer of host.disposers) disposer()
+    }
   })
 })

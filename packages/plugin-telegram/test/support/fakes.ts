@@ -1,5 +1,5 @@
 /** Shared fakes for the Telegram bridge tests: no network, no real DSH process. */
-import { mkdtempSync } from 'node:fs'
+import { mkdtempSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { ApprovalBroker } from '../../src/host/approvals.js'
@@ -512,6 +512,8 @@ export function createHarness(
     readonly boundChatId?: number
     readonly botId?: number
     readonly bind?: boolean
+    /** A raw state file written before the store opens; the bridge does the identity write. */
+    readonly rawState?: Record<string, unknown>
     readonly questionTtlMs?: number
     readonly approvalWaitMs?: number
     readonly maxTextChars?: number
@@ -529,6 +531,9 @@ export function createHarness(
   const maxTextChars = options.maxTextChars ?? 4096
   const clock = new FakeClock()
   const path = join(mkdtempSync(join(tmpdir(), 'dsh-telegram-')), 'state.json')
+  if (options.rawState !== undefined) {
+    writeFileSync(path, JSON.stringify(options.rawState))
+  }
   const state = new StateStore(path, clock.now)
   const telegram = new FakeTelegram()
   telegram.now = clock.now
@@ -536,11 +541,15 @@ export function createHarness(
   telegram.members.clear()
   telegram.members.set(ownerId, 'member')
   telegram.members.set(botId, 'administrator')
-  // The production bridge confirms identity before a binding can exist.
-  state.confirmIdentity(botId, ownerId)
-  if (options.bind !== false) {
-    state.bind(boundChatId, instanceId)
-    state.setAudience(true)
+  // The production bridge confirms identity before a binding can exist. A raw
+  // pre-instance file must reach that path untouched, so the harness seeds only
+  // when the test did not provide one.
+  if (options.rawState === undefined) {
+    state.confirmIdentity(botId, ownerId)
+    if (options.bind !== false) {
+      state.bind(boundChatId, instanceId)
+      state.setAudience(true)
+    }
   }
   let topicsRef: TopicManager | undefined
   let observerRef: SessionObserver | undefined

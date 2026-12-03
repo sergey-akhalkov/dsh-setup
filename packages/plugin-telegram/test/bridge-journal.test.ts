@@ -195,6 +195,147 @@ describe('binding and audience', () => {
   })
 })
 
+describe('instance binding migration', () => {
+  function legacyState(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+    return {
+      version: 1,
+      botId: 900,
+      ownerId: 42,
+      boundChatId: -100,
+      boundAt: 1,
+      offset: 7,
+      uncommittedOffset: 7,
+      topics: {
+        'session-a': {
+          sessionId: 'session-a',
+          threadId: 10,
+          title: 'Legacy',
+          status: 'active',
+          retryConsumed: false,
+          replacements: 0,
+          archived: false,
+          messageId: null,
+          createdAt: 1,
+          updatedAt: 1,
+        },
+      },
+      deliverySuspended: true,
+      ...overrides,
+    }
+  }
+
+  const queuedPrompt = {
+    stream: 0,
+    updateId: 1,
+    offset: 2,
+    kind: 'prompt',
+    status: 'staged',
+    createdAt: 0,
+    text: 'queued',
+    sessionId: 'session-a',
+    requestId: 'telegram-900-0-1',
+  }
+
+  it('adopts a complete legacy binding once and keeps its routing', async () => {
+    const harness = createHarness({ rawState: legacyState() })
+    await harness.bridge.start()
+    expect(harness.bridge.stateMode).toBe('active')
+    expect(harness.state.isDeliveryEnabled()).toBe(true)
+    expect(harness.state.state.boundChatId).toBe(-100)
+    expect(harness.state.state.instanceId).toBe('instance-a')
+    expect(harness.state.state.topics['session-a']?.threadId).toBe(10)
+    expect(new StateStore(harness.path).state.instanceId).toBe('instance-a')
+  })
+
+  it('does not adopt a legacy binding with a missing bot or owner id', async () => {
+    for (const overrides of [{ botId: undefined }, { ownerId: undefined }]) {
+      const harness = createHarness({
+        rawState: legacyState({ ...overrides, inbox: [queuedPrompt] }),
+      })
+      await harness.bridge.start()
+      expect(harness.bridge.stateMode).toBe('binding-only')
+      expect(harness.state.isDeliveryEnabled()).toBe(false)
+      expect(harness.state.state.boundChatId).toBeUndefined()
+      expect(harness.state.state.topics).toEqual({})
+      // The old journal settled instead of staying replayable after `/start`.
+      expect(harness.state.state.inbox).toEqual([])
+      // The raw bound chat was not mistaken for a fresh unbound file.
+      expect(harness.state.state.instanceId).toBeUndefined()
+    }
+  })
+
+  it('never adopts a legacy binding whose bot or owner does not match', async () => {
+    for (const overrides of [{ botId: 901 }, { ownerId: 43 }]) {
+      const harness = createHarness({ rawState: legacyState(overrides) })
+      await harness.bridge.start()
+      expect(harness.bridge.stateMode).toBe('binding-only')
+      expect(harness.state.isDeliveryEnabled()).toBe(false)
+      expect(harness.state.state.boundChatId).toBeUndefined()
+      expect(harness.state.state.topics).toEqual({})
+      expect(harness.state.state.instanceId).toBeUndefined()
+    }
+  })
+
+  it('keeps a mismatched chat binding-only without rewriting it', async () => {
+    const harness = createHarness({
+      rawState: legacyState({ boundChatId: -200, inbox: [queuedPrompt] }),
+    })
+    await harness.bridge.start()
+    expect(harness.bridge.stateMode).toBe('binding-only')
+    expect(harness.state.isDeliveryEnabled()).toBe(false)
+    expect(harness.state.state.boundChatId).toBe(-200)
+    expect(harness.state.state.instanceId).toBeUndefined()
+    // Neither the old routes nor its journal survive to a later `/start`.
+    expect(harness.state.state.topics).toEqual({})
+    expect(harness.state.state.inbox).toEqual([])
+  })
+
+  it('keeps a bound foreign instance binding-only and never overwrites it', async () => {
+    const harness = createHarness({
+      rawState: legacyState({ instanceId: 'instance-b', inbox: [queuedPrompt] }),
+    })
+    await harness.bridge.start()
+    expect(harness.bridge.stateMode).toBe('binding-only')
+    expect(harness.state.isDeliveryEnabled()).toBe(false)
+    expect(harness.state.state.boundChatId).toBe(-100)
+    expect(harness.state.state.instanceId).toBe('instance-b')
+    expect(harness.state.state.topics).toEqual({})
+    expect(harness.state.state.inbox).toEqual([])
+  })
+
+  it('serves a binding that already names the configured instance', async () => {
+    const harness = createHarness({ rawState: legacyState({ instanceId: 'instance-a' }) })
+    await harness.bridge.start()
+    expect(harness.bridge.stateMode).toBe('active')
+    expect(harness.state.state.topics['session-a']?.threadId).toBe(10)
+  })
+
+  it('stamps the configured instance on an unbound state and stays binding-only', async () => {
+    const harness = createHarness({ rawState: { version: 1 } })
+    await harness.bridge.start()
+    expect(harness.bridge.stateMode).toBe('binding-only')
+    expect(harness.state.state.boundChatId).toBeUndefined()
+    expect(harness.state.state.instanceId).toBe('instance-a')
+    expect(new StateStore(harness.path).state.instanceId).toBe('instance-a')
+  })
+
+  it('replaces a foreign instance on an unbound state', async () => {
+    const harness = createHarness({
+      rawState: legacyState({
+        boundChatId: undefined,
+        instanceId: 'instance-b',
+        inbox: [queuedPrompt],
+      }),
+    })
+    await harness.bridge.start()
+    expect(harness.bridge.stateMode).toBe('binding-only')
+    expect(harness.state.state.instanceId).toBe('instance-a')
+    expect(harness.state.state.topics).toEqual({})
+    expect(harness.state.state.inbox).toEqual([])
+    expect(new StateStore(harness.path).state.instanceId).toBe('instance-a')
+  })
+})
+
 describe('inbound routing and journaled admission', () => {
   it('routes topic text to its session and never routes foreign senders, foreign chats, or General text', async () => {
     const harness = createHarness()
@@ -640,11 +781,17 @@ describe('startup delivery gate and durable page handling', () => {
   })
 
   it('rebinds the configured instance when only the stored instance differs', async () => {
-    const harness = createHarness()
-    harness.state.save((state) => {
-      state.instanceId = 'instance-b'
+    const harness = createHarness({
+      rawState: {
+        version: 1,
+        botId: 900,
+        ownerId: 42,
+        boundChatId: -100,
+        instanceId: 'instance-b',
+      },
     })
     await harness.bridge.start()
+    expect(harness.bridge.stateMode).toBe('binding-only')
     await harness.bridge.handleUpdates([
       messageUpdate(1, { text: '/start', chatId: harness.chatId }),
     ])

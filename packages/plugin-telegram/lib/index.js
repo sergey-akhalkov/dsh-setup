@@ -154,13 +154,17 @@ export function apply(ctx, config = {}) {
     let bridge;
     let topicsRef;
     let observerRef;
+    // A binding serves only its own group and instance; a copied or stale file
+    // must never queue a send into the configured group under another instance.
+    const boundToConfigured = () => state.state.boundChatId === resolvedConfig.chatId &&
+        state.state.instanceId === resolvedConfig.instanceId;
     const outbox = new Outbox({
         client,
         chatId: resolvedConfig.chatId,
         minIntervalMs: 3000,
         onForbidden: () => bridge?.onForbidden(),
         onWarning: (message) => logger.warn(message),
-        isEnabled: () => state.isDeliveryEnabled() && state.state.boundChatId === resolvedConfig.chatId,
+        isEnabled: () => state.isDeliveryEnabled() && boundToConfigured(),
         deliveryEpoch: () => state.deliveryEpoch(),
         onThreadMissing: async (threadId) => {
             const record = topicsRef?.records().find((item) => item.threadId === threadId);
@@ -177,7 +181,7 @@ export function apply(ctx, config = {}) {
         chatId: () => state.state.boundChatId,
         titleFor,
         warn: (message) => logger.warn(message),
-        canAct: () => state.isDeliveryEnabled() && state.state.boundChatId === resolvedConfig.chatId,
+        canAct: () => state.isDeliveryEnabled() && boundToConfigured(),
         isRoot: (sessionId) => {
             const session = sessions.get(sessionId);
             return session === undefined ? undefined : isRootSession(session);
@@ -197,7 +201,7 @@ export function apply(ctx, config = {}) {
         suspension: () => state.deliveryEpoch(),
     });
     observerRef = observer;
-    const eligible = () => state.isDeliveryEnabled() && state.state.boundChatId === resolvedConfig.chatId;
+    const eligible = () => state.isDeliveryEnabled() && boundToConfigured();
     const ensureTopic = async (sessionId) => {
         let topic;
         try {

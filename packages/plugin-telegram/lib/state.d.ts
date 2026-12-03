@@ -143,6 +143,23 @@ export interface BridgeState {
     deliverySuspended: boolean;
     suspensionReason?: string;
 }
+/**
+ * The binding exactly as stored on disk, captured before any identity write.
+ * An absent field was not stored: it never becomes a match by later filling.
+ */
+export interface BindingSnapshot {
+    readonly botId?: number;
+    readonly ownerId?: number;
+    readonly instanceId?: string;
+    readonly boundChatId?: number;
+}
+/** The configured identity the one-time instance migration compares against. */
+export interface BindingIdentity {
+    readonly botId: number;
+    readonly ownerId: number;
+    readonly chatId: number;
+    readonly instanceId: string;
+}
 /** One owner notice waiting for delivery to reopen. */
 export interface PendingNotice {
     readonly id: string;
@@ -179,7 +196,19 @@ export declare class StateStore {
     private deliveryGeneration;
     /** A retiring plugin instance may no longer write bridge state. */
     private revoked;
+    /** The binding as stored when this store opened, before any identity write. */
+    private storedBinding;
     constructor(path: string, now?: () => number);
+    /** The binding exactly as stored before any identity write. */
+    bindingSnapshot(): BindingSnapshot;
+    /**
+     * Apply the one-time instance migration against the binding as stored before
+     * any identity write. An unbound state only takes the configured instance; a
+     * complete pre-instance binding is adopted by writing it in place. A legacy
+     * or foreign binding is never adopted or overwritten: its journal settles
+     * first, its chat-scoped routing is retired, and only `/start` can rebind it.
+     */
+    migrateBinding(stored: BindingSnapshot, configured: BindingIdentity): void;
     /** The current in-memory state. Mutate through the store only. */
     get state(): BridgeState;
     /**

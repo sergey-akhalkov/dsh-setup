@@ -17,6 +17,14 @@ function tempPath(): string {
   return join(mkdtempSync(join(tmpdir(), 'dsh-telegram-state-')), 'state.json')
 }
 
+/** The configured identity the migration compares a stored legacy binding with. */
+const configuredBinding = {
+  botId: 900,
+  ownerId: 42,
+  chatId: -100,
+  instanceId: 'instance-a',
+} as const
+
 function promptEntry(stream: number, updateId: number): InboxEntry {
   return {
     stream,
@@ -234,6 +242,104 @@ describe('durable bridge state', () => {
     expect(store.state.boundChatId).toBe(-100)
     // A pre-instance binding is not a mismatch; adoption is the migration's call.
     expect(store.bindingMismatch(-100, 'instance-a')).toBe(false)
+  })
+
+  it('snapshots the raw stored binding before confirmIdentity fills it', () => {
+    const path = tempPath()
+    writeFileSync(
+      path,
+      JSON.stringify({ version: 1, ownerId: 42, instanceId: 'instance-b', boundChatId: -100 }),
+    )
+    const store = new StateStore(path)
+    const stored = store.bindingSnapshot()
+    // parseState cannot route a binding without its bot, but the raw values are
+    // evidence that this was a legacy binding, not a fresh unbound file.
+    expect(stored).toEqual({ ownerId: 42, instanceId: 'instance-b', boundChatId: -100 })
+    expect(store.state.botId).toBeUndefined()
+    expect(store.state.boundChatId).toBeUndefined()
+    store.confirmIdentity(900, 42)
+    // The identity write fills the bot; the snapshot stays the raw file.
+    expect(store.bindingSnapshot()).toEqual(stored)
+  })
+
+  it('never adopts a legacy binding with a missing identity', () => {
+    const path = tempPath()
+    writeFileSync(
+      path,
+      JSON.stringify({
+        version: 1,
+        botId: 900,
+        boundChatId: -100,
+        topics: { 'session-a': topic('session-a', false) },
+        inbox: [promptEntry(0, 1)],
+      }),
+    )
+    const store = new StateStore(path)
+    const stored = store.bindingSnapshot()
+    expect(stored).toEqual({ botId: 900, boundChatId: -100 })
+    store.migrateBinding(stored, configuredBinding)
+    store.confirmIdentity(900, 42)
+    // The configured owner id completed above must not turn this into a match.
+    expect(store.state.instanceId).toBeUndefined()
+    expect(store.state.boundChatId).toBeUndefined()
+    expect(store.state.inbox).toEqual([])
+  })
+
+  it('adopts a complete legacy binding once and keeps its routing', () => {
+    const path = tempPath()
+    writeFileSync(
+      path,
+      JSON.stringify({
+        version: 1,
+        botId: 900,
+        ownerId: 42,
+        boundChatId: -100,
+        boundAt: 1,
+        offset: 5,
+        uncommittedOffset: 5,
+        topics: { 'session-a': topic('session-a', false) },
+        deliverySuspended: true,
+      }),
+    )
+    const store = new StateStore(path)
+    store.migrateBinding(store.bindingSnapshot(), configuredBinding)
+    store.confirmIdentity(900, 42)
+    expect(store.state.instanceId).toBe('instance-a')
+    expect(store.state.boundChatId).toBe(-100)
+    expect(store.state.offset).toBe(5)
+    expect(store.state.topics['session-a']?.threadId).toBe(7)
+
+    // The next startup sees a complete instance binding and resets nothing.
+    const reopened = new StateStore(path)
+    reopened.migrateBinding(reopened.bindingSnapshot(), configuredBinding)
+    reopened.confirmIdentity(900, 42)
+    expect(reopened.state.instanceId).toBe('instance-a')
+    expect(reopened.state.boundAt).toBe(1)
+    expect(reopened.state.topics['session-a']?.threadId).toBe(7)
+    expect(reopened.state.pendingRebindReport).toBeUndefined()
+  })
+
+  it('does not adopt or overwrite a bound foreign instance', () => {
+    const path = tempPath()
+    writeFileSync(
+      path,
+      JSON.stringify({
+        version: 1,
+        botId: 900,
+        ownerId: 42,
+        instanceId: 'instance-b',
+        boundChatId: -100,
+        boundAt: 1,
+        topics: { 'session-a': topic('session-a', false) },
+      }),
+    )
+    const store = new StateStore(path)
+    store.migrateBinding(store.bindingSnapshot(), configuredBinding)
+    store.confirmIdentity(900, 42)
+    expect(store.state.instanceId).toBe('instance-b')
+    expect(store.state.boundChatId).toBe(-100)
+    // The foreign routing is retired; only `/start` may rebind it.
+    expect(store.state.topics).toEqual({})
   })
 
   it('writes the configured instance on a rebind', () => {

@@ -161,6 +161,11 @@ export declare class Bridge {
      * prompts that were retained while verification was pending.
      */
     verifyAudience(resume?: boolean): Promise<boolean>;
+    /**
+     * Why the restored binding may not serve: the conversation never shows a
+     * stored instance other than the configured one as the configured binding.
+     */
+    private bindingSuspensionReason;
     /** One fresh audience read; distinguishes transient failure from a real result. */
     private checkAudience;
     /** Retry a transient audience failure with bounded backoff, independent of updates. */
