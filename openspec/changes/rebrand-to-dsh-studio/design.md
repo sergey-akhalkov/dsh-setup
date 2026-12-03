@@ -14,7 +14,7 @@ See `proposal.md` — Why. The current state that shapes the design:
 - The market index URL is derived from `dsh.json.repository`; `install.ps1` keeps its own copies of
   the index and repository URLs.
 - Installed profiles persist the package name in `dependencies` and `dsh.profile.bundles`, and users
-  may persist row ids in their own `cordis.patch.yml`. A 0.x profile is a different package
+  may persist row ids in their own `cordis.patch.yml`. A 1.x profile is a different package
   identity: it selects `@dsh-setup/setup` and may select standalone `@dsh-setup/plugin-*` bundles.
 - Machine-local state also outlives the release: the question-timeout plugin keeps the owner's
   `timed`/`timeout` values and the hashes that authorize updating derived presets in
@@ -148,13 +148,13 @@ Pages, and the `raw` installer URL; then the tag `v2.0.0` publishes the first in
 The old index URL is accepted as a 404. The new index has no prior versions, which is correct for a
 new package identity; `fetch-previous-index.ts` already treats a 404 as the expected first release.
 
-The new index lists only `@dsh-studio` entries, so a 0.x installation is not offered an update: the
+The new index lists only `@dsh-studio` entries, so a 1.x installation is not offered an update: the
 market matches installed bundles to listed package names, and the legacy names are absent. The
 migration is the documented manual removal followed by the new install; after that, same-scope
 updates follow the ordinary rerun path and the update-visibility requirement.
 
 The v2.0.0 GitHub Release body SHALL append the tracked `docs/release-notes/v2.0.0.md` migration
-note to the generated notes, because the old install URL is a 404 and any owner with a 0.x profile
+note to the generated notes, because the old identity is retired (GitHub may redirect the old raw alias for a while) and any owner with a 1.x profile
 needs the recovery path. The publication change applies only when the Release is created, so the
 accepted rerun behavior — an existing Release and its notes stay unchanged — is preserved. Later
 releases use the generated notes alone. The workflow test covers creation for `v2.0.0` (note read
@@ -238,7 +238,7 @@ Everything else that matches `dsh-setup` or `@dsh-setup` is a defect.
 ### D11: Version 2.0.0 for the first release under the identity
 
 The rename changes the installed package identity and (for profiles with row overrides) observable
-configuration ids. `0.x` would understate that; `2.0.0` is the release line's first stable identity.
+configuration ids. `1.x` would understate that; `2.0.0` is the release line's first stable identity.
 The requirement applies to the first release only: later releases under `dsh-studio` keep the
 repository's existing `v<version>` tag rule and are not pinned to `2.0.0`.
 

@@ -334,9 +334,9 @@ requirement defines, installing or removing nothing during the run.
 - **WHEN** a newer release of `@dsh-studio/setup` is published and the user reruns the documented command on a profile that selects `@dsh-studio/setup`
 - **THEN** the newer setup version is installed, the existing bundle selection keeps its order with the setup bundle last, and the run reports the installed version
 
-#### Scenario: Refused 0.x rerun
+#### Scenario: Refused 1.x rerun
 
-- **WHEN** the user reruns the documented command on a 0.x profile that still selects `@dsh-setup/setup`
+- **WHEN** the user reruns the documented command on a 1.x profile that still selects `@dsh-setup/setup`
 - **THEN** the run is refused as the legacy migration before changing any file, reports that removal and rerun are required, and does not treat the legacy profile as an update target
 
 #### Scenario: Already current

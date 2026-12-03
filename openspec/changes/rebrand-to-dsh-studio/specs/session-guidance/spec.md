@@ -65,7 +65,7 @@ restart.
 
 #### Scenario: Upgrade keeps the watched file
 
-- **WHEN** a legacy 0.x profile with a custom `timeout` and already-managed preset records is upgraded to the new setup
+- **WHEN** a legacy 1.x profile with a custom `timeout` and already-managed preset records is upgraded to the new setup
 - **THEN** the same settings file is read, no default file is created, and an already-managed preset override is still recognized as owned
 
 #### Scenario: Later edit still applies

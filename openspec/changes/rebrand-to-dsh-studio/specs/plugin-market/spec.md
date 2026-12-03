@@ -7,7 +7,7 @@
 A newer release SHALL make previously installed setup or plugin bundles of the same package identity
 report an available update, while older listed versions remain installable for users pinning a
 specific release. The index SHALL list only the current `@dsh-studio` identity and MUST NOT list an
-`@dsh-setup` package. A legacy 0.x installation SHALL NOT be reported as having an update to
+`@dsh-setup` package. A legacy 1.x installation SHALL NOT be reported as having an update to
 `@dsh-studio/setup`: the new entry is a different package identity, and the installation guide names
 the manual removal and reinstall migration.
 
