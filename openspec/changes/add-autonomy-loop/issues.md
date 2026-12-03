@@ -131,3 +131,5 @@ Close note: the spec round is restarted on the current tree; the backlog and lan
 Lane note: a second tagged section-5 lane runs the gate on the current tree; its evidence supplements the clean-tree run already recorded.
 
 Round note: the parent rate-limit requirement and the assistant-stream plan now agree on ordered parts; the parked backlog is unchanged.
+
+Close note: the section-2 round is live on the current tree; the backlog and issue 37 stay the single source of truth.
