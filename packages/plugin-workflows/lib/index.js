@@ -9243,12 +9243,16 @@ export function apply(ctx, config = {}) {
                         // its ordinary digest or its scoped worktree digest. An older-digest
                         // run leaves the current obligation uncovered; a run with neither
                         // digest keeps the liveness fallback.
+                        // The shared-thread lookup deliberately ignores the rule; coverage
+                        // must not: the live run has to be this definition's own attempt.
+                        const liveOwnsDefinition = liveUnit === undefined || liveUnit.definition.id === definition.id;
                         const liveDigest = liveUnit === undefined ? undefined : reviewScheduler?.digestFor(liveUnit.id);
                         const liveScopeDigest = liveUnit === undefined ? undefined : reviewScheduler?.scopeDigestFor(liveUnit.id);
                         const currentDigest = liveUnit === undefined
                             ? undefined
                             : await currentWholeScopeDigest(workspace, settledStep, name, reviewTimeoutMs()).catch(() => undefined);
                         const liveCoversDigest = liveUnit !== undefined &&
+                            liveOwnsDefinition &&
                             (currentDigest === undefined ||
                                 (liveDigest === undefined && liveScopeDigest === undefined) ||
                                 liveDigest === currentDigest ||
