@@ -28,6 +28,11 @@ export interface OutboxOptions {
     readonly onThreadMissing?: (threadId: number) => Promise<number | undefined>;
     /** Delivery gate; when false, queued content is refused until the audience passes. */
     readonly isEnabled?: () => boolean;
+    /**
+     * The delivery suspension epoch: a change between parts stops the multipart
+     * operation even when the gate reopened before the next part.
+     */
+    readonly deliveryEpoch?: () => number;
 }
 /** The marker appended when a message is trimmed to the configured cap. */
 export declare const TRIM_MARKER = "\n\n[\u2026 trimmed]";
@@ -51,6 +56,7 @@ export declare class Outbox {
     private readonly onWarning;
     private readonly onThreadMissing;
     private readonly isEnabled;
+    private readonly deliveryEpoch;
     private chatId;
     private generation;
     private closed;
