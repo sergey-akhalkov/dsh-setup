@@ -6281,7 +6281,12 @@ function userDecisionRecorded(
   return decisions.some(
     (decision) =>
       (decision.id === bottleneck.id || decision.askCallId === bottleneck.id) &&
-      (decision.kind === 'answered' ||
+      // A skipped item is recorded as answered with no choice; it never satisfies
+      // the bottleneck's remedy.
+      ((decision.kind === 'answered' &&
+        (decision.option !== undefined ||
+          (decision.selected?.length ?? 0) > 0 ||
+          (decision.answer ?? '').trim() !== '')) ||
         (decision.kind === 'assumed' && decision.reversible === true)),
   )
 }
@@ -11601,10 +11606,10 @@ export function apply(ctx: Context, config?: Config): void {
         pending?.kind === 'extension' &&
         pending.goalId === goal.id &&
         pending.revision === current.revision &&
-        // Only a journal that names an unpaid charge for this goal may be
-        // reused; a legacy identity-only journal proves no paid extension and
-        // must take the ordinary limit path.
-        (pending.extensions[goal.id] ?? 0) > used
+        // A current-format journal carries the explicit counter; a legacy
+        // identity-only journal proves no paid extension and must take the
+        // ordinary limit path.
+        pending.extensions[goal.id] !== undefined
       if (!reuse && used >= resolved.maxRoundExtensions) {
         terminate(
           agent,
@@ -13105,7 +13110,14 @@ export function apply(ctx: Context, config?: Config): void {
         if (kind === 'goal') {
           state.goalRound = true
         } else if (kind === 'user' || kind === 'user-question-reply') {
-          state.suppression = null
+          // A question reply settles its own ask; only a later direct message
+          // releases a user clear or pause suppression.
+          if (
+            state.suppression?.cause !== 'user-clear' &&
+            state.suppression?.cause !== 'user-pause'
+          ) {
+            state.suppression = null
+          }
           state.cause = null
           state.noEffect = 0
           state.restartHold = false

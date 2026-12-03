@@ -1771,7 +1771,7 @@ export function checkpointCloseIssue(input: {
       (record.callId !== latestObserved.callId ||
         (observedDigest !== undefined && record.digest !== observedDigest))
     ) {
-      return 'the checkpoint record is stale; the latest host-observed work_checkpoint does not match it, so call work_checkpoint again before the close'
+      return 'the checkpoint records a stale checkpoint decision; the latest host-observed work_checkpoint does not match it, so call work_checkpoint again before the close'
     }
   }
   if (outcome !== 'continue') {

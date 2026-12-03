@@ -4677,7 +4677,12 @@ function taggedWorkerStarted(evidence, id, bottleneckId) {
 /** Whether the checkpoint authenticated an answered or eligible assumed decision. */
 function userDecisionRecorded(decisions, bottleneck) {
     return decisions.some((decision) => (decision.id === bottleneck.id || decision.askCallId === bottleneck.id) &&
-        (decision.kind === 'answered' ||
+        // A skipped item is recorded as answered with no choice; it never satisfies
+        // the bottleneck's remedy.
+        ((decision.kind === 'answered' &&
+            (decision.option !== undefined ||
+                (decision.selected?.length ?? 0) > 0 ||
+                (decision.answer ?? '').trim() !== '')) ||
             (decision.kind === 'assumed' && decision.reversible === true)));
 }
 /**
@@ -8925,10 +8930,10 @@ export function apply(ctx, config) {
             const reuse = pending?.kind === 'extension' &&
                 pending.goalId === goal.id &&
                 pending.revision === current.revision &&
-                // Only a journal that names an unpaid charge for this goal may be
-                // reused; a legacy identity-only journal proves no paid extension and
-                // must take the ordinary limit path.
-                (pending.extensions[goal.id] ?? 0) > used;
+                // A current-format journal carries the explicit counter; a legacy
+                // identity-only journal proves no paid extension and must take the
+                // ordinary limit path.
+                pending.extensions[goal.id] !== undefined;
             if (!reuse && used >= resolved.maxRoundExtensions) {
                 terminate(agent, state, current, cause, `the round cap (${current.maxGoalRounds}) still does not cover the ${current.roundsStarted} rounds already started after ${used} of ${resolved.maxRoundExtensions} extensions`, 'raise the goal round cap with the goal tool, then resume with /goal resume');
                 return undefined;
@@ -10127,7 +10132,12 @@ export function apply(ctx, config) {
                     state.goalRound = true;
                 }
                 else if (kind === 'user' || kind === 'user-question-reply') {
-                    state.suppression = null;
+                    // A question reply settles its own ask; only a later direct message
+                    // releases a user clear or pause suppression.
+                    if (state.suppression?.cause !== 'user-clear' &&
+                        state.suppression?.cause !== 'user-pause') {
+                        state.suppression = null;
+                    }
                     state.cause = null;
                     state.noEffect = 0;
                     state.restartHold = false;
