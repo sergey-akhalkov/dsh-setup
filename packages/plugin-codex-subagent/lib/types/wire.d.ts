@@ -24,6 +24,8 @@ export interface CodexWireFailureFacts {
     | 'invalid-result'
     | 'unknown'
   readonly httpStatus?: number | undefined
+  /** Codex reported an authentication refusal rather than another policy refusal. */
+  readonly unauthorized?: true
 }
 /**
  * One app-server connection and its single ephemeral thread/turn.
@@ -47,6 +49,7 @@ export declare class CodexAppServerWire {
   private lastFinalAnswer
   private lastPartialAnswer
   private lastUnphasedAnswer
+  private readonly recordTranscript
   private diagnostic
   private failure
   private diagnosticOrder
@@ -62,6 +65,7 @@ export declare class CodexAppServerWire {
     model?: string | undefined,
     sandbox?: CodexSandboxMode | undefined,
     reasoningEffort?: string | undefined,
+    recordTranscript?: boolean | undefined,
   )
   /** Start reading app-server frames. */
   start(): void
@@ -101,6 +105,12 @@ export declare class CodexAppServerWire {
    * @returns the selected text block, if any.
    */
   collectOutput(): ContentBlock[]
+  /**
+   * The adapter-only readable turn transcript; empty when the wire was created
+   * without transcript recording.
+   * @returns the joined transcript text.
+   */
+  collectTranscript(): string
   /**
    * The latest safe unattended permission fact observed for this run.
    * @returns provider-authored diagnostic text, when one was observed.

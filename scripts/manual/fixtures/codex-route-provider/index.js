@@ -45,6 +45,7 @@ class ScriptedAdapter {
       id: model,
       name: model,
       context: { contextWindow: 32_768 },
+      reasoning: { efforts: [{ id: 'max', name: 'Max' }] },
     })
   }
 

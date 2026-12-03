@@ -169,7 +169,8 @@ child. Token usage appears only when the pinned app-server reports usable counts
 estimates or invents totals, and native status and duration remain available when usage is absent.
 The durable child transcript can contain command output, file content, or diffs Codex read, so it is
 as sensitive as any native tool transcript; the adapter adds no credential and writes none to the
-thread store or logs.
+thread store or logs. Child `stderr` is drained and never forwarded, and failure diagnostics use
+structured stage/category facts plus the login remedy, never raw CLI output.
 
 ## Providers and target options
 
