@@ -1,6 +1,7 @@
 import { spawn, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import {
+  copyFileSync,
   cpSync,
   existsSync,
   mkdirSync,
@@ -11,7 +12,8 @@ import {
   writeFileSync,
 } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join, relative } from 'node:path'
+import { dirname, join, relative } from 'node:path'
+import { pathToFileURL } from 'node:url'
 import { availableBundles, gitBundleSelection, probeNpmBundle } from './lib/install-bundles.ts'
 import { readDshVersions, readJson, rootDir, setupDir } from './lib/workspace.ts'
 
@@ -35,11 +37,18 @@ import { readDshVersions, readJson, rootDir, setupDir } from './lib/workspace.ts
  */
 
 interface ProfileManifest {
+  name?: string
   dependencies?: Record<string, string>
   dsh?: { profile?: { bundles?: string[] } }
 }
 
-function shell(command: string, args: string[], env: NodeJS.ProcessEnv, timeout = 720_000) {
+function shell(
+  command: string,
+  args: string[],
+  env: NodeJS.ProcessEnv,
+  timeout = 720_000,
+  cwd = rootDir,
+) {
   // A shell resolves the Windows .cmd shims (pnpm, pwsh), matching how the
   // composition check runs the CLI. The child's stdin is the null device: a
   // CI runner has no interactive terminal, so a package-manager or plugin
@@ -51,7 +60,7 @@ function shell(command: string, args: string[], env: NodeJS.ProcessEnv, timeout 
   const line = [executable, ...args.map((arg) => `"${arg.replaceAll('"', '\\"')}"`)].join(' ')
   const result = spawnSync(line, {
     shell: true,
-    cwd: rootDir,
+    cwd,
     env,
     encoding: 'utf8',
     timeout,
@@ -76,26 +85,67 @@ function hashFile(path: string): string | undefined {
     : undefined
 }
 
+interface FixtureRoutes {
+  index?: unknown
+  /** URL path -> archive file the child server streams. */
+  archives?: Record<string, string>
+  /** Decoded request path -> packument; `__BASE__` becomes the bound origin. */
+  registry?: Record<string, unknown>
+}
+
 /**
  * The installer runs through spawnSync, which blocks this event loop, so the
- * loopback index server lives in a child process and its port arrives on disk.
+ * loopback fixture server lives in a child process and its port arrives on disk.
+ * One server routes the market index, packed archives, and registry metadata so
+ * a test can back every source form with the same origin.
  */
-function serveIndex(home: string, document: unknown): { url: string; stop: () => void } {
-  const portFile = join(home, 'index-port.txt')
+function serveFixtures(
+  home: string,
+  routes: FixtureRoutes,
+): {
+  url: string
+  base: string
+  stop: () => void
+} {
+  const portFile = join(
+    home,
+    `fixture-port-${String(Date.now())}-${String(Math.random()).slice(2)}.txt`,
+  )
   const script = [
     "const http = require('node:http')",
     "const fs = require('node:fs')",
-    'const document = JSON.parse(process.env.INDEX_DOCUMENT)',
+    'const routes = JSON.parse(process.env.ROUTES)',
     'const server = http.createServer((request, response) => {',
-    "  response.writeHead(200, { 'content-type': 'application/json' })",
-    '  response.end(JSON.stringify(document))',
+    "  const path = new URL(request.url, 'http://127.0.0.1').pathname",
+    '  const base = "http://127.0.0.1:" + server.address().port',
+    '  const json = (document) => {',
+    "    response.writeHead(200, { 'content-type': 'application/json' })",
+    '    response.end(JSON.stringify(document))',
+    '  }',
+    "  if (path === '/index.json' && routes.index !== undefined) {",
+    '    json(routes.index)',
+    '    return',
+    '  }',
+    '  const archive = routes.archives?.[path]',
+    '  if (archive !== undefined) {',
+    "    response.writeHead(200, { 'content-type': 'application/octet-stream' })",
+    '    response.end(fs.readFileSync(archive))',
+    '    return',
+    '  }',
+    '  const document = routes.registry?.[decodeURIComponent(path)]',
+    '  if (document !== undefined) {',
+    "    json(JSON.parse(JSON.stringify(document).replaceAll('__BASE__', base)))",
+    '    return',
+    '  }',
+    "  response.writeHead(404, { 'content-type': 'text/plain' })",
+    "  response.end('not found')",
     '})',
     "server.listen(0, '127.0.0.1', () => {",
     '  fs.writeFileSync(process.env.PORT_FILE, String(server.address().port))',
     '})',
   ].join('\n')
   const child = spawn(process.execPath, ['-e', script], {
-    env: { ...process.env, INDEX_DOCUMENT: JSON.stringify(document), PORT_FILE: portFile },
+    env: { ...process.env, ROUTES: JSON.stringify(routes), PORT_FILE: portFile },
     stdio: 'ignore',
   })
   for (let attempt = 0; attempt < 100 && !existsSync(portFile); attempt += 1) {
@@ -103,11 +153,13 @@ function serveIndex(home: string, document: unknown): { url: string; stop: () =>
   }
   if (!existsSync(portFile)) {
     child.kill()
-    throw new Error('the loopback index server did not start')
+    throw new Error('the loopback fixture server did not start')
   }
   const port = readFileSync(portFile, 'utf8').trim()
+  const base = `http://127.0.0.1:${port}`
   return {
-    url: `http://127.0.0.1:${port}/index.json`,
+    url: `${base}/index.json`,
+    base,
     stop: () => child.kill(),
   }
 }
@@ -149,7 +201,7 @@ function writeStubCli(home: string): string {
       '    exit 0',
       '  }',
       '  $manifest = Get-Content -Raw -LiteralPath $manifestPath | ConvertFrom-Json',
-      '  $manifest.dependencies | Add-Member -NotePropertyName "@dsh-studio/setup" -NotePropertyValue "stub" -Force',
+      '  $manifest.dependencies | Add-Member -NotePropertyName "@dsh-studio/setup" -NotePropertyValue $spec -Force',
       '  if ($env:STUB_GIT_MODE -eq "drop") { $manifest.dsh.profile.bundles = @() }',
       '  $manifest | ConvertTo-Json -Depth 32 | Set-Content -LiteralPath $manifestPath',
       '  $packageDir = Join-Path (Join-Path $profileDir "node_modules") "@dsh-studio/setup"',
@@ -163,6 +215,176 @@ function writeStubCli(home: string): string {
   return stub
 }
 
+const gitIdentity = [
+  '-c',
+  'user.name=installer-fixture',
+  '-c',
+  'user.email=installer-fixture@example.invalid',
+]
+
+function runGit(cwd: string, args: string[]): string {
+  const result = spawnSync('git', args, { cwd, encoding: 'utf8' })
+  if (result.status !== 0) {
+    throw new Error(`git ${args.join(' ')} failed\n${result.stdout}\n${result.stderr}`)
+  }
+  return result.stdout.trim()
+}
+
+function initFixtureRepo(): { directory: string; url: string } {
+  const directory = mkdtempSync(join(tmpdir(), 'dsh-studio-repo-'))
+  mkdirSync(directory, { recursive: true })
+  runGit(directory, ['init', '-q', '-b', 'main'])
+  return { directory, url: pathToFileURL(directory).href }
+}
+
+function commitSetupManifest(
+  repository: { directory: string; url: string },
+  manifest: { name: string; version: string },
+  marker = manifest.version,
+): string {
+  const setup = join(repository.directory, 'packages', 'setup')
+  mkdirSync(setup, { recursive: true })
+  writeFileSync(
+    join(setup, 'package.json'),
+    JSON.stringify({ name: manifest.name, version: manifest.version }),
+  )
+  writeFileSync(join(setup, 'index.js'), `export const marker = ${JSON.stringify(marker)}\n`)
+  runGit(repository.directory, ['add', '-A'])
+  runGit(repository.directory, [...gitIdentity, 'commit', '-q', '-m', `setup ${manifest.version}`])
+  return runGit(repository.directory, ['rev-parse', 'HEAD'])
+}
+
+function tagFixtureRepo(repository: { directory: string }, tag: string): void {
+  runGit(repository.directory, ['tag', tag])
+}
+
+/** Pack a minimal setup package with pnpm, the way users publish one. */
+function packSetupArchive(options: { name?: string; version: string; marker: string }): {
+  archive: string
+  cleanup: () => void
+} {
+  const source = mkdtempSync(join(tmpdir(), 'dsh-studio-pack-'))
+  const destination = mkdtempSync(join(tmpdir(), 'dsh-studio-tarball-'))
+  writeFileSync(
+    join(source, 'package.json'),
+    JSON.stringify({
+      name: options.name ?? '@dsh-studio/setup',
+      version: options.version,
+      files: ['index.js'],
+    }),
+  )
+  writeFileSync(
+    join(source, 'index.js'),
+    `export const marker = ${JSON.stringify(options.marker)}\n`,
+  )
+  const result = shell(
+    'pnpm',
+    ['pack', '--pack-destination', destination],
+    process.env,
+    120_000,
+    source,
+  )
+  if (result.status !== 0) {
+    throw new Error(`pnpm pack failed\n${result.stdout}\n${result.stderr}`)
+  }
+  const archive = readdirSync(destination).find((name) => name.endsWith('.tgz'))
+  if (archive === undefined) throw new Error('pnpm pack produced no tarball')
+  return {
+    archive: join(destination, archive),
+    cleanup: () => {
+      rmSync(source, { recursive: true, force: true })
+      rmSync(destination, { recursive: true, force: true })
+    },
+  }
+}
+
+function hashTree(path: string): string {
+  const hash = createHash('sha256')
+  const walk = (current: string): void => {
+    for (const entry of readdirSync(current, { withFileTypes: true }).sort((left, right) =>
+      left.name.localeCompare(right.name),
+    )) {
+      const full = join(current, entry.name)
+      if (entry.isDirectory()) {
+        hash.update(`dir:${relative(path, full)}\n`)
+        walk(full)
+      } else {
+        hash.update(`file:${relative(path, full)}\n`)
+        hash.update(readFileSync(full))
+      }
+    }
+  }
+  walk(path)
+  return hash.digest('hex')
+}
+
+function sha256(path: string): string {
+  return createHash('sha256').update(readFileSync(path)).digest('hex')
+}
+
+/**
+ * Reinstall a saved packed installation in a clean fixture profile holding only
+ * the saved manifest, lockfile, and retained archive, with its own fresh store.
+ * Returns the installed package manifest.
+ */
+function reinstallRetainedArchive(options: {
+  manifest: ProfileManifest
+  archive: string
+  tmpRoot: string
+  env: NodeJS.ProcessEnv
+}): { name?: string; version?: string; marker?: string } {
+  const relativeArchive =
+    options.manifest.dependencies?.['@dsh-studio/setup']?.replace(/^file:/u, '') ?? ''
+  if (!relativeArchive.startsWith('.dsh-studio-archives/')) {
+    throw new Error(`the saved manifest has no retained archive spec: ${relativeArchive}`)
+  }
+  const lockFixture = mkdtempSync(join(options.tmpRoot, 'installer-lock-'))
+  const installFixture = mkdtempSync(join(options.tmpRoot, 'installer-reinstall-'))
+  const lockStore = mkdtempSync(join(options.tmpRoot, 'installer-store-lock-'))
+  const installStore = mkdtempSync(join(options.tmpRoot, 'installer-store-install-'))
+  const prepare = (directory: string): void => {
+    mkdirSync(join(directory, '.dsh-studio-archives'), { recursive: true })
+    copyFileSync(options.archive, join(directory, relativeArchive))
+    writeFileSync(join(directory, 'package.json'), JSON.stringify(options.manifest))
+    writeFileSync(join(directory, 'pnpm-workspace.yaml'), 'packages:\n  - .\n')
+  }
+  try {
+    prepare(lockFixture)
+    const lock = shell(
+      'pnpm',
+      ['install', '--lockfile-only', '--ignore-scripts', '--store-dir', lockStore],
+      options.env,
+      300_000,
+      lockFixture,
+    )
+    if (lock.status !== 0) throw fail(lock)
+    prepare(installFixture)
+    copyFileSync(join(lockFixture, 'pnpm-lock.yaml'), join(installFixture, 'pnpm-lock.yaml'))
+    rmSync(join(installFixture, 'node_modules'), { recursive: true, force: true })
+    const install = shell(
+      'pnpm',
+      ['install', '--frozen-lockfile', '--ignore-scripts', '--store-dir', installStore],
+      options.env,
+      300_000,
+      installFixture,
+    )
+    if (install.status !== 0) throw fail(install)
+    const installedDir = join(installFixture, 'node_modules', '@dsh-studio', 'setup')
+    const manifest = readJson<{ name?: string; version?: string }>(
+      join(installedDir, 'package.json'),
+    )
+    const index = join(installedDir, 'index.js')
+    return {
+      ...manifest,
+      marker: existsSync(index) ? readFileSync(index, 'utf8') : undefined,
+    }
+  } finally {
+    for (const directory of [lockFixture, installFixture, lockStore, installStore]) {
+      rmSync(directory, { recursive: true, force: true })
+    }
+  }
+}
+
 function main(): number {
   if (process.platform !== 'win32') {
     console.log('validate-installer: install.ps1 targets Windows; skipped on this platform')
@@ -171,6 +393,7 @@ function main(): number {
   const pwsh = process.env.PWSH ?? 'pwsh'
   const versions = readDshVersions()
   const dshVersion = process.env.DSH_VERSION ?? versions.runtime
+  const localSetupVersion = readJson<{ version: string }>(join(setupDir, 'package.json')).version
   // A DSH release inside the supported range can drop a shipped optional
   // bundle; expect only what this DSH version actually provides.
   const shippedBundles = availableBundles(
@@ -248,6 +471,118 @@ function main(): number {
       console.warn(
         `validate-installer: could not remove ${relative(rootDir, dir)}: ${error instanceof Error ? error.message : String(error)}`,
       )
+    }
+  }
+
+  // One throwaway home with a profile and an answering CLI stub, for the cases
+  // that must prove nothing was installed, removed, or rewritten.
+  const makeCaseProfile = (
+    prefix: string,
+    name: string,
+    manifest: ProfileManifest,
+    options: { patch?: string; nodeModules?: Record<string, string> } = {},
+  ): { caseHome: string; caseProfile: string; stub: string } => {
+    const caseHome = mkdtempSync(join(tmpRoot, prefix))
+    const caseProfile = join(caseHome, 'profiles', name)
+    mkdirSync(caseProfile, { recursive: true })
+    writeFileSync(join(caseProfile, 'package.json'), `${JSON.stringify(manifest, null, 2)}\n`)
+    if (options.patch !== undefined) {
+      writeFileSync(join(caseProfile, 'cordis.patch.yml'), options.patch)
+    }
+    for (const [relativePath, contents] of Object.entries(options.nodeModules ?? {})) {
+      const target = join(caseProfile, 'node_modules', ...relativePath.split('/'))
+      mkdirSync(dirname(target), { recursive: true })
+      writeFileSync(target, contents)
+    }
+    return { caseHome, caseProfile, stub: writeStubCli(caseHome) }
+  }
+
+  const runInstaller = (
+    caseHome: string,
+    name: string,
+    stub: string,
+    extraArgs: readonly string[],
+    envOverrides: NodeJS.ProcessEnv = {},
+  ) => {
+    return shell(
+      pwsh,
+      [
+        '-NoProfile',
+        '-File',
+        join(rootDir, 'install.ps1'),
+        '-Profile',
+        name,
+        '-DshHome',
+        caseHome,
+        '-DshCli',
+        stub,
+        ...extraArgs,
+      ],
+      { ...env, DSH_HOME: caseHome, STUB_DSH_VERSION: dshVersion, ...envOverrides },
+      240_000,
+    )
+  }
+
+  // A downloaded copy has no checkout beside it, so the index and tag fallback
+  // are its only sources.
+  const runDownloadedInstaller = (
+    caseHome: string,
+    name: string,
+    stub: string,
+    extraArgs: readonly string[],
+    envOverrides: NodeJS.ProcessEnv = {},
+  ) => {
+    const copy = join(caseHome, 'install.ps1')
+    cpSync(join(rootDir, 'install.ps1'), copy)
+    return shell(
+      pwsh,
+      [
+        '-NoProfile',
+        '-File',
+        copy,
+        '-Profile',
+        name,
+        '-DshHome',
+        caseHome,
+        '-DshCli',
+        stub,
+        ...extraArgs,
+      ],
+      { ...env, DSH_HOME: caseHome, STUB_DSH_VERSION: dshVersion, ...envOverrides },
+      240_000,
+    )
+  }
+
+  const expectRefused = (
+    result: { status: number | null; stdout: string; stderr: string },
+    fragments: readonly string[],
+    label: string,
+  ): string => {
+    const output = `${result.stdout}\n${result.stderr}`
+    if (result.status === 0) {
+      throw new Error(`${label}: the installer accepted the run\n${output.trim()}`)
+    }
+    for (const fragment of fragments) {
+      if (!output.includes(fragment)) {
+        throw new Error(`${label}: the refusal lacks "${fragment}"\n${output.trim()}`)
+      }
+    }
+    return output
+  }
+
+  const assertRefusalLeftProfileAlone = (
+    caseHome: string,
+    caseProfile: string,
+    before: string,
+    label: string,
+  ): void => {
+    if (hashTree(caseProfile) !== before) {
+      throw new Error(`${label}: the refused run changed the profile`)
+    }
+    for (const backup of ['.dsh-studio-backups', '.dsh-setup-backups']) {
+      if (existsSync(join(caseHome, backup))) {
+        throw new Error(`${label}: the refused run created ${backup}`)
+      }
     }
   }
 
@@ -335,36 +670,113 @@ function main(): number {
     const patchBefore = hashFile(patchPath)
 
     // A downloaded copy has no checkout beside it, so it must resolve the
-    // release from the index or the tag fallback. Use the documented URL and
-    // prove the plan carries a full git spec; the real run below keeps its pin.
-    step('a downloaded installer resolves a git release spec', () => {
-      const copy = join(home, 'install.ps1')
-      cpSync(join(rootDir, 'install.ps1'), copy)
-      const args = ['-NoProfile', '-File', copy, '-Profile', 'ci', '-DshHome', home, '-DryRun']
+    // release from a fetchable index. The fixture repository backs the
+    // advertised commit, so the source check runs against real bytes and never
+    // the live GitHub URL.
+    step('a downloaded installer resolves and verifies a git release spec', () => {
+      const repository = initFixtureRepo()
+      try {
+        const commit = commitSetupManifest(repository, {
+          name: '@dsh-studio/setup',
+          version: '2.0.0',
+        })
+        const index = serveFixtures(home, {
+          index: {
+            plugins: [
+              {
+                name: '@dsh-studio/setup',
+                versions: [
+                  {
+                    version: '2.0.0',
+                    source: {
+                      type: 'git',
+                      url: repository.url,
+                      commit,
+                      path: 'packages/setup',
+                    },
+                  },
+                ],
+              },
+            ],
+          },
+        })
+        try {
+          const copy = join(home, 'install.ps1')
+          cpSync(join(rootDir, 'install.ps1'), copy)
+          const args = [
+            '-NoProfile',
+            '-File',
+            copy,
+            '-Profile',
+            'ci',
+            '-DshHome',
+            home,
+            '-IndexUrl',
+            index.url,
+            '-DryRun',
+          ]
+          if (cli !== undefined) args.push('-DshCli', cli)
+          const result = shell(pwsh, args, env, 180_000)
+          if (result.status !== 0) throw fail(result)
+          for (const fragment of [
+            `git+${repository.url}#${commit}`,
+            '&path:/packages/setup',
+            'version: 2.0.0',
+            'index lists setup 2.0.0',
+            'Dry run: no changes were made',
+          ]) {
+            if (!result.stdout.includes(fragment)) {
+              throw new Error(`the plan lacks "${fragment}"\n${result.stdout.trim()}`)
+            }
+          }
+          if (result.stdout.includes('github.com/sergey-akhalkov/dsh-studio')) {
+            throw new Error(`the plan used the live GitHub URL\n${result.stdout.trim()}`)
+          }
+          const planIndex = result.stdout.indexOf('==> Plan')
+          const hindsightIndex = result.stdout.indexOf('hindsight:')
+          if (planIndex < 0 || hindsightIndex <= planIndex) {
+            throw new Error(
+              `the plan does not report the profile phase before Hindsight\n${result.stdout.trim()}`,
+            )
+          }
+          const disabled = shell(pwsh, [...args, '-NoHindsight'], env, 120_000)
+          if (disabled.status !== 0) throw fail(disabled)
+          if (!disabled.stdout.includes('hindsight: skip (-NoHindsight)')) {
+            throw new Error(`the -NoHindsight plan lacks its skip line\n${disabled.stdout.trim()}`)
+          }
+        } finally {
+          index.stop()
+        }
+      } finally {
+        rmSync(repository.directory, { recursive: true, force: true })
+      }
+    })
+
+    // A checkout beside the script is the local development source; its own
+    // manifest is read directly and the plan names it.
+    step('this checkout verifies its own setup manifest', () => {
+      const args = [
+        '-NoProfile',
+        '-File',
+        join(rootDir, 'install.ps1'),
+        '-Profile',
+        'ci',
+        '-DshHome',
+        home,
+        '-DryRun',
+        '-NoHindsight',
+      ]
       if (cli !== undefined) args.push('-DshCli', cli)
       const result = shell(pwsh, args, env, 120_000)
       if (result.status !== 0) throw fail(result)
       for (const fragment of [
-        'git+https://github.com/sergey-akhalkov/dsh-studio.git#',
-        '&path:/packages/setup',
-        'hindsight:',
-        'Dry run: no changes were made',
+        `setup:   ${join(rootDir, 'packages', 'setup')}`,
+        `version: ${localSetupVersion}`,
+        'using the setup bundle from this checkout',
       ]) {
         if (!result.stdout.includes(fragment)) {
-          throw new Error(`the plan lacks "${fragment}"\n${result.stdout.trim()}`)
+          throw new Error(`the local plan lacks "${fragment}"\n${result.stdout.trim()}`)
         }
-      }
-      const planIndex = result.stdout.indexOf('==> Plan')
-      const hindsightIndex = result.stdout.indexOf('hindsight:')
-      if (planIndex < 0 || hindsightIndex <= planIndex) {
-        throw new Error(
-          `the plan does not report the profile phase before Hindsight\n${result.stdout.trim()}`,
-        )
-      }
-      const disabled = shell(pwsh, [...args, '-NoHindsight'], env, 120_000)
-      if (disabled.status !== 0) throw fail(disabled)
-      if (!disabled.stdout.includes('hindsight: skip (-NoHindsight)')) {
-        throw new Error(`the -NoHindsight plan lacks its skip line\n${disabled.stdout.trim()}`)
       }
     })
 
@@ -495,104 +907,822 @@ function main(): number {
       }
     })
 
-    // Neither existing run can prove the resolved-version check: the install
-    // passes -SetupSpec, which returns before market resolution, and the dry run
-    // stops before verification. This step supplies both sides of the comparison:
-    // a loopback index with a chosen version and a stub plugin manager reporting
-    // a chosen installed version. A stale installed version must fail the run.
-    step('the installed version is verified against the resolved index version', () => {
-      const commit = '0123456789abcdef0123456789abcdef01234567'
-      const document = (version: string) => ({
-        plugins: [
-          {
-            name: '@dsh-studio/setup',
-            versions: [
+    // The version comparison needs both sides: a fetchable index whose commit
+    // carries a real manifest, and a stub plugin manager reporting a chosen
+    // installed version. A stale installed version must fail only after source
+    // verification succeeded; a newer same-scope release must update in place.
+    step('the installed version is verified and a newer same-scope release updates', () => {
+      const repository = initFixtureRepo()
+      const index = { stop: (): void => undefined }
+      try {
+        const commit200 = commitSetupManifest(repository, {
+          name: '@dsh-studio/setup',
+          version: '2.0.0',
+        })
+        const commit201 = commitSetupManifest(repository, {
+          name: '@dsh-studio/setup',
+          version: '2.0.1',
+        })
+        const served = serveFixtures(home, {
+          index: {
+            plugins: [
               {
-                version,
-                source: {
-                  type: 'git',
-                  url: 'https://example.invalid/dsh-studio',
-                  commit,
-                  path: 'packages/setup',
-                },
+                name: '@dsh-studio/setup',
+                versions: [
+                  {
+                    version: '2.0.1',
+                    source: {
+                      type: 'git',
+                      url: repository.url,
+                      commit: commit201,
+                      path: 'packages/setup',
+                    },
+                  },
+                  {
+                    version: '2.0.0',
+                    source: {
+                      type: 'git',
+                      url: repository.url,
+                      commit: commit200,
+                      path: 'packages/setup',
+                    },
+                  },
+                ],
               },
             ],
           },
-        ],
-      })
-      const run = (resolvedVersion: string, installedVersion: string) => {
-        const runHome = mkdtempSync(join(tmpRoot, 'installer-market-'))
-        // A downloaded copy, like the documented one-liner: it has no checkout
-        // beside it, so the index is the source instead of the local repository.
-        const installerCopy = join(runHome, 'install.ps1')
-        cpSync(join(rootDir, 'install.ps1'), installerCopy)
-        const profileDir = join(runHome, 'profiles', 'market')
-        mkdirSync(profileDir, { recursive: true })
-        writeFileSync(
-          join(profileDir, 'package.json'),
-          JSON.stringify({ name: 'market', dependencies: {}, dsh: { profile: { bundles: [] } } }),
-        )
-        const stub = writeStubCli(runHome)
-        const index = serveIndex(runHome, document(resolvedVersion))
+        })
+        index.stop = served.stop
+        const run = (options: {
+          installedVersion: string
+          setupVersion?: string
+          seed?: (manifest: ProfileManifest) => void
+        }) => {
+          const runHome = mkdtempSync(join(tmpRoot, 'installer-market-'))
+          // A downloaded copy, like the documented one-liner: it has no checkout
+          // beside it, so the index is the source instead of the local repository.
+          const installerCopy = join(runHome, 'install.ps1')
+          cpSync(join(rootDir, 'install.ps1'), installerCopy)
+          const profileDir = join(runHome, 'profiles', 'market')
+          mkdirSync(profileDir, { recursive: true })
+          const manifest: ProfileManifest = {
+            name: 'market',
+            dependencies: {},
+            dsh: { profile: { bundles: [] } },
+          }
+          options.seed?.(manifest)
+          writeFileSync(join(profileDir, 'package.json'), JSON.stringify(manifest))
+          const stub = writeStubCli(runHome)
+          const args = [
+            '-NoProfile',
+            '-File',
+            installerCopy,
+            '-Profile',
+            'market',
+            '-DshHome',
+            runHome,
+            '-DshCli',
+            stub,
+            '-IndexUrl',
+            served.url,
+            '-NoStopApp',
+            '-NoRestart',
+            '-NoDesktopShortcut',
+            '-NoHindsight',
+          ]
+          if (options.setupVersion !== undefined) args.push('-SetupVersion', options.setupVersion)
+          try {
+            const result = shell(
+              pwsh,
+              args,
+              {
+                ...env,
+                DSH_HOME: runHome,
+                STUB_DSH_VERSION: dshVersion,
+                STUB_INSTALLED_VERSION: options.installedVersion,
+              },
+              240_000,
+            )
+            return {
+              result,
+              output: `${result.stdout}\n${result.stderr}`,
+              installed: readJson<ProfileManifest>(join(profileDir, 'package.json')),
+            }
+          } finally {
+            cleanup(runHome)
+          }
+        }
+
+        const mismatch = run({ installedVersion: '1.9.0', setupVersion: '2.0.0' })
+        if (mismatch.result.status === 0) {
+          throw new Error(`a stale installed version passed\n${mismatch.output.trim()}`)
+        }
+        for (const fragment of [
+          'index lists setup 2.0.0',
+          '1.9.0',
+          '2.0.0',
+          'is not the resolved',
+        ]) {
+          if (!mismatch.output.includes(fragment)) {
+            throw new Error(
+              `the version failure does not name "${fragment}"\n${mismatch.output.trim()}`,
+            )
+          }
+        }
+
+        const matching = run({ installedVersion: '2.0.0', setupVersion: '2.0.0' })
+        if (matching.result.status !== 0) throw fail(matching.result)
+        if (!matching.output.includes('setup version 2.0.0')) {
+          throw new Error(
+            `the run does not report the installed version\n${matching.output.trim()}`,
+          )
+        }
+
+        const update = run({
+          installedVersion: '2.0.1',
+          seed: (manifest) => {
+            manifest.dependencies = { '@dsh-studio/setup': 'stub' }
+            manifest.dsh = {
+              profile: { bundles: ['@deepseek-ai/dsh-base', '@dsh-studio/setup'] },
+            }
+          },
+        })
+        if (update.result.status !== 0) throw fail(update.result)
+        if (!update.output.includes('setup version 2.0.1')) {
+          throw new Error(`the update does not report 2.0.1\n${update.output.trim()}`)
+        }
+        const dependency = update.installed.dependencies?.['@dsh-studio/setup'] ?? ''
+        if (!dependency.includes(`#${commit201}`)) {
+          throw new Error(`the update did not install the resolved commit: ${dependency}`)
+        }
+        const bundles = update.installed.dsh?.profile?.bundles ?? []
+        if (bundles[bundles.length - 1] !== '@dsh-studio/setup') {
+          throw new Error(`the setup bundle is not last after an update: ${bundles.join(', ')}`)
+        }
+        if (bundles[0] !== '@deepseek-ai/dsh-base') {
+          throw new Error(`the update reordered the owner's bundles: ${bundles.join(', ')}`)
+        }
+      } finally {
+        index.stop()
+        rmSync(repository.directory, { recursive: true, force: true })
+      }
+    })
+
+    // The migration guard reads the target manifest before any write and takes
+    // precedence over an update, even when the new setup is already selected.
+    // Every refusal must leave the profile tree byte-identical and create no
+    // backup directory.
+    step('the installer refuses every legacy bundle shape before writing', () => {
+      const cases: Array<{
+        label: string
+        manifest: ProfileManifest
+        nodeModules: Record<string, string>
+        fragments: string[]
+      }> = [
+        {
+          label: 'legacy setup',
+          manifest: {
+            dependencies: { '@dsh-setup/setup': 'stub' },
+            dsh: { profile: { bundles: ['@dsh-setup/setup'] } },
+          },
+          nodeModules: {
+            '@dsh-setup/setup/package.json': '{"name":"@dsh-setup/setup","version":"1.1.0"}',
+          },
+          fragments: ['@dsh-setup/setup', 'remove', 'install.ps1'],
+        },
+        {
+          label: 'mixed profile',
+          manifest: {
+            dependencies: {
+              '@dsh-setup/setup': 'stub',
+              '@dsh-studio/setup': 'stub',
+              '@dsh-setup/plugin-ponytail': 'stub',
+            },
+            dsh: {
+              profile: {
+                bundles: ['@dsh-setup/setup', '@dsh-studio/setup', '@dsh-setup/plugin-ponytail'],
+              },
+            },
+          },
+          nodeModules: {
+            '@dsh-setup/setup/package.json': '{"name":"@dsh-setup/setup","version":"1.1.0"}',
+            '@dsh-setup/plugin-ponytail/package.json':
+              '{"name":"@dsh-setup/plugin-ponytail","version":"1.1.0"}',
+            'keep.txt': 'keep',
+          },
+          fragments: [
+            '@dsh-setup/setup',
+            '@dsh-setup/plugin-ponytail',
+            'remove',
+            '@dsh-studio/setup',
+          ],
+        },
+        {
+          label: 'standalone legacy plugin',
+          manifest: {
+            dependencies: { '@dsh-setup/plugin-ponytail': 'stub' },
+            dsh: { profile: { bundles: ['@dsh-setup/plugin-ponytail'] } },
+          },
+          nodeModules: {
+            '@dsh-setup/plugin-ponytail/package.json':
+              '{"name":"@dsh-setup/plugin-ponytail","version":"1.1.0"}',
+          },
+          fragments: ['@dsh-setup/plugin-ponytail', 'remove', '@dsh-studio/plugin-*'],
+        },
+      ]
+      for (const legacyCase of cases) {
+        const fixture = makeCaseProfile('installer-legacy-', 'ci', legacyCase.manifest, {
+          patch: '- id: owner-row\n  config:\n    keep: true\n',
+          nodeModules: legacyCase.nodeModules,
+        })
         try {
-          return shell(
-            pwsh,
-            [
-              '-NoProfile',
-              '-File',
-              installerCopy,
-              '-Profile',
-              'market',
-              '-DshHome',
-              runHome,
-              '-DshCli',
-              stub,
-              '-IndexUrl',
-              index.url,
+          const before = hashTree(fixture.caseProfile)
+          const result = runInstaller(fixture.caseHome, 'ci', fixture.stub, [
+            '-SetupSpec',
+            setupSpec,
+            '-NoStopApp',
+            '-NoRestart',
+            '-NoDesktopShortcut',
+            '-NoHindsight',
+          ])
+          expectRefused(result, legacyCase.fragments, legacyCase.label)
+          assertRefusalLeftProfileAlone(
+            fixture.caseHome,
+            fixture.caseProfile,
+            before,
+            legacyCase.label,
+          )
+          const dryRun = runInstaller(fixture.caseHome, 'ci', fixture.stub, [
+            '-SetupSpec',
+            setupSpec,
+            '-DryRun',
+            '-NoHindsight',
+          ])
+          expectRefused(dryRun, legacyCase.fragments, `${legacyCase.label} dry run`)
+          assertRefusalLeftProfileAlone(
+            fixture.caseHome,
+            fixture.caseProfile,
+            before,
+            `${legacyCase.label} dry run`,
+          )
+        } finally {
+          cleanup(fixture.caseHome)
+        }
+      }
+    })
+
+    // The 2.0.0 floor applies to an explicit version and the tag fallback; the
+    // legacy identity is refused before any target-profile write.
+    step('the setup floor refuses a legacy version and a legacy-tag-only fallback', () => {
+      const versionFixture = makeCaseProfile('installer-floor-', 'ci', {
+        dependencies: { '@dsh-studio/setup': 'stub' },
+        dsh: { profile: { bundles: ['@dsh-studio/setup'] } },
+      })
+      try {
+        const before = hashTree(versionFixture.caseProfile)
+        for (const extra of [
+          ['-SetupVersion', '0.62.2', '-NoHindsight'],
+          ['-SetupVersion', '0.62.2', '-DryRun', '-NoHindsight'],
+        ]) {
+          const result = runInstaller(versionFixture.caseHome, 'ci', versionFixture.stub, extra)
+          expectRefused(result, ['0.62.2', '2.0.0', '@dsh-studio/setup'], '-SetupVersion floor')
+          assertRefusalLeftProfileAlone(
+            versionFixture.caseHome,
+            versionFixture.caseProfile,
+            before,
+            '-SetupVersion floor',
+          )
+        }
+      } finally {
+        cleanup(versionFixture.caseHome)
+      }
+
+      const repository = initFixtureRepo()
+      const index = { stop: (): void => undefined }
+      const tagFixture = makeCaseProfile('installer-tag-', 'ci', {
+        dependencies: {},
+        dsh: { profile: { bundles: [] } },
+      })
+      try {
+        writeFileSync(join(repository.directory, 'README.md'), 'legacy only\n')
+        runGit(repository.directory, ['add', '-A'])
+        runGit(repository.directory, [...gitIdentity, 'commit', '-q', '-m', 'legacy release'])
+        tagFixtureRepo(repository, 'v1.1.0')
+        const served = serveFixtures(tagFixture.caseHome, { index: { plugins: [] } })
+        index.stop = served.stop
+        const before = hashTree(tagFixture.caseProfile)
+        const result = runDownloadedInstaller(tagFixture.caseHome, 'ci', tagFixture.stub, [
+          '-IndexUrl',
+          served.url,
+          '-Repository',
+          repository.url,
+          '-NoStopApp',
+          '-NoRestart',
+          '-NoDesktopShortcut',
+          '-NoHindsight',
+        ])
+        expectRefused(result, ['v1.1.0', '2.0.0', '@dsh-studio/setup'], 'legacy tag fallback')
+        assertRefusalLeftProfileAlone(
+          tagFixture.caseHome,
+          tagFixture.caseProfile,
+          before,
+          'legacy tag fallback',
+        )
+      } finally {
+        index.stop()
+        cleanup(tagFixture.caseHome)
+        rmSync(repository.directory, { recursive: true, force: true })
+      }
+    })
+
+    // A checkout beside the script is read directly; a legacy manifest is
+    // refused before the profile is touched.
+    step('a legacy local checkout is refused before the profile is read for install', () => {
+      const checkout = mkdtempSync(join(tmpRoot, 'installer-checkout-'))
+      const fixture = makeCaseProfile('installer-local-legacy-', 'ci', {
+        dependencies: {},
+        dsh: { profile: { bundles: [] } },
+      })
+      try {
+        cpSync(join(rootDir, 'install.ps1'), join(checkout, 'install.ps1'))
+        mkdirSync(join(checkout, 'packages', 'setup'), { recursive: true })
+        writeFileSync(
+          join(checkout, 'packages', 'setup', 'package.json'),
+          JSON.stringify({ name: '@dsh-setup/setup', version: '1.1.0' }),
+        )
+        const before = hashTree(fixture.caseProfile)
+        const result = shell(
+          pwsh,
+          [
+            '-NoProfile',
+            '-File',
+            join(checkout, 'install.ps1'),
+            '-Profile',
+            'ci',
+            '-DshHome',
+            fixture.caseHome,
+            '-DshCli',
+            fixture.stub,
+            '-NoStopApp',
+            '-NoRestart',
+            '-NoDesktopShortcut',
+            '-NoHindsight',
+          ],
+          { ...env, DSH_HOME: fixture.caseHome, STUB_DSH_VERSION: dshVersion },
+          240_000,
+        )
+        expectRefused(result, ['@dsh-setup/setup', '@dsh-studio/setup'], 'legacy checkout')
+        assertRefusalLeftProfileAlone(
+          fixture.caseHome,
+          fixture.caseProfile,
+          before,
+          'legacy checkout',
+        )
+      } finally {
+        cleanup(fixture.caseHome)
+        cleanup(checkout)
+      }
+    })
+
+    // A correctly named entry or a version-pinned tag still resolves a manifest;
+    // a legacy package or a version other than the resolved one is refused.
+    step('a named index entry or fallback tag with a mismatched manifest is refused', () => {
+      const repository = initFixtureRepo()
+      const indexes: Array<() => void> = []
+      try {
+        const legacyCommit = commitSetupManifest(repository, {
+          name: '@dsh-setup/setup',
+          version: '1.1.0',
+        })
+        const served = serveFixtures(home, {
+          index: {
+            plugins: [
+              {
+                name: '@dsh-studio/setup',
+                versions: [
+                  {
+                    version: '2.0.0',
+                    source: {
+                      type: 'git',
+                      url: repository.url,
+                      commit: legacyCommit,
+                      path: 'packages/setup',
+                    },
+                  },
+                ],
+              },
+            ],
+          },
+        })
+        indexes.push(served.stop)
+        const legacyFixture = makeCaseProfile('installer-index-legacy-', 'ci', {
+          dependencies: {},
+          dsh: { profile: { bundles: [] } },
+        })
+        try {
+          const before = hashTree(legacyFixture.caseProfile)
+          const result = runDownloadedInstaller(legacyFixture.caseHome, 'ci', legacyFixture.stub, [
+            '-IndexUrl',
+            served.url,
+            '-NoStopApp',
+            '-NoRestart',
+            '-NoDesktopShortcut',
+            '-NoHindsight',
+          ])
+          expectRefused(result, ['@dsh-setup/setup', '@dsh-studio/setup'], 'legacy index manifest')
+          assertRefusalLeftProfileAlone(
+            legacyFixture.caseHome,
+            legacyFixture.caseProfile,
+            before,
+            'legacy index manifest',
+          )
+        } finally {
+          cleanup(legacyFixture.caseHome)
+        }
+
+        const mismatchedCommit = commitSetupManifest(repository, {
+          name: '@dsh-studio/setup',
+          version: '2.0.1',
+        })
+        const mismatched = serveFixtures(home, {
+          index: {
+            plugins: [
+              {
+                name: '@dsh-studio/setup',
+                versions: [
+                  {
+                    version: '2.0.0',
+                    source: {
+                      type: 'git',
+                      url: repository.url,
+                      commit: mismatchedCommit,
+                      path: 'packages/setup',
+                    },
+                  },
+                ],
+              },
+            ],
+          },
+        })
+        indexes.push(mismatched.stop)
+        const entryFixture = makeCaseProfile('installer-index-version-', 'ci', {
+          dependencies: {},
+          dsh: { profile: { bundles: [] } },
+        })
+        try {
+          const before = hashTree(entryFixture.caseProfile)
+          const result = runDownloadedInstaller(entryFixture.caseHome, 'ci', entryFixture.stub, [
+            '-IndexUrl',
+            mismatched.url,
+            '-NoStopApp',
+            '-NoRestart',
+            '-NoDesktopShortcut',
+            '-NoHindsight',
+          ])
+          expectRefused(result, ['2.0.1', '2.0.0'], 'mismatched index manifest')
+          assertRefusalLeftProfileAlone(
+            entryFixture.caseHome,
+            entryFixture.caseProfile,
+            before,
+            'mismatched index manifest',
+          )
+        } finally {
+          cleanup(entryFixture.caseHome)
+        }
+
+        tagFixtureRepo(repository, 'v2.0.0')
+        const tagIndex = serveFixtures(home, { index: { plugins: [] } })
+        indexes.push(tagIndex.stop)
+        const tagFixture = makeCaseProfile('installer-tag-mismatch-', 'ci', {
+          dependencies: {},
+          dsh: { profile: { bundles: [] } },
+        })
+        try {
+          const before = hashTree(tagFixture.caseProfile)
+          const result = runDownloadedInstaller(tagFixture.caseHome, 'ci', tagFixture.stub, [
+            '-IndexUrl',
+            tagIndex.url,
+            '-Repository',
+            repository.url,
+            '-NoStopApp',
+            '-NoRestart',
+            '-NoDesktopShortcut',
+            '-NoHindsight',
+          ])
+          expectRefused(result, ['v2.0.0', '2.0.1', '2.0.0'], 'mismatched fallback tag')
+          assertRefusalLeftProfileAlone(
+            tagFixture.caseHome,
+            tagFixture.caseProfile,
+            before,
+            'mismatched fallback tag',
+          )
+        } finally {
+          cleanup(tagFixture.caseHome)
+        }
+      } finally {
+        for (const stop of indexes) stop()
+        rmSync(repository.directory, { recursive: true, force: true })
+      }
+    })
+
+    // An explicit source is staged and verified before the profile changes; a
+    // legacy directory is refused identically in normal and dry-run modes.
+    step('a legacy explicit setup spec is refused in normal and dry-run mode', () => {
+      const legacyDirectory = mkdtempSync(join(tmpRoot, 'installer-legacy-spec-'))
+      const fixture = makeCaseProfile(
+        'installer-spec-refused-',
+        'ci',
+        {
+          dependencies: { '@dsh-studio/setup': 'local' },
+          dsh: { profile: { bundles: ['@dsh-studio/setup'] } },
+        },
+        {
+          patch: '- id: owner-row\n  config:\n    keep: true\n',
+          nodeModules: {
+            '@dsh-studio/setup/package.json': '{"name":"@dsh-studio/setup","version":"2.0.0"}',
+            'keep.txt': 'keep',
+          },
+        },
+      )
+      try {
+        writeFileSync(
+          join(legacyDirectory, 'package.json'),
+          JSON.stringify({ name: '@dsh-setup/setup', version: '1.1.0' }),
+        )
+        const before = hashTree(fixture.caseProfile)
+        for (const mode of ['normal', 'dry run'] as const) {
+          const extra = ['-SetupSpec', legacyDirectory, '-NoHindsight']
+          if (mode === 'dry run') extra.splice(2, 0, '-DryRun')
+          const result = runInstaller(fixture.caseHome, 'ci', fixture.stub, extra)
+          expectRefused(
+            result,
+            ['@dsh-setup/setup', '@dsh-studio/setup'],
+            `legacy -SetupSpec ${mode}`,
+          )
+          assertRefusalLeftProfileAlone(
+            fixture.caseHome,
+            fixture.caseProfile,
+            before,
+            `legacy -SetupSpec ${mode}`,
+          )
+          if (existsSync(join(fixture.caseProfile, '.dsh-studio-archives'))) {
+            throw new Error(`legacy -SetupSpec ${mode}: retained a refused archive`)
+          }
+        }
+      } finally {
+        cleanup(fixture.caseHome)
+        cleanup(legacyDirectory)
+      }
+    })
+
+    // A Git override is resolved and staged at its commit; the profile records
+    // that commit, not the branch the user passed.
+    step('a Git override installs from its verified staged commit', () => {
+      const repository = initFixtureRepo()
+      const fixture = makeCaseProfile('installer-git-override-', 'ci', {
+        dependencies: {},
+        dsh: { profile: { bundles: [] } },
+      })
+      try {
+        const commit = commitSetupManifest(repository, {
+          name: '@dsh-studio/setup',
+          version: '2.0.0',
+        })
+        const result = runInstaller(
+          fixture.caseHome,
+          'ci',
+          fixture.stub,
+          [
+            '-SetupSpec',
+            `git+${repository.url}#main`,
+            '-NoStopApp',
+            '-NoRestart',
+            '-NoDesktopShortcut',
+            '-NoHindsight',
+          ],
+          { STUB_INSTALLED_VERSION: '2.0.0' },
+        )
+        if (result.status !== 0) throw fail(result)
+        const installed = readJson<ProfileManifest>(join(fixture.caseProfile, 'package.json'))
+        const dependency = installed.dependencies?.['@dsh-studio/setup'] ?? ''
+        for (const fragment of [`#${commit}`, '&path:/packages/setup']) {
+          if (!dependency.includes(fragment)) {
+            throw new Error(`the installed Git spec lacks "${fragment}": ${dependency}`)
+          }
+        }
+        if (dependency.includes('#main')) {
+          throw new Error(`the installed Git spec kept the branch: ${dependency}`)
+        }
+        if (!result.stdout.includes(`git+${repository.url}#${commit}`)) {
+          throw new Error(`the plan does not name the staged commit\n${result.stdout.trim()}`)
+        }
+      } finally {
+        cleanup(fixture.caseHome)
+        rmSync(repository.directory, { recursive: true, force: true })
+      }
+    })
+
+    // A packed source is retained as one content-addressed file per digest and
+    // installed from that retained copy; the registry route serves a packument
+    // whose tarball is the same fixture bytes.
+    step('a served archive and a registry spec are retained and reinstalled', () => {
+      const archiveA = packSetupArchive({ version: '2.0.0', marker: 'a' })
+      const archiveB = packSetupArchive({ version: '2.0.0', marker: 'b' })
+      const fixture = makeCaseProfile('installer-packed-', 'packed', {
+        dependencies: { '@dsh-studio/setup': 'local' },
+        dsh: { profile: { bundles: ['@dsh-studio/setup'] } },
+      })
+      const server = serveFixtures(fixture.caseHome, {
+        index: { plugins: [] },
+        archives: {
+          '/archives/a.tgz': archiveA.archive,
+          '/archives/b.tgz': archiveB.archive,
+        },
+        registry: {
+          '/registry/@dsh-studio/setup': {
+            'dist-tags': { latest: '2.0.0' },
+            versions: {
+              '2.0.0': {
+                dist: { tarball: '__BASE__/archives/b.tgz' },
+              },
+            },
+          },
+        },
+      })
+      try {
+        const resultA = runInstaller(
+          fixture.caseHome,
+          'packed',
+          fixture.stub,
+          [
+            '-SetupSpec',
+            `${server.base}/archives/a.tgz`,
+            '-NoStopApp',
+            '-NoRestart',
+            '-NoDesktopShortcut',
+            '-NoHindsight',
+          ],
+          { STUB_INSTALLED_VERSION: '2.0.0' },
+        )
+        if (resultA.status !== 0) throw fail(resultA)
+        const digestA = sha256(archiveA.archive)
+        const retainedA = join(
+          fixture.caseProfile,
+          '.dsh-studio-archives',
+          `setup-2.0.0-${digestA}.tgz`,
+        )
+        if (!existsSync(retainedA)) {
+          throw new Error(`the served archive was not retained at ${retainedA}`)
+        }
+        if (sha256(retainedA) !== digestA) {
+          throw new Error('the retained archive bytes differ from the served archive')
+        }
+        const manifestA = readJson<ProfileManifest>(join(fixture.caseProfile, 'package.json'))
+        const specA = manifestA.dependencies?.['@dsh-studio/setup'] ?? ''
+        if (specA !== `file:.dsh-studio-archives/setup-2.0.0-${digestA}.tgz`) {
+          throw new Error(`the profile records the wrong retained spec: ${specA}`)
+        }
+        if (!existsSync(join(fixture.caseHome, '.dsh-studio-backups'))) {
+          throw new Error('the packed run did not back up into .dsh-studio-backups')
+        }
+        if (existsSync(join(fixture.caseHome, '.dsh-setup-backups'))) {
+          throw new Error('the packed run still uses .dsh-setup-backups')
+        }
+
+        const resultB = runInstaller(
+          fixture.caseHome,
+          'packed',
+          fixture.stub,
+          [
+            '-SetupSpec',
+            '@dsh-studio/setup@2.0.0',
+            '-NoStopApp',
+            '-NoRestart',
+            '-NoDesktopShortcut',
+            '-NoHindsight',
+          ],
+          {
+            STUB_INSTALLED_VERSION: '2.0.0',
+            npm_config_registry: `${server.base}/registry/`,
+          },
+        )
+        if (resultB.status !== 0) throw fail(resultB)
+        const digestB = sha256(archiveB.archive)
+        const retainedB = join(
+          fixture.caseProfile,
+          '.dsh-studio-archives',
+          `setup-2.0.0-${digestB}.tgz`,
+        )
+        if (!existsSync(retainedB)) {
+          throw new Error(`the registry archive was not retained at ${retainedB}`)
+        }
+        if (sha256(retainedB) !== digestB) {
+          throw new Error('the retained registry archive bytes differ from the served archive')
+        }
+        if (digestA === digestB) throw new Error('two different tarballs share one digest')
+        if (!existsSync(retainedA)) {
+          throw new Error('the second packed run removed the first retained archive')
+        }
+        const manifestB = readJson<ProfileManifest>(join(fixture.caseProfile, 'package.json'))
+        const specB = manifestB.dependencies?.['@dsh-studio/setup'] ?? ''
+        if (specB !== `file:.dsh-studio-archives/setup-2.0.0-${digestB}.tgz`) {
+          throw new Error(`the profile records the wrong registry spec: ${specB}`)
+        }
+
+        const reinstalledA = reinstallRetainedArchive({
+          manifest: manifestA,
+          archive: archiveA.archive,
+          tmpRoot,
+          env,
+        })
+        if (
+          reinstalledA.name !== '@dsh-studio/setup' ||
+          reinstalledA.version !== '2.0.0' ||
+          reinstalledA.marker?.includes('"a"') !== true
+        ) {
+          throw new Error(
+            `the first archive did not reinstall from its saved files: ${JSON.stringify(reinstalledA)}`,
+          )
+        }
+        const reinstalledB = reinstallRetainedArchive({
+          manifest: manifestB,
+          archive: archiveB.archive,
+          tmpRoot,
+          env,
+        })
+        if (
+          reinstalledB.name !== '@dsh-studio/setup' ||
+          reinstalledB.version !== '2.0.0' ||
+          reinstalledB.marker?.includes('"b"') !== true
+        ) {
+          throw new Error(
+            `the second archive did not reinstall from its saved files: ${JSON.stringify(reinstalledB)}`,
+          )
+        }
+      } finally {
+        server.stop()
+        cleanup(fixture.caseHome)
+        archiveA.cleanup()
+        archiveB.cleanup()
+      }
+    })
+
+    // A packed source with a legacy name or a version other than the resolved
+    // one is refused before the profile changes.
+    step('a legacy or version-mismatched packed archive is refused', () => {
+      const legacy = packSetupArchive({
+        name: '@dsh-setup/setup',
+        version: '2.0.0',
+        marker: 'legacy',
+      })
+      const mismatched = packSetupArchive({ version: '2.0.1', marker: 'mismatch' })
+      try {
+        for (const packedCase of [
+          {
+            label: 'legacy archive',
+            archive: legacy.archive,
+            extra: [] as string[],
+            fragments: ['@dsh-setup/setup', '@dsh-studio/setup'],
+          },
+          {
+            label: 'mismatched archive',
+            archive: mismatched.archive,
+            extra: ['-SetupVersion', '2.0.0'],
+            fragments: ['2.0.1', '2.0.0'],
+          },
+        ]) {
+          const fixture = makeCaseProfile('installer-packed-refused-', 'ci', {
+            dependencies: { '@dsh-studio/setup': 'local' },
+            dsh: { profile: { bundles: ['@dsh-studio/setup'] } },
+          })
+          try {
+            const before = hashTree(fixture.caseProfile)
+            const result = runInstaller(fixture.caseHome, 'ci', fixture.stub, [
+              '-SetupSpec',
+              packedCase.archive,
+              ...packedCase.extra,
               '-NoStopApp',
               '-NoRestart',
               '-NoDesktopShortcut',
               '-NoHindsight',
-            ],
-            {
-              ...env,
-              DSH_HOME: runHome,
-              STUB_DSH_VERSION: dshVersion,
-              STUB_INSTALLED_VERSION: installedVersion,
-            },
-            240_000,
-          )
-        } finally {
-          index.stop()
-          if (process.env.DSH_KEEP !== '1') {
-            try {
-              rmSync(runHome, { recursive: true, force: true })
-            } catch (error) {
-              console.warn(
-                `validate-installer: could not remove ${relative(rootDir, runHome)}: ${error instanceof Error ? error.message : String(error)}`,
-              )
+            ])
+            expectRefused(result, packedCase.fragments, packedCase.label)
+            assertRefusalLeftProfileAlone(
+              fixture.caseHome,
+              fixture.caseProfile,
+              before,
+              packedCase.label,
+            )
+            if (existsSync(join(fixture.caseProfile, '.dsh-studio-archives'))) {
+              throw new Error(`${packedCase.label}: retained a refused archive`)
             }
+          } finally {
+            cleanup(fixture.caseHome)
           }
         }
-      }
-
-      const mismatch = run('1.2.4', '1.2.3')
-      const mismatchOutput = `${mismatch.stdout}\n${mismatch.stderr}`
-      if (mismatch.status === 0) {
-        throw new Error(
-          `a stale installed version passed the verification\n${mismatchOutput.trim()}`,
-        )
-      }
-      for (const fragment of ['1.2.3', '1.2.4']) {
-        if (!mismatchOutput.includes(fragment)) {
-          throw new Error(`the version failure does not name ${fragment}\n${mismatchOutput.trim()}`)
-        }
-      }
-
-      const matching = run('1.2.3', '1.2.3')
-      if (matching.status !== 0) throw fail(matching)
-      if (!matching.stdout.includes('setup version 1.2.3')) {
-        throw new Error(`the run does not report the installed version\n${matching.stdout.trim()}`)
+      } finally {
+        legacy.cleanup()
+        mismatched.cleanup()
       }
     })
 
@@ -651,7 +1781,7 @@ function main(): number {
               ...env,
               DSH_HOME: caseHome,
               STUB_DSH_VERSION: dshVersion,
-              STUB_INSTALLED_VERSION: '0.0.0-stub',
+              STUB_INSTALLED_VERSION: localSetupVersion,
               STUB_GIT_MODE: mode,
               STUB_GIT_SPEC: spec,
               STUB_GIT_PACKAGE: recordedPackage,
@@ -937,6 +2067,15 @@ function main(): number {
         )
       }
     }
+
+    step('the installer backs up into the renamed directory', () => {
+      if (!existsSync(join(home, '.dsh-studio-backups'))) {
+        throw new Error('.dsh-studio-backups was not created')
+      }
+      if (existsSync(join(home, '.dsh-setup-backups'))) {
+        throw new Error('.dsh-setup-backups still exists')
+      }
+    })
 
     // The installer selects the package name the profile recorded, so the
     // expectation is read from the installed manifest; a declared spec that is
@@ -1351,7 +2490,7 @@ function main(): number {
     step('the failed phase keeps the app restart in finally', () => {
       const text = readFileSync(join(rootDir, 'install.ps1'), 'utf8')
       const phaseIndex = text.indexOf('$hindsightStatus = Invoke-HindsightPhase')
-      const finallyIndex = text.indexOf('} finally {')
+      const finallyIndex = text.lastIndexOf('} finally {')
       const restartIndex = text.indexOf('Start-Process -FilePath $launch')
       if (phaseIndex < 0 || finallyIndex <= phaseIndex) {
         throw new Error('the Hindsight phase call is not inside the main try before finally')

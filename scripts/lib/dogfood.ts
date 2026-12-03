@@ -17,16 +17,18 @@
 import { parse } from 'yaml'
 
 /** The setup bundle name appended last by the installer. */
-export const SETUP_BUNDLE = '@dsh-setup/setup'
+export const SETUP_BUNDLE = '@dsh-studio/setup'
 
 /**
- * Adapter rows the setup retired: a profile that still targets one may compose
- * without the row, and the owner-row check reports that retirement instead of
- * failing on the disappearance.
+ * Rows the setup retired: a profile that still targets one may compose without
+ * the row, and the owner-row check reports that retirement instead of failing
+ * on the disappearance. `dsh-setup-delegation-rules` has no plugin package, so
+ * an orphaned entry is the intended no-op.
  */
 export const RETIRED_ADAPTER_ROWS: ReadonlySet<string> = new Set([
   'dsh-setup-nuphus-mcp',
   'dsh-setup-serena',
+  'dsh-setup-delegation-rules',
 ])
 
 /** Profile directory name used for the throwaway copy. Never `desktop`. */
@@ -41,6 +43,39 @@ export interface DogfoodProfileManifest {
 /** Bundle selection recorded in a profile manifest. */
 export function readBundles(manifest: DogfoodProfileManifest): string[] {
   return [...(manifest.dsh?.profile?.bundles ?? [])]
+}
+
+function isLegacyBundle(name: string): boolean {
+  return name === '@dsh-setup/setup' || name.startsWith('@dsh-setup/plugin-')
+}
+
+/**
+ * Legacy first-party bundles the manifest still depends on or selects. Any one
+ * of them makes the profile a 1.x identity the installer refuses to migrate.
+ */
+export function legacyBundles(manifest: DogfoodProfileManifest): string[] {
+  const names = new Set<string>()
+  for (const name of Object.keys(manifest.dependencies ?? {})) {
+    if (isLegacyBundle(name)) names.add(name)
+  }
+  for (const name of readBundles(manifest)) {
+    if (isLegacyBundle(name)) names.add(name)
+  }
+  return [...names].sort()
+}
+
+/**
+ * Profile-local retained archives the manifest references, as relative paths.
+ * The installer writes exactly `.dsh-studio-archives/<name>.tgz` inside the
+ * profile, so the dogfood copy can reproduce the same path.
+ */
+export function retainedArchivePaths(manifest: DogfoodProfileManifest): string[] {
+  const paths = new Set<string>()
+  for (const spec of Object.values(manifest.dependencies ?? {})) {
+    const match = /^file:(?:\.\/)?(\.dsh-studio-archives\/[^/\\]+\.(?:tgz|tar\.gz))$/.exec(spec)
+    if (match?.[1] !== undefined) paths.add(match[1])
+  }
+  return [...paths]
 }
 
 /** Host directories the owner profile copy needs to install and compose like the real one. */

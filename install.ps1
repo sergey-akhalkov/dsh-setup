@@ -46,11 +46,14 @@ Repository used for the tag fallback when the index is unreachable.
 
 .PARAMETER SetupVersion
 Install this exact setup version instead of the newest listed one. The version
-also selects the release tag fallback.
+must be at or above 2.0.0, the first release under the new identity, and it also
+selects the release tag fallback.
 
 .PARAMETER SetupSpec
-An explicit pnpm spec for the setup bundle, e.g. a git spec or a directory path.
-Overrides the index and local checkout.
+An explicit setup source: a directory, a Git spec, a packed archive (a local
+.tgz/.tar.gz or an archive URL), or a registry spec such as name@version. The
+source is verified before the profile changes; it overrides the index and local
+checkout.
 
 .PARAMETER NoStopApp
 Abort instead of closing a running DeepSeek Harness. Only relevant for the
@@ -255,6 +258,12 @@ function Test-DshEngineRange([string]$Version, [string]$Range) {
 
 $SetupPackage = '@dsh-studio/setup'
 $SetupRowsMarker = 'dsh-studio-ponytail'
+# The first release under the new identity; 1.x profiles are refused instead of
+# migrated (a separate major release owns that one-time step).
+$SetupVersionFloor = '2.0.0'
+# Verified packed sources are retained inside the profile, keyed by content
+# digest, so a saved manifest and lockfile survive staging cleanup.
+$SetupArchivesDirectory = '.dsh-studio-archives'
 $ToolVersion = '1.1.0'
 $ApiVersion = '1.1.0'
 # hindsight-api 1.1.0 hands openai 3.61 an httpx.Timeout, which httpx2 2.17
@@ -432,23 +441,339 @@ function Get-LatestReleaseTag {
   return (($versions | Sort-Object -Descending) | Select-Object -First 1).ToString()
 }
 
-function Resolve-SetupSpec {
-  if ($SetupSpec) { return $SetupSpec }
+function Get-InstallerRerunCommand {
+  if ($PSScriptRoot) {
+    return "& '$PSScriptRoot\install.ps1' -Profile '$Profile'"
+  }
+  return 'irm https://raw.githubusercontent.com/sergey-akhalkov/dsh-studio/main/install.ps1 | iex'
+}
+
+# A 1.x profile is a different package identity: the installer refuses it and
+# leaves the migration to the documented owner procedure.
+function Get-LegacySetupBundles($Manifest) {
+  $names = @()
+  if (Test-HasProperty $Manifest 'dependencies') {
+    foreach ($property in $Manifest.dependencies.PSObject.Properties) {
+      if ($property.Name -eq '@dsh-setup/setup' -or $property.Name -like '@dsh-setup/plugin-*') {
+        $names += [string]$property.Name
+      }
+    }
+  }
+  foreach ($name in @(Get-ProfileBundles $Manifest)) {
+    if ([string]$name -eq '@dsh-setup/setup' -or [string]$name -like '@dsh-setup/plugin-*') {
+      $names += [string]$name
+    }
+  }
+  $names | Sort-Object -Unique
+}
+
+function Assert-SetupVersionFloor([string]$Version, [string]$SourceLabel) {
+  if ((Compare-DshVersion $Version $SetupVersionFloor) -lt 0) {
+    throw "Refusing the setup $SourceLabel version '$Version': the first $SetupPackage release is $SetupVersionFloor; use $SetupVersionFloor or newer."
+  }
+}
+
+# The one check every resolved source passes before the profile is touched: the
+# manifest is the current package at the version the run resolved.
+function Assert-SetupManifest($Manifest, [string]$SourceLabel, [string]$ExpectedVersion) {
+  if (-not (Test-HasProperty $Manifest 'name')) {
+    throw "Refusing the setup source '$SourceLabel': its package manifest has no package name; expected '$SetupPackage'."
+  }
+  if ([string]$Manifest.name -ne $SetupPackage) {
+    throw "Refusing the setup source '$SourceLabel': its package manifest declares '$([string]$Manifest.name)' instead of '$SetupPackage'."
+  }
+  if (-not (Test-HasProperty $Manifest 'version') -or -not [string]$Manifest.version) {
+    throw "Refusing the setup source '$SourceLabel': its package manifest has no version."
+  }
+  $version = [string]$Manifest.version
+  $null = ConvertTo-DshVersion $version
+  if ($ExpectedVersion -and $version -ne $ExpectedVersion) {
+    throw "Refusing the setup source '$SourceLabel': its package manifest declares version '$version', but $ExpectedVersion was resolved."
+  }
+  return $version
+}
+
+function New-SetupStagingDirectory {
+  $directory = Join-Path ([System.IO.Path]::GetTempPath()) ("dsh-studio-verify-" + [guid]::NewGuid().ToString('N'))
+  New-Item -ItemType Directory -Force -Path $directory | Out-Null
+  return $directory
+}
+
+function Get-SetupBytesDigest([byte[]]$Bytes) {
+  $sha = [System.Security.Cryptography.SHA256]::Create()
+  try {
+    $digest = $sha.ComputeHash($Bytes)
+    return ([System.BitConverter]::ToString($digest) -replace '-', '').ToLowerInvariant()
+  } finally {
+    $sha.Dispose()
+  }
+}
+
+# Read a packed source's manifest from its exact bytes, in a staging location
+# outside the target profile.
+function Read-SetupArchive([byte[]]$Bytes, [string]$SourceLabel, [string]$ExpectedVersion) {
+  $staging = New-SetupStagingDirectory
+  try {
+    $archive = Join-Path $staging 'setup.tgz'
+    [System.IO.File]::WriteAllBytes($archive, $Bytes)
+    $extracted = Join-Path $staging 'extracted'
+    New-Item -ItemType Directory -Force -Path $extracted | Out-Null
+    $output = @(& tar -xzf $archive -C $extracted 2>&1)
+    if ($LASTEXITCODE -ne 0) {
+      throw "Refusing the setup archive '$SourceLabel': it cannot be extracted: $($output -join ' ')"
+    }
+    $manifestPath = Join-Path $extracted 'package/package.json'
+    if (-not (Test-Path -LiteralPath $manifestPath)) {
+      throw "Refusing the setup archive '$SourceLabel': it has no package/package.json."
+    }
+    $manifest = Read-JsonFile $manifestPath
+    return (Assert-SetupManifest $manifest $SourceLabel $ExpectedVersion)
+  } finally {
+    Remove-Item -LiteralPath $staging -Recurse -Force -ErrorAction SilentlyContinue
+  }
+}
+
+function Get-SetupArchiveBytes([string]$Location, [string]$SourceLabel) {
+  if ($Location -match '^https?://') {
+    $staging = New-SetupStagingDirectory
+    try {
+      $download = Join-Path $staging 'download.tgz'
+      try {
+        Invoke-WebRequest -Uri $Location -OutFile $download -UseBasicParsing -TimeoutSec 120 | Out-Null
+      } catch {
+        throw "Refusing the setup archive '$SourceLabel': cannot download ${Location}: $($_.Exception.Message)"
+      }
+      return , [System.IO.File]::ReadAllBytes($download)
+    } finally {
+      Remove-Item -LiteralPath $staging -Recurse -Force -ErrorAction SilentlyContinue
+    }
+  }
+  if (-not (Test-Path -LiteralPath $Location -PathType Leaf)) {
+    throw "Refusing the setup archive '$SourceLabel': $Location does not exist."
+  }
+  return , [System.IO.File]::ReadAllBytes((Resolve-Path -LiteralPath $Location).Path)
+}
+
+# Retain one immutable file per content digest; two builds of one version each
+# keep their own file so every saved lockfile stays resolvable.
+function Save-SetupArchive([byte[]]$Bytes, [string]$Version, [string]$Digest, [string]$ProfileDirectory) {
+  $directory = Join-Path $ProfileDirectory $SetupArchivesDirectory
+  $fileName = "setup-$Version-$Digest.tgz"
+  $file = Join-Path $directory $fileName
+  if (Test-Path -LiteralPath $file) {
+    $retainedDigest = (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash.ToLowerInvariant()
+    if ($retainedDigest -ne $Digest) {
+      throw "Refusing the retained setup archive '$file': its content no longer matches its digest. Remove it and rerun."
+    }
+    return $fileName
+  }
+  New-Item -ItemType Directory -Force -Path $directory | Out-Null
+  [System.IO.File]::WriteAllBytes($file, $Bytes)
+  return $fileName
+}
+
+function Resolve-PackedSetupArchive(
+  [string]$Location,
+  [string]$SourceLabel,
+  [string]$ExpectedVersion,
+  [string]$ProfileDirectory,
+  [bool]$Retain
+) {
+  $bytes = Get-SetupArchiveBytes $Location $SourceLabel
+  $digest = Get-SetupBytesDigest $bytes
+  $version = Read-SetupArchive $bytes $SourceLabel $ExpectedVersion
+  $fileName = "setup-$version-$digest.tgz"
+  if ($Retain) {
+    $fileName = Save-SetupArchive $bytes $version $digest $ProfileDirectory
+  }
+  return @{
+    Spec = "file:$SetupArchivesDirectory/$fileName"
+    Version = $version
+  }
+}
+
+# Resolve a Git source at its exact commit, stage it outside the profile, and
+# read the manifest from the staged checkout.
+function Resolve-GitSetupSource([string]$ReferenceSpec, [string]$SourceLabel, [string]$ExpectedVersion) {
+  $text = $ReferenceSpec
+  if ($text.StartsWith('git+')) { $text = $text.Substring(4) }
+  $hashIndex = $text.IndexOf('#')
+  $base = $text
+  $fragment = ''
+  if ($hashIndex -ge 0) {
+    $base = $text.Substring(0, $hashIndex)
+    $fragment = $text.Substring($hashIndex + 1)
+  }
+  $reference = 'HEAD'
+  $path = ''
+  if ($fragment) {
+    $parts = @($fragment -split '&')
+    if ($parts.Count -gt 0 -and $parts[0]) { $reference = [string]$parts[0] }
+    foreach ($part in $parts) {
+      $pathMatch = [regex]::Match([string]$part, '^path:(.+)$')
+      if ($pathMatch.Success) { $path = $pathMatch.Groups[1].Value.TrimStart('/') }
+    }
+  }
+  $url = $base
+  if ($url -match '^github:') { $url = 'https://github.com/' + $url.Substring(7) }
+  elseif ($url -match '^git@([^:]+):(.+)$') { $url = "ssh://git@$($Matches[1])/$($Matches[2])" }
+  if ($url -match '^https?://' -and -not $url.EndsWith('.git')) { $url = "$url.git" }
+
+  $staging = New-SetupStagingDirectory
+  try {
+    $clone = Join-Path $staging 'repository'
+    $output = @(& git clone --quiet --no-checkout $url $clone 2>&1)
+    if ($LASTEXITCODE -ne 0) {
+      throw "Refusing the setup Git source '$SourceLabel': cannot fetch ${url}: $($output -join ' ')"
+    }
+    $output = @(& git -C $clone rev-parse --verify "$reference^{commit}" 2>&1)
+    if ($LASTEXITCODE -ne 0) {
+      throw "Refusing the setup Git source '$SourceLabel': cannot resolve '$reference': $($output -join ' ')"
+    }
+    $commit = $null
+    foreach ($line in $output) {
+      $text = ([string]$line).Trim()
+      if ($text -match '^[0-9a-f]{40}$') { $commit = $text }
+    }
+    if (-not $commit) {
+      throw "Refusing the setup Git source '$SourceLabel': '$reference' resolved no commit SHA."
+    }
+    $output = @(& git -C $clone checkout --quiet $commit 2>&1)
+    if ($LASTEXITCODE -ne 0) {
+      throw "Refusing the setup Git source '$SourceLabel': cannot check out ${commit}: $($output -join ' ')"
+    }
+    $candidates = @()
+    if ($path) {
+      $candidates += $path
+    } else {
+      $candidates += ''
+      $candidates += 'packages/setup'
+    }
+    $manifestPath = $null
+    foreach ($candidate in $candidates) {
+      $candidateDirectory = if ($candidate) { Join-Path $clone $candidate } else { $clone }
+      $candidateManifest = Join-Path $candidateDirectory 'package.json'
+      if (Test-Path -LiteralPath $candidateManifest) {
+        $manifestPath = $candidateManifest
+        $path = $candidate
+        break
+      }
+    }
+    if (-not $manifestPath) {
+      throw "Refusing the setup Git source '$SourceLabel': no package.json at '$path'."
+    }
+    $version = Assert-SetupManifest (Read-JsonFile $manifestPath) $SourceLabel $ExpectedVersion
+    $pinned = "git+$url#$commit"
+    if ($path) { $pinned = "$pinned&path:/$($path.TrimStart('/'))" }
+    return @{
+      Spec = $pinned
+      Version = $version
+    }
+  } finally {
+    Remove-Item -LiteralPath $staging -Recurse -Force -ErrorAction SilentlyContinue
+  }
+}
+
+function Resolve-RegistrySetupSpec(
+  [string]$Spec,
+  [string]$ProfileDirectory,
+  [bool]$Retain
+) {
+  $match = [regex]::Match($Spec, '^(?<name>(?:@[^/@\s]+/)?[^@/\s]+)(?:@(?<version>[^\s]+))?$')
+  if (-not $match.Success) {
+    throw "Refusing the -SetupSpec value '$Spec': pass a directory, a Git spec, a packed .tgz archive or URL, or a registry name@version."
+  }
+  $name = [string]$match.Groups['name'].Value
+  if ($name -ne $SetupPackage) {
+    throw "Refusing the setup registry spec '$Spec': expected '$SetupPackage'."
+  }
+  $version = ''
+  if ($match.Groups['version'].Success) { $version = [string]$match.Groups['version'].Value }
+  $registry = [string]$env:npm_config_registry
+  if (-not $registry) { $registry = 'https://registry.npmjs.org' }
+  $metadataUrl = "$($registry.TrimEnd('/'))/$([uri]::EscapeDataString($name))"
+  try {
+    $metadata = Invoke-RestMethod -Uri $metadataUrl -Headers @{ Accept = 'application/json' } -TimeoutSec 30
+  } catch {
+    throw "Refusing the setup registry spec '$Spec': cannot read ${metadataUrl}: $($_.Exception.Message)"
+  }
+  if (-not $version -and (Test-HasProperty $metadata 'dist-tags')) {
+    $version = [string]$metadata.'dist-tags'.latest
+  }
+  if (-not $version) {
+    throw "Refusing the setup registry spec '$Spec': the registry has no latest version; pass name@version."
+  }
+  $entry = $null
+  if (Test-HasProperty $metadata 'versions') {
+    $property = $metadata.versions.PSObject.Properties[$version]
+    if ($null -ne $property) { $entry = $property.Value }
+  }
+  if ($null -eq $entry) {
+    throw "Refusing the setup registry spec '$Spec': $name@$version is not published."
+  }
+  if (
+    -not (Test-HasProperty $entry 'dist') -or
+    -not (Test-HasProperty $entry.dist 'tarball') -or
+    -not [string]$entry.dist.tarball
+  ) {
+    throw "Refusing the setup registry spec '$Spec': $name@$version has no tarball URL."
+  }
+  return (Resolve-PackedSetupArchive ([string]$entry.dist.tarball) "registry $name@$version" $version $ProfileDirectory $Retain)
+}
+
+function Resolve-ExplicitSetupSpec([string]$Spec, [string]$ProfileDirectory, [bool]$Retain) {
+  if (Test-Path -LiteralPath $Spec -PathType Container) {
+    $directory = (Resolve-Path -LiteralPath $Spec).Path
+    $manifestPath = Join-Path $directory 'package.json'
+    if (-not (Test-Path -LiteralPath $manifestPath)) {
+      throw "Refusing the setup directory '$Spec': it has no package.json."
+    }
+    $version = Assert-SetupManifest (Read-JsonFile $manifestPath) "directory '$Spec'" $SetupVersion
+    return @{ Spec = $directory; Version = $version }
+  }
+  if (Test-Path -LiteralPath $Spec -PathType Leaf) {
+    if ($Spec -match '\.(tgz|tar\.gz)$') {
+      return (Resolve-PackedSetupArchive (Resolve-Path -LiteralPath $Spec).Path "archive '$Spec'" $SetupVersion $ProfileDirectory $Retain)
+    }
+    throw "Refusing the -SetupSpec file '$Spec': it is not a supported packed archive (.tgz or .tar.gz)."
+  }
+  if ($Spec -match '\.(tgz|tar\.gz)(\?|$)') {
+    return (Resolve-PackedSetupArchive $Spec "archive '$Spec'" $SetupVersion $ProfileDirectory $Retain)
+  }
+  if ($Spec -match '^(git\+|github:|gitlab:|bitbucket:|git@|ssh://|file://)') {
+    return (Resolve-GitSetupSource $Spec "explicit spec '$Spec'" $SetupVersion)
+  }
+  if ($Spec -match '^https?://') {
+    return (Resolve-GitSetupSource $Spec "explicit spec '$Spec'" $SetupVersion)
+  }
+  return (Resolve-RegistrySetupSpec $Spec $ProfileDirectory $Retain)
+}
+
+function Resolve-SetupSource([string]$ProfileDirectory, [bool]$Retain) {
+  if ($SetupVersion) { Assert-SetupVersionFloor $SetupVersion '-SetupVersion' }
+  if ($SetupSpec) { return (Resolve-ExplicitSetupSpec $SetupSpec $ProfileDirectory $Retain) }
 
   # A pipeline run has no script path; the caller's working directory must not
   # silently become the installation source.
   if ($PSScriptRoot) {
-    $localSetup = Join-Path $PSScriptRoot 'packages/setup/package.json'
-    if (-not $SetupVersion -and (Test-Path -LiteralPath $localSetup)) {
-      Write-Ok "using the setup bundle from this checkout: $PSScriptRoot/packages/setup"
-      return (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot 'packages/setup')).Path
+    $localSetup = Join-Path $PSScriptRoot 'packages/setup'
+    $localManifestPath = Join-Path $localSetup 'package.json'
+    if (-not $SetupVersion -and (Test-Path -LiteralPath $localManifestPath)) {
+      $localVersion = Assert-SetupManifest (Read-JsonFile $localManifestPath) 'local checkout' ''
+      Write-Ok "using the setup bundle from this checkout: $localSetup"
+      return @{ Spec = (Resolve-Path -LiteralPath $localSetup).Path; Version = $localVersion }
     }
   }
 
   Write-Step "Looking up the setup release"
-  $source = $null
+  $index = $null
   try {
     $index = Invoke-RestMethod -Uri $IndexUrl -Headers @{ Accept = 'application/json' } -TimeoutSec 30
+  } catch {
+    Write-Warn "cannot read ${IndexUrl}: $($_.Exception.Message)"
+  }
+
+  if ($null -ne $index) {
     $entry = @($index.plugins) | Where-Object { $_.name -eq $SetupPackage } | Select-Object -First 1
     if ($null -ne $entry) {
       $versions = @($entry.versions)
@@ -457,30 +782,30 @@ function Resolve-SetupSpec {
       }
       $selected = $versions | Select-Object -First 1
       if ($null -ne $selected) {
+        $selectedVersion = [string]$selected.version
+        Assert-SetupVersionFloor $selectedVersion "index entry '$SetupPackage'"
         $source = $selected.source
-        # The resolved version is what the installed package must match; a rerun
-        # that leaves an older package behind must fail the verification below.
-        $script:SetupVersion = $selected.version
-        Write-Ok "index lists setup $($selected.version) at commit $($source.commit.Substring(0, 12))"
+        if ($null -eq $source) {
+          throw "The setup entry for $selectedVersion has no source; pass -SetupSpec."
+        }
+        if ($source.type -ne 'git') { throw "The setup entry is not a git source; pass -SetupSpec." }
+        $commit = [string]$source.commit
+        if ($commit -notmatch '^[0-9a-f]{40}$') { throw "The setup entry commit is not a 40-hex-digit SHA." }
+        $url = [string]$source.url
+        if (-not $url) { throw "The setup entry has no repository URL; pass -SetupSpec." }
+        $subdirectory = [string]$source.path
+        if (-not $subdirectory) { $subdirectory = 'packages/setup' }
+        $spec = "git+$url#$commit&path:/$($subdirectory.TrimStart('/'))"
+        $resolved = Resolve-GitSetupSource $spec "index entry '$SetupPackage' $selectedVersion" $selectedVersion
+        Write-Ok "index lists setup $selectedVersion at commit $($commit.Substring(0, 12))"
+        return $resolved
       }
     }
-  } catch {
-    Write-Warn "cannot read ${IndexUrl}: $($_.Exception.Message)"
-  }
-
-  if ($null -ne $source) {
-    if ($source.type -ne 'git') { throw "The setup entry is not a git source; pass -SetupSpec." }
-    if ($source.commit -notmatch '^[0-9a-f]{40}$') { throw "The setup entry commit is not a 40-hex-digit SHA." }
-    $url = [string]$source.url
-    if (-not $url.EndsWith('.git')) { $url = "$url.git" }
-    $spec = "git+$url#$($source.commit)"
-    if ($source.path) { $spec = "$spec&path:/$($source.path)" }
-    return $spec
   }
 
   if ($SetupVersion) {
     Write-Warn "falling back to the release tag v$SetupVersion instead of the index"
-    return "git+$Repository.git#v$SetupVersion&path:/packages/setup"
+    return (Resolve-GitSetupSource "git+$Repository#v$SetupVersion&path:/packages/setup" "release tag v$SetupVersion" $SetupVersion)
   }
 
   $latest = $null
@@ -490,17 +815,17 @@ function Resolve-SetupSpec {
     Write-Warn "cannot list the release tags: $($_.Exception.Message)"
   }
   if ($latest) {
-    $script:SetupVersion = $latest
+    Assert-SetupVersionFloor ([string]$latest) "release tag v$latest"
     Write-Warn "using the latest release tag v$latest instead of the index"
-    return "git+$Repository.git#v$latest&path:/packages/setup"
+    return (Resolve-GitSetupSource "git+$Repository#v$latest&path:/packages/setup" "release tag v$latest" ([string]$latest))
   }
 
   throw "Cannot resolve the setup release: $IndexUrl is unreachable and no release tag could be read from $Repository; pass -SetupVersion or -SetupSpec."
 }
 
-function Get-InstalledSetupVersion([string]$ProfileDirectory) {
+function Get-InstalledSetupManifest([string]$ProfileDirectory) {
   $manifest = Join-Path $ProfileDirectory 'node_modules/@dsh-studio/setup/package.json'
-  if (Test-Path -LiteralPath $manifest) { return (Read-JsonFile $manifest).version }
+  if (Test-Path -LiteralPath $manifest) { return (Read-JsonFile $manifest) }
   return $null
 }
 
@@ -1976,13 +2301,27 @@ try {
     throw "Profile '$Profile' does not exist in $profileDirectory. Create it first, then run this installer."
   }
   $manifest = Read-JsonFile $profileManifestPath
+  # Legacy detection takes precedence whenever any 1.x bundle remains, even in a
+  # mixed profile: the refusal is the one-time cross-scope migration, and it
+  # installs or removes nothing.
+  $legacyBundles = @(Get-LegacySetupBundles $manifest)
+  if ($legacyBundles.Count -gt 0) {
+    $names = $legacyBundles -join ', '
+    $removals = @($legacyBundles | ForEach-Object { "dsh plugin --profile $Profile remove $_" }) -join '; '
+    throw "Refusing the legacy dsh-setup profile ($names). This installer does not migrate the legacy identity and changed no file. Remove each legacy bundle first: $removals. Then rerun: $(Get-InstallerRerunCommand). Install either the full $SetupPackage or the matching @dsh-studio/plugin-* bundle, never both."
+  }
   $patchPath = Join-Path $profileDirectory 'cordis.patch.yml'
   $patchHash = if (Test-Path -LiteralPath $patchPath) { (Get-FileHash -LiteralPath $patchPath -Algorithm SHA256).Hash } else { $null }
 
-  $setupSpec = Resolve-SetupSpec
+  # Resolve and verify the setup source outside the target profile before the
+  # plan reports or any file changes; a dry run reports the same refusals.
+  $resolvedSetup = Resolve-SetupSource -ProfileDirectory $profileDirectory -Retain:(-not $DryRun)
+  $setupSpec = [string]$resolvedSetup.Spec
+  $SetupVersion = [string]$resolvedSetup.Version
   Write-Step "Plan"
   Write-Host "    profile: $profileDirectory"
   Write-Host "    setup:   $setupSpec"
+  Write-Host "    version: $SetupVersion"
   $existingBundles = @(Get-ProfileBundles $manifest)
   foreach ($name in @($ShippedBundles + $RegistryBundles)) {
     if ($existingBundles -contains $name) { Write-Host "    keep     $name" }
@@ -2009,7 +2348,7 @@ try {
   # run stays reviewable even if a later step fails, and the patch is the
   # user-owned file the installer must never modify.
   $timestamp = Get-Date -Format 'yyyyMMdd-HHmmss'
-  $backupDirectory = Join-Path $DshHome '.dsh-setup-backups'
+  $backupDirectory = Join-Path $DshHome '.dsh-studio-backups'
   New-Item -ItemType Directory -Force -Path $backupDirectory | Out-Null
   $backupPath = Join-Path $backupDirectory "package.json.$timestamp.$Profile.bak"
   Copy-Item -LiteralPath $profileManifestPath -Destination $backupPath -Force
@@ -2234,11 +2573,18 @@ try {
     if ($null -eq $installedName) { continue }
     if ($bundles -notcontains $installedName) { $problems += "bundle $installedName is not selected" }
   }
-  $installedVersion = Get-InstalledSetupVersion $profileDirectory
-  if ($null -eq $installedVersion) {
+  $installedSetup = Get-InstalledSetupManifest $profileDirectory
+  $installedVersion = $null
+  if ($null -eq $installedSetup) {
     $problems += "the installed setup package was not found under the profile's node_modules"
-  } elseif ($SetupVersion -and $installedVersion -ne $SetupVersion) {
-    $problems += "installed setup version $installedVersion is not the resolved $SetupVersion"
+  } else {
+    $installedVersion = [string]$installedSetup.version
+    if ([string]$installedSetup.name -ne $SetupPackage) {
+      $problems += "the installed package is '$([string]$installedSetup.name)', not $SetupPackage"
+    }
+    if ($installedVersion -ne $SetupVersion) {
+      $problems += "installed setup version $installedVersion is not the resolved $SetupVersion"
+    }
   }
   if ($null -ne $patchHash -and -not (Test-PatchUnchanged $patchPath $patchHash)) {
     $problems += "the profile's cordis.patch.yml changed; the installer must not modify it"
