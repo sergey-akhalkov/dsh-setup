@@ -49,3 +49,7 @@ older host that does not.
 
 - [ ] 5.1 Run `pnpm build` and `pnpm gen`, then run `pnpm exec vitest run packages/plugin-telegram/test`, `pnpm typecheck`, and `pnpm lint`; commit the generated plugin output and the vendored setup tree with their sources.
 - [ ] 5.2 Run the full `pnpm check` handoff gate, `pnpm gen:check`, `pnpm validate:repo`, `pnpm validate:composition`, and `pnpm validate:installer` on the implementation revision; record the outcome before handing off.
+
+## Implementation notes (2026-12-03)
+
+Docs surface for the instanceId field: locale/en.json line 4 (market description), docs/telegram.md configuration table (insert after chatId, re-pad to the 138-char Meaning width), packages/plugin-telegram/README.md configuration table (insert after chatId, 121-char width), docs/plugins.md duplicate table, packages/setup/defaults.yml comment, docs/setup-composition.md; generated vendored copies refresh with pnpm gen only. Validation style: silent-normalize then an inert reason with one info line (config.ts:77-116, index.ts:180-183); no ru.json exists for this plugin.
