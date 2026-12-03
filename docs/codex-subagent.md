@@ -278,8 +278,8 @@ The live acceptance has two paths, neither part of `pnpm test` or CI:
   [`packages/plugin-codex-subagent/test/live-acceptance.manual.ts`](../packages/plugin-codex-subagent/test/live-acceptance.manual.ts),
   run with `pnpm exec vitest run --config scripts/manual/vitest.config.ts`. It drives the shipped
   external provider and status tool against the real bundled binary with the owner's login, plus a
-  signed-out case on an isolated `CODEX_HOME`. It records the adapter-level turn, usage,
-  authentication, and abort behavior.
+  signed-out case on an isolated `CODEX_HOME`. It records the adapter-level turn, thread reuse, and
+  authentication; abort and usage checks live in the package unit tests.
 - The host acceptance [`scripts/manual/accept-codex-route.mjs`](../scripts/manual/accept-codex-route.mjs),
   run with `node scripts/manual/accept-codex-route.mjs`. It creates a throwaway `DSH_HOME`, installs
   the built `@dsh-setup/plugin-codex-subagent` package into a profile from the shipped `headless`
