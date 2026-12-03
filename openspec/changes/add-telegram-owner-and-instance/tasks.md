@@ -47,7 +47,7 @@ older host that does not.
 
 ## 5. Verification and generated output — `packages/plugin-telegram/lib/**`, `packages/plugin-telegram/cordis.patch.yml`, `packages/setup/**`
 
-- [ ] 5.1 Run `pnpm build` and `pnpm gen`, then run `pnpm exec vitest run packages/plugin-telegram/test`, `pnpm typecheck`, and `pnpm lint`; commit the generated plugin output and the vendored setup tree with their sources.
+- [x] 5.1 Run `pnpm build` and `pnpm gen`, then run `pnpm exec vitest run packages/plugin-telegram/test`, `pnpm typecheck`, and `pnpm lint`; commit the generated plugin output and the vendored setup tree with their sources.
 - [ ] 5.2 Run the full `pnpm check` handoff gate, `pnpm gen:check`, `pnpm validate:repo`, `pnpm validate:composition`, and `pnpm validate:installer` on the implementation revision; record the outcome before handing off.
 
 ## Implementation notes (2026-12-03)
@@ -55,3 +55,5 @@ older host that does not.
 Docs surface for the instanceId field: locale/en.json line 4 (market description), docs/telegram.md configuration table (insert after chatId, re-pad to the 138-char Meaning width), packages/plugin-telegram/README.md configuration table (insert after chatId, 121-char width), docs/plugins.md duplicate table, packages/setup/defaults.yml comment, docs/setup-composition.md; generated vendored copies refresh with pnpm gen only. Validation style: silent-normalize then an inert reason with one info line (config.ts:77-116, index.ts:180-183); no ru.json exists for this plugin.
 
 Close note: task 1.1 implementation is in flight on lane-telegram-owner-1; the merge checklist is the two surface reports above.
+
+Gate evidence (lane-telegram-owner-9, HEAD 25f6425d, clean tree): pnpm build 27/8, pnpm gen 844 files, gen:check 844 match with zero drift, vitest packages/plugin-telegram/test 570/570 (43 suites), typecheck clean, lint 0 errors, validate:repo 1886 files no problems, validate:composition and validate:installer ok.
