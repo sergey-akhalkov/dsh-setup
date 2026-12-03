@@ -134,6 +134,12 @@ describe('Telegram assistant formatting', () => {
     )
   })
 
+  it('resolves heading emphasis before wrapping it in bold', () => {
+    expect(formatTelegramHtml('# **alpha')).toBe('<b>**alpha</b>')
+    expect(formatTelegramHtml('# **alpha\nbeta**')).toBe('<b>**alpha</b>\nbeta**')
+    expect(formatTelegramHtml('# **alpha**')).toBe('<b><b>alpha</b></b>')
+  })
+
   it('leaves text within the cap untouched and splits plain text at boundaries', () => {
     const html = '<b>alpha</b> &amp; beta'
     expect(splitFormattedHtml(html, 50)).toEqual([html])

@@ -116,12 +116,10 @@ function protectSpans(text, protect, headings = true) {
         if (headings && text[index] === '#') {
             const heading = headingAt(text, index);
             if (heading !== undefined) {
-                // The body is scanned as inline content so its links and code spans stay
-                // protected and its emphasis is formatted later, while the bold tags
-                // resolve after emphasis so they are not escaped.
-                out.push(protect('<b>'));
-                out.push(protectSpans(heading.content, protect, false));
-                out.push(protect('</b>'));
+                // Emphasis resolves inside the heading line before the bold wrapper, so
+                // an unmatched marker cannot pair with a later line and cross the tags.
+                const inner = protectSpans(heading.content, protect, false);
+                out.push(protect(`<b>${formatEmphasis(inner)}</b>`));
                 index = heading.end;
                 continue;
             }
