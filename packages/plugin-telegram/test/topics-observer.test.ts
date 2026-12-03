@@ -3858,6 +3858,54 @@ describe('owner echo', () => {
   })
 })
 
+describe('dedicated /new topic creation', () => {
+  it('links the created topic and marks the mapping as a /new operation', async () => {
+    const harness = createHarness()
+    harness.sessions.add(new FakeSession('session-a'))
+    harness.titles.titles.set('session-a', 'Created')
+    await expect(harness.topics.ensureNew('session-a')).resolves.toBe('active')
+    const record = harness.state.state.topics['session-a']
+    expect(record?.threadId).toBe(10)
+    expect(record?.newOperation).toBe(true)
+    expect(harness.telegram.topics).toHaveLength(1)
+  })
+
+  it('marks an unknown outcome owner-recovery-only without a generic failure notice', async () => {
+    const harness = createHarness()
+    harness.sessions.add(new FakeSession('session-a'))
+    harness.telegram.createErrors.push(new TelegramError('unknown-creation', 'lost response'))
+    await expect(harness.topics.ensureNew('session-a')).resolves.toBe('unknown')
+    const record = harness.state.state.topics['session-a']
+    expect(record?.status).toBe('failed')
+    expect(record?.lastAttempt).toBe('unknown')
+    expect(record?.newOperation).toBe(true)
+    expect(
+      harness.telegram.sent.some((message) => message.text.includes('Topic creation for')),
+    ).toBe(false)
+    // No automatic retry at startup or after connectivity recovers.
+    await harness.topics.runRecordedRetries()
+    expect(harness.telegram.createAttempts).toBe(1)
+  })
+
+  it('never retries a restored creating record that belongs to /new', async () => {
+    const harness = createHarness()
+    harness.sessions.add(new FakeSession('session-a'))
+    await harness.topics.ensure('session-a', 'Ordinary')
+    harness.state.save((state) => {
+      const record = state.topics['session-a']
+      if (record === undefined) return
+      record.threadId = null
+      record.status = 'creating'
+      record.newOperation = true
+      record.retryConsumed = false
+      record.lastAttempt = undefined
+    })
+    await harness.topics.runRecordedRetries()
+    expect(harness.telegram.createAttempts).toBe(1)
+    expect(harness.state.state.topics['session-a']?.status).toBe('failed')
+  })
+})
+
 /** Poll a condition with real time; the observer queues are microtask-driven. */
 async function waitFor(check: () => boolean, timeoutMs = 1500): Promise<void> {
   const start = Date.now()

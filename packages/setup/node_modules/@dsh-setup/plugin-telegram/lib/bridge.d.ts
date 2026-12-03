@@ -133,6 +133,38 @@ export declare class Bridge {
      */
     private settleArchivedPrompt;
     /**
+     * Run one staged `/new` command. It settles skipped or delivered itself (the
+     * command path would always record delivered); `false` stops the drain.
+     */
+    private runStagedNew;
+    /** The create, topic, admission, and confirmation phases of one `/new`. */
+    private executeNew;
+    private readNewEntry;
+    /** Replace one staged entry's stored fields atomically; the writer rolls back on failure. */
+    private updateNewEntry;
+    private setNewArgs;
+    private clearNewArg;
+    /**
+     * Phase 1: create the session with no requested id and record the returned
+     * identity before any topic or prompt. An attempted create with no recorded
+     * response is terminal recovery, never a second create.
+     */
+    private createNewSession;
+    /**
+     * Phase 2: create and link the topic. The operation and its answered/unknown
+     * state are durable before the call; an unknown outcome is owner recovery.
+     */
+    private createNewTopic;
+    /** Phase 3: verify durable admission before ever prompting the idea again. */
+    private admitNewIdea;
+    /**
+     * Phase 4: the confirmation is tracked apart from admission. The claim is
+     * durable before the send; a claim without an outcome is never resent.
+     */
+    private confirmNew;
+    /** Queue one durable terminal `/new` notice; a replay never queues a second. */
+    private notifyNewOnce;
+    /**
      * Durable admission evidence for one journal entry. A live session with the
      * request in its log must also flush; a cold stored log read by the session
      * query service is already durable.

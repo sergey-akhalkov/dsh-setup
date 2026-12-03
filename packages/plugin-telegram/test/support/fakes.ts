@@ -96,6 +96,8 @@ export class FakeTelegram {
   editErrors: Error[] = []
   editTopicErrors: Error[] = []
   createErrors: Error[] = []
+  /** A topic Telegram creates but whose response is lost: create, then reject. */
+  createLostResponseErrors: Error[] = []
   createAttempts = 0
   sendAttempts = 0
   pollAttempts = 0
@@ -219,6 +221,14 @@ export class FakeTelegram {
     name: string,
   ): Promise<{ message_thread_id: number; name: string }> {
     this.createAttempts += 1
+    const lost = this.createLostResponseErrors.shift()
+    if (lost !== undefined) {
+      // The remote created the topic; only the answer to this host was lost.
+      const threadId = this.nextThreadId++
+      this.topics.push({ chatId, threadId, name })
+      this.trace.push({ kind: 'create', name, threadId, at: this.now() })
+      return Promise.reject(lost)
+    }
     const error = this.createErrors.shift()
     if (error !== undefined) return Promise.reject(error)
     const threadId = this.nextThreadId++
@@ -385,6 +395,30 @@ export class FakeController implements SessionControllerLike {
   dedupePrompts = false
   readonly cancelled: string[] = []
   readonly agents = new Map<string, AgentLike>()
+  /** Creation requests in order; removing the method models an older host. */
+  create: SessionControllerLike['create'] = async (request) => {
+    this.createRequests.push(request ?? {})
+    const error = this.createErrors.shift()
+    if (error !== undefined) throw error
+    const sessionId = `created-${String(this.nextCreatedId)}`
+    this.nextCreatedId += 1
+    this.items.push({ sessionId })
+    this.onCreate?.(sessionId)
+    if (this.loseCreateResponse > 0) {
+      // The Host created the session under an identity this bridge never saw.
+      this.loseCreateResponse -= 1
+      throw { code: 'network', message: 'session create response lost' }
+    }
+    return { sessionId }
+  }
+  readonly createRequests: NonNullable<
+    Parameters<NonNullable<SessionControllerLike['create']>>[0]
+  >[] = []
+  createErrors: unknown[] = []
+  /** Number of creations whose response is lost after remote success. */
+  loseCreateResponse = 0
+  nextCreatedId = 1
+  onCreate: ((sessionId: string) => void) | undefined
 
   async list(): Promise<{ readonly items: readonly SessionSummaryLike[] }> {
     return { items: this.items }
@@ -451,6 +485,8 @@ export class FakeUserQuestions implements UserQuestionsLike {
 /** Reads a cold stored session log; a missing entry reads as an empty session. */
 export class FakeSessionQuery implements SessionQueryLike {
   readonly cold = new Map<string, FakeSession>()
+  /** Sessions reported as definitively missing instead of empty. */
+  readonly missing = new Set<string>()
 
   add(session: FakeSession): FakeSession {
     this.cold.set(session.id, session)
@@ -462,6 +498,9 @@ export class FakeSessionQuery implements SessionQueryLike {
     read: (session: SessionLike) => T,
     _signal?: AbortSignal,
   ): Promise<T> {
+    if (this.missing.has(sessionId)) {
+      throw { code: 'SESSION_QUERY_SESSION_NOT_FOUND', message: 'not found' }
+    }
     return read(this.cold.get(sessionId) ?? new FakeSession(sessionId))
   }
 }
@@ -600,6 +639,10 @@ export function createHarness(
   })
   const sessions = new FakeSessions()
   const controller = new FakeController()
+  // A created session is immediately live and flushable, as the real store is.
+  controller.onCreate = (sessionId) => {
+    sessions.add(new FakeSession(sessionId))
+  }
   const userQuestions = new FakeUserQuestions()
   const gateway = new FakeGateway()
   const workspace = new FakeWorkspace()

@@ -39,6 +39,8 @@ export interface TopicRecord {
     lastAttempt?: 'rate-limited' | 'unknown';
     /** The marker a cold selection asked for, kept across a recorded retry. */
     desiredState?: 'working' | 'idle';
+    /** A topic created for one `/new` operation: its automatic creation retry is suppressed. */
+    newOperation?: boolean;
 }
 /** One journaled update action. Prompts carry the exact text and target. */
 export interface InboxEntry {
@@ -64,6 +66,12 @@ export interface InboxEntry {
     outcome?: 'delivered' | 'skipped' | 'invalid' | 'failed';
     notice?: string;
 }
+/**
+ * Whether a staged entry already carries an admitted idea that must be reconciled
+ * like a prompt: a `/new` command counts once its returned session id and the
+ * idea's request identity are recorded.
+ */
+export declare function isPromptBearing(entry: InboxEntry): boolean;
 /** One serialized question of a pending call. */
 export interface QuestionRecordItem {
     readonly id: string;

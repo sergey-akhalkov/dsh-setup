@@ -18,6 +18,11 @@ export declare class TopicExcludedError extends Error {
 export declare const TOPIC_NAME_LIMIT = 128;
 /** The three topic states shown by the name marker. */
 export type TopicState = 'working' | 'idle' | 'archived';
+/**
+ * The outcome of the one topic a `/new` command creates. `unknown` is owner
+ * recovery: the remote may hold a topic this bridge never linked.
+ */
+export type NewTopicOutcome = 'active' | 'failed' | 'unknown' | 'retry';
 /** One formatter owns every topic name: room for the state icon, then the title. */
 export declare function topicName(title: string, state: TopicState, sessionId?: string): string;
 /** The subset of the client a topic needs. */
@@ -70,6 +75,13 @@ export declare class TopicManager {
     ensure(sessionId: string, title?: string, 
     /** The marker for a freshly created topic (a cold selected idle session). */
     state?: 'working' | 'idle'): Promise<TopicRecord | undefined>;
+    /**
+     * Create the topic of one `/new` session. The operation identity is persisted
+     * before the call and its automatic creation retry is suppressed: an unknown
+     * outcome marks the mapping owner-recovery-only instead of retrying, and a
+     * definite failure keeps the predecessor's one generic notice.
+     */
+    ensureNew(sessionId: string): Promise<NewTopicOutcome>;
     /** Run the one recorded automatic retry at startup or after connectivity recovers. */
     runRecordedRetries(): Promise<void>;
     /** Retire a pending creation that policy (child session) forbids. */
@@ -110,6 +122,14 @@ export declare class TopicManager {
     private startCreating;
     private create;
     private rememberCreating;
+    /** Mark a `/new` mapping owner-recovery-only without the generic failure notice. */
+    private failDedicated;
+    /**
+     * Drop a `/new` mapping whose creation call never left this host (closed gate,
+     * 403, or 429). A failed write keeps the record, which a replay treats as an
+     * unknown outcome instead of silently creating a second topic.
+     */
+    private discardDedicated;
     /** Persist the last definite creation outcome (never the unknown budget itself). */
     private recordAttempt;
     /** Give a blocked attempt's one-shot retry back; a failed write keeps it consumed. */

@@ -53,6 +53,8 @@ export interface TopicRecord {
   lastAttempt?: 'rate-limited' | 'unknown'
   /** The marker a cold selection asked for, kept across a recorded retry. */
   desiredState?: 'working' | 'idle'
+  /** A topic created for one `/new` operation: its automatic creation retry is suppressed. */
+  newOperation?: boolean
 }
 
 /** One journaled update action. Prompts carry the exact text and target. */
@@ -78,6 +80,21 @@ export interface InboxEntry {
   args?: Readonly<Record<string, string | number>>
   outcome?: 'delivered' | 'skipped' | 'invalid' | 'failed'
   notice?: string
+}
+
+/**
+ * Whether a staged entry already carries an admitted idea that must be reconciled
+ * like a prompt: a `/new` command counts once its returned session id and the
+ * idea's request identity are recorded.
+ */
+export function isPromptBearing(entry: InboxEntry): boolean {
+  return (
+    entry.kind === 'prompt' ||
+    (entry.kind === 'command' &&
+      entry.command === 'new' &&
+      entry.sessionId !== undefined &&
+      entry.requestId !== undefined)
+  )
 }
 
 /** One serialized question of a pending call. */
@@ -287,6 +304,7 @@ function readTopic(value: unknown): TopicRecord | undefined {
     ...(value.desiredState === 'working' || value.desiredState === 'idle'
       ? { desiredState: value.desiredState }
       : {}),
+    ...(value.newOperation === true ? { newOperation: true } : {}),
   }
 }
 
@@ -299,6 +317,7 @@ const COMMANDS = new Set([
   'select',
   'retry',
   'reply',
+  'new',
 ])
 const OUTCOMES = new Set(['delivered', 'skipped', 'invalid', 'failed'])
 
@@ -602,7 +621,7 @@ export function parseState(raw: unknown): BridgeState {
   let delivered = 0
   let skipped = 0
   for (const entry of [...state.receipts, ...state.inbox]) {
-    if (entry.kind !== 'prompt' || entry.status !== 'settled') continue
+    if (!isPromptBearing(entry) || entry.status !== 'settled') continue
     if (entry.outcome === 'delivered') delivered += 1
     else if (entry.outcome === 'skipped') skipped += 1
   }
@@ -703,7 +722,7 @@ export class StateStore {
   ): Promise<ReadonlyMap<string, 'delivered' | 'skipped'>> {
     const outcomes = new Map<string, 'delivered' | 'skipped'>()
     for (const entry of this.current.inbox) {
-      if (entry.kind !== 'prompt' || entry.status === 'settled') continue
+      if (!isPromptBearing(entry) || entry.status === 'settled') continue
       // Without a reader, the caller still settles every prompt as skipped.
       const outcome = admission === undefined ? 'skipped' : await admission(entry)
       if (outcome !== undefined) outcomes.set(entryKey(entry.stream, entry.updateId), outcome)
@@ -1068,8 +1087,9 @@ export class StateStore {
       target.status = 'settled'
       target.outcome = outcome
       if (notice !== undefined) target.notice = notice
-      // Transition totals survive the rolling receipt history.
-      if (firstSettlement && target.kind === 'prompt') {
+      // Transition totals survive the rolling receipt history; a prompt-bearing
+      // `/new` idea counts exactly like a prompt.
+      if (firstSettlement && isPromptBearing(target)) {
         if (outcome === 'delivered') state.deliveredSinceBind += 1
         else if (outcome === 'skipped') state.skippedSinceBind += 1
       }
@@ -1179,7 +1199,7 @@ export class StateStore {
       skipped += state.pendingRebindReport?.skipped ?? 0
       const kept: InboxEntry[] = []
       for (const entry of state.inbox) {
-        if (entry.kind !== 'prompt' || entry.status === 'settled') continue
+        if (!isPromptBearing(entry) || entry.status === 'settled') continue
         const outcome = outcomes.get(entryKey(entry.stream, entry.updateId))
         // Never drop a prompt whose durable receipt cannot be read.
         if (outcome === undefined) {
@@ -1256,7 +1276,7 @@ export class StateStore {
           kept.push(entry)
           continue
         }
-        if (entry.kind !== 'prompt' || entry.status === 'settled') continue
+        if (!isPromptBearing(entry) || entry.status === 'settled') continue
         const outcome = outcomes.get(entryKey(entry.stream, entry.updateId))
         if (outcome === 'delivered') delivered += 1
         else skipped += 1

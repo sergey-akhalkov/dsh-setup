@@ -6,7 +6,9 @@ import { defaultStatePath, MAX_TIMER_MS, resolveConfig } from '../src/host/confi
 import { UPDATE_RETENTION_MS } from '../src/host/poll.js'
 import {
   defaultState,
+  entryKey,
   type InboxEntry,
+  isPromptBearing,
   MAX_ARCHIVED_TOPICS,
   parseState,
   StateStore,
@@ -1168,5 +1170,97 @@ describe('durable bridge state', () => {
     })
     expect(parsed.deliveredSinceBind).toBe(1)
     expect(parsed.skippedSinceBind).toBe(1)
+  })
+})
+
+describe('staged /new operation state', () => {
+  function newCommand(overrides: Partial<InboxEntry> = {}): InboxEntry {
+    return {
+      stream: 0,
+      updateId: 4,
+      offset: 5,
+      kind: 'command',
+      command: 'new',
+      addresseeValidated: true,
+      status: 'staged',
+      createdAt: 0,
+      text: 'Build the parser\nwith tests',
+      sessionId: 'created-1',
+      requestId: 'telegram-new-900-0-4',
+      args: {
+        creation: 'created',
+        topic: 'failed',
+        admission: 'delivered',
+        confirmation: 'claimed',
+        notice: 1,
+      },
+      ...overrides,
+    }
+  }
+
+  it('reloads the command, its idea, identity, and phase flags', () => {
+    const path = tempPath()
+    const store = new StateStore(path)
+    store.stage([newCommand()])
+    const reloaded = new StateStore(path)
+    const entry = reloaded.state.inbox[0]
+    expect(entry?.command).toBe('new')
+    expect(entry?.text).toBe('Build the parser\nwith tests')
+    expect(entry?.sessionId).toBe('created-1')
+    expect(entry?.requestId).toBe('telegram-new-900-0-4')
+    expect(entry?.args).toEqual({
+      creation: 'created',
+      topic: 'failed',
+      admission: 'delivered',
+      confirmation: 'claimed',
+      notice: 1,
+    })
+  })
+
+  it('reloads the dedicated-topic marker that suppresses the automatic retry', () => {
+    const path = tempPath()
+    const store = new StateStore(path)
+    store.save((state) => {
+      state.topics['created-1'] = {
+        sessionId: 'created-1',
+        threadId: null,
+        title: 'Untitled',
+        status: 'failed',
+        retryConsumed: false,
+        replacements: 0,
+        archived: false,
+        messageId: null,
+        createdAt: 0,
+        updatedAt: 0,
+        lastAttempt: 'unknown',
+        newOperation: true,
+      }
+    })
+    const record = new StateStore(path).state.topics['created-1']
+    expect(record?.newOperation).toBe(true)
+    expect(record?.lastAttempt).toBe('unknown')
+  })
+
+  it('counts a prompt-bearing /new like a prompt in settlements and rebind reports', () => {
+    const store = new StateStore(tempPath())
+    store.stage([newCommand()])
+    const staged = store.state.inbox[0]
+    expect(staged).toBeDefined()
+    if (staged === undefined) return
+    expect(isPromptBearing(staged)).toBe(true)
+    expect(isPromptBearing({ ...staged, sessionId: undefined })).toBe(false)
+    store.settle(staged, 'delivered')
+    expect(store.state.deliveredSinceBind).toBe(1)
+
+    const second = new StateStore(tempPath())
+    second.stage([newCommand({ updateId: 8, offset: 9 })])
+    const report = second.settleForRebind(new Map([[entryKey(0, 8), 'delivered']]))
+    expect(report).toEqual({ delivered: 1, skipped: 0 })
+    expect(second.state.inbox).toEqual([])
+
+    const third = new StateStore(tempPath())
+    third.stage([newCommand({ updateId: 9, offset: 10 })])
+    const skipped = third.settleForRebind(new Map([[entryKey(0, 9), 'skipped']]))
+    expect(skipped).toEqual({ delivered: 0, skipped: 1 })
   })
 })

@@ -3,7 +3,7 @@
  * a DSH session id, admit through the controller, require a true flush, and
  * classify terminal versus retryable refusals.
  */
-import type { InboxEntry } from './state.js'
+import { type InboxEntry, isPromptBearing } from './state.js'
 import type { SessionControllerLike, SessionsLike } from './surfaces.js'
 
 /** The result of trying one journaled prompt. */
@@ -73,7 +73,7 @@ export class Journal {
   /** Try one staged prompt. It never mutates state; the caller settles the entry. */
   async admit(entry: InboxEntry): Promise<AdmissionResult> {
     if (
-      entry.kind !== 'prompt' ||
+      !isPromptBearing(entry) ||
       entry.sessionId === undefined ||
       entry.requestId === undefined ||
       !isValidPromptText(entry.text)

@@ -84,6 +84,48 @@ export class TopicManager {
         this.rememberCreating(sessionId, resolvedTitle, state);
         return await this.startCreating(sessionId, chatId, false);
     }
+    /**
+     * Create the topic of one `/new` session. The operation identity is persisted
+     * before the call and its automatic creation retry is suppressed: an unknown
+     * outcome marks the mapping owner-recovery-only instead of retrying, and a
+     * definite failure keeps the predecessor's one generic notice.
+     */
+    async ensureNew(sessionId) {
+        if (this.options.isRoot?.(sessionId) === false)
+            return 'failed';
+        if (this.isArchived(sessionId))
+            return 'failed';
+        const existing = this.record(sessionId);
+        if (existing !== undefined) {
+            if (existing.status === 'active' && existing.threadId !== null)
+                return 'active';
+            if (existing.archived)
+                return 'failed';
+            if (existing.status === 'creating') {
+                // The request may have reached Telegram before the previous host exited.
+                this.failDedicated(sessionId, 'dedicated topic creation outcome unknown');
+                return 'unknown';
+            }
+            return existing.lastAttempt === 'unknown' ? 'unknown' : 'failed';
+        }
+        if (this.options.canAct?.() === false)
+            return 'retry';
+        const chatId = this.options.chatId();
+        if (chatId === undefined)
+            return 'retry';
+        this.rememberCreating(sessionId, this.resolveTitle(sessionId), 'working', true);
+        await this.startCreating(sessionId, chatId, false);
+        const current = this.record(sessionId);
+        // A blocked attempt (gate, 403, 429) discards its record so a later pass may
+        // try again: nothing reached Telegram, so this is not a second topic.
+        if (current === undefined)
+            return 'retry';
+        if (current.status === 'active' && current.threadId !== null)
+            return 'active';
+        if (current.lastAttempt === 'unknown' || current.status === 'creating')
+            return 'unknown';
+        return 'failed';
+    }
     /** Run the one recorded automatic retry at startup or after connectivity recovers. */
     async runRecordedRetries() {
         if (this.options.canAct?.() === false)
@@ -99,6 +141,11 @@ export class TopicManager {
             // The recorded retry must obey the same root-session policy as a new topic.
             if (this.options.isRoot?.(topic.sessionId) === false) {
                 this.retireIneligible(topic.sessionId);
+                continue;
+            }
+            // A `/new` topic is exempt from the automatic retry: its operation decides.
+            if (topic.newOperation === true) {
+                this.failDedicated(topic.sessionId, 'dedicated topic creation outcome unknown');
                 continue;
             }
             // A creation already in flight must not consume the recorded retry.
@@ -442,6 +489,9 @@ export class TopicManager {
         const record = this.record(sessionId);
         if (record === undefined)
             return undefined;
+        // A `/new` topic is exempt from the recorded one-retry rule: an unknown
+        // outcome is owner recovery, and a blocked attempt never reached Telegram.
+        const dedicated = record.newOperation === true;
         // The binding generation captures a bind, rebind, gate, or owner transition.
         const generation = this.options.state.deliveryEpoch();
         let updated;
@@ -459,7 +509,9 @@ export class TopicManager {
                 this.options.chatId() !== chatId ||
                 this.options.state.deliveryEpoch() !== generation) {
                 // Nothing reached Telegram: the one recorded retry stays available.
-                if (recordedRetry)
+                if (dedicated)
+                    this.discardDedicated(sessionId);
+                else if (recordedRetry)
                     this.restoreRetryAllowance(sessionId);
                 return undefined;
             }
@@ -495,13 +547,17 @@ export class TopicManager {
             const code = error.code;
             if (code === 'suspended') {
                 // A closed gate during the slot wait is retryable, never an outage.
-                if (recordedRetry)
+                if (dedicated)
+                    this.discardDedicated(sessionId);
+                else if (recordedRetry)
                     this.restoreRetryAllowance(sessionId);
                 return undefined;
             }
             if (code === 'forbidden') {
                 this.options.onForbidden?.();
                 this.options.warn?.(`topic creation forbidden for session ${sessionId.slice(0, 8)}`);
+                if (dedicated)
+                    this.discardDedicated(sessionId);
                 return undefined;
             }
             if (code === 'rate-limited') {
@@ -509,12 +565,19 @@ export class TopicManager {
                 // restore the retry allowance the attempt had consumed.
                 this.options.outbox.deferGroup(error.retryAfterMs ?? 1000);
                 this.recordAttempt(sessionId, 'rate-limited');
-                if (recordedRetry)
+                if (dedicated)
+                    this.discardDedicated(sessionId);
+                else if (recordedRetry)
                     this.restoreRetryAllowance(sessionId);
                 return undefined;
             }
             if (code === 'unknown-creation') {
                 this.recordAttempt(sessionId, 'unknown');
+                if (dedicated) {
+                    // The operation, not the automatic retry, owns an unknown `/new` topic.
+                    this.failDedicated(sessionId, 'dedicated topic creation outcome unknown');
+                    return undefined;
+                }
                 // One genuinely lost response may be recovered once; a second unknown
                 // outcome (or a retry after a crash) fails closed for panel recovery.
                 const current = this.record(sessionId);
@@ -554,7 +617,7 @@ export class TopicManager {
         }
         return updated;
     }
-    rememberCreating(sessionId, title, state = 'working') {
+    rememberCreating(sessionId, title, state = 'working', dedicated = false) {
         this.options.state.save((targetState) => {
             targetState.topics[sessionId] = {
                 sessionId,
@@ -566,10 +629,44 @@ export class TopicManager {
                 archived: false,
                 messageId: null,
                 desiredState: state,
+                ...(dedicated ? { newOperation: true } : {}),
                 createdAt: this.now(),
                 updatedAt: this.now(),
             };
         });
+    }
+    /** Mark a `/new` mapping owner-recovery-only without the generic failure notice. */
+    failDedicated(sessionId, reason) {
+        try {
+            this.options.state.save((state) => {
+                const record = state.topics[sessionId];
+                if (record === undefined)
+                    return;
+                record.status = 'failed';
+                record.lastAttempt = 'unknown';
+                record.lastError = reason;
+                record.updatedAt = this.now();
+            });
+            this.options.warn?.(`session ${sessionId.slice(0, 8)}: ${reason}; owner recovery required`);
+        }
+        catch {
+            // The record stays `creating`; a later replay resolves it as owner recovery.
+        }
+    }
+    /**
+     * Drop a `/new` mapping whose creation call never left this host (closed gate,
+     * 403, or 429). A failed write keeps the record, which a replay treats as an
+     * unknown outcome instead of silently creating a second topic.
+     */
+    discardDedicated(sessionId) {
+        try {
+            this.options.state.save((state) => {
+                delete state.topics[sessionId];
+            });
+        }
+        catch {
+            // Conservative: the restored `creating` record becomes owner recovery.
+        }
     }
     /** Persist the last definite creation outcome (never the unknown budget itself). */
     recordAttempt(sessionId, attempt) {

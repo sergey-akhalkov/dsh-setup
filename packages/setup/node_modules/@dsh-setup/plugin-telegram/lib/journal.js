@@ -1,3 +1,9 @@
+/**
+ * Journaled prompt admission: validate before journaling, resolve the thread to
+ * a DSH session id, admit through the controller, require a true flush, and
+ * classify terminal versus retryable refusals.
+ */
+import { isPromptBearing } from './state.js';
 /** Prompt text validation used before journaling and again before admission. */
 export function isValidPromptText(text) {
     // Count Unicode code points, matching Telegram's character accounting.
@@ -41,7 +47,7 @@ export class Journal {
     }
     /** Try one staged prompt. It never mutates state; the caller settles the entry. */
     async admit(entry) {
-        if (entry.kind !== 'prompt' ||
+        if (!isPromptBearing(entry) ||
             entry.sessionId === undefined ||
             entry.requestId === undefined ||
             !isValidPromptText(entry.text)) {

@@ -49,6 +49,18 @@ export interface SessionSummaryLike {
     readonly updatedAt?: number;
     readonly projections?: SessionProjectionsLike;
 }
+/** The creation request DSH 0.2.2-rc.5 accepts; the bridge sends no requested id. */
+export interface SessionCreateRequestLike {
+    readonly workspaceId?: string;
+    readonly cwd?: string;
+    readonly sessionId?: string;
+    readonly agentPreset?: string;
+}
+/** The Host's answer to a creation request: the only proof of the identity created. */
+export interface SessionCreateValueLike {
+    readonly sessionId: string;
+    readonly agentPreset?: string;
+}
 /** The subset of the API session controller used here. */
 export interface SessionControllerLike {
     list(request?: unknown): Promise<{
@@ -72,6 +84,8 @@ export interface SessionControllerLike {
     } | {
         readonly error: unknown;
     }>;
+    /** New-conversation entry; absent on a host older than DSH 0.2.2-rc.5. */
+    create?(request: SessionCreateRequestLike): Promise<SessionCreateValueLike>;
 }
 /** The subset of the Session store used here. */
 export interface SessionsLike {

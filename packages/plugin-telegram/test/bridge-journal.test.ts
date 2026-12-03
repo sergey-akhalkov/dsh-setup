@@ -1,4 +1,4 @@
-import { mkdirSync, rmdirSync } from 'node:fs'
+import { mkdirSync, readFileSync, rmdirSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
 import { createAnswerLate } from '../src/host/index.js'
 import {
@@ -7,9 +7,10 @@ import {
   isValidPromptText,
   Journal,
 } from '../src/host/journal.js'
+import { OUTCOME } from '../src/host/outcome.js'
 import { UPDATE_RETENTION_MS } from '../src/host/poll.js'
-import { renderPanel } from '../src/host/router.js'
-import { StateStore, UPDATE_CURSOR_RESET_MS } from '../src/host/state.js'
+import { parseNewIdea, renderPanel } from '../src/host/router.js'
+import { type InboxEntry, StateStore, UPDATE_CURSOR_RESET_MS } from '../src/host/state.js'
 import { questionStateFrom, requestInEvents } from '../src/host/surfaces.js'
 import { TelegramError } from '../src/host/telegram-client.js'
 import {
@@ -23,9 +24,11 @@ import {
   type Harness,
   memberUpdate,
   messageUpdate,
+  networkError,
   questionReply,
   turnEnd,
   turnStart,
+  userPrompt,
 } from './support/fakes.js'
 
 async function readyTopic(
@@ -3209,5 +3212,507 @@ describe('additional security regressions', () => {
       true,
     )
     expect(harness.userQuestions.answers).toHaveLength(0)
+  })
+})
+
+describe('new session from Telegram', () => {
+  async function started(): Promise<Harness> {
+    const harness = createHarness()
+    await harness.bridge.start()
+    return harness
+  }
+
+  /** One General-topic message containing the fragment (no thread is General). */
+  function generalNotice(harness: Harness, fragment: string): { threadId?: number } | undefined {
+    return harness.telegram.sent.find(
+      (message) => message.threadId === undefined && message.text.includes(fragment),
+    )
+  }
+
+  function topicThreadId(harness: Harness, sessionId: string): number {
+    const threadId = harness.state.state.topics[sessionId]?.threadId
+    if (threadId === null || threadId === undefined) throw new Error('topic is not linked')
+    return threadId
+  }
+
+  function stagedNew(updateId: number, overrides: Partial<InboxEntry> = {}): InboxEntry {
+    return {
+      stream: 0,
+      updateId,
+      offset: updateId + 1,
+      kind: 'command',
+      command: 'new',
+      addresseeValidated: true,
+      status: 'staged',
+      createdAt: 0,
+      text: 'Build the parser',
+      ...overrides,
+    }
+  }
+
+  it('parses /new and keeps a multi-line idea raw', () => {
+    expect(parseNewIdea('/new Build\nwith tests')?.idea).toBe('Build\nwith tests')
+    expect(parseNewIdea('/new@test_bot idea')?.idea).toBe('idea')
+    expect(parseNewIdea('/new@other_bot idea')?.addressee).toBe('other_bot')
+    expect(parseNewIdea('/new')).toEqual({ idea: '' })
+    expect(parseNewIdea('/newer idea')).toBeUndefined()
+    expect(parseNewIdea('/sessions')).toBeUndefined()
+  })
+
+  it('creates, links, admits, confirms, lists, and never echoes the idea', async () => {
+    const harness = await started()
+    await harness.bridge.handleUpdates([
+      messageUpdate(1, { text: '/new Build the parser\nwith tests', chatId: harness.chatId }),
+    ])
+    // No requested id: the create request is the bare default request.
+    expect(harness.controller.createRequests).toEqual([{}])
+    const created = harness.state.state.receipts.find((entry) => entry.updateId === 1)
+    expect(created?.sessionId).toBe('created-1')
+    expect(created?.requestId).toBe('telegram-new-900-0-1')
+    expect(created?.outcome).toBe('delivered')
+    expect(harness.controller.prompts).toEqual([
+      {
+        requestId: 'telegram-new-900-0-1',
+        sessionId: 'created-1',
+        text: 'Build the parser\nwith tests',
+      },
+    ])
+    const threadId = topicThreadId(harness, 'created-1')
+    // The returned identity is used verbatim for the topic's session.
+    expect(harness.telegram.topics).toHaveLength(1)
+    const confirmation = harness.telegram.sent.find(
+      (message) => message.text === OUTCOME.newConfirmed,
+    )
+    expect(confirmation?.threadId).toBe(threadId)
+    // The created session is an ordinary root session in the picker.
+    await harness.bridge.handleUpdates([
+      messageUpdate(2, { text: '/sessions', chatId: harness.chatId }),
+    ])
+    const panel = harness.telegram.sent.find((message) => message.keyboard !== undefined)
+    expect(
+      panel?.keyboard?.some((row) =>
+        row.some((button) => button.callback_data === 'sel:created-1'),
+      ),
+    ).toBe(true)
+    // A direct user message carrying the bridge's request id is the idea: no echo.
+    const session = harness.sessions.get('created-1')
+    session?.push(userPrompt('Build the parser', 5, { rpcId: 'telegram-new-900-0-1' }))
+    const ideaEvent = session?.snapshotEvents().at(-1)
+    if (session !== undefined && ideaEvent !== undefined)
+      harness.observer.observe(session, ideaEvent)
+    expect(harness.telegram.sent.some((message) => message.text.includes('You:'))).toBe(false)
+  })
+
+  it('answers an empty /new with one usage notice and creates nothing', async () => {
+    const harness = await started()
+    await harness.bridge.handleUpdates([
+      messageUpdate(1, { text: '/new   ', chatId: harness.chatId }),
+    ])
+    expect(harness.controller.createRequests).toEqual([])
+    expect(generalNotice(harness, OUTCOME.newUsage)).toBeDefined()
+    expect(harness.telegram.topics).toEqual([])
+  })
+
+  it('refuses /new inside a session topic and points at the General topic', async () => {
+    const harness = await started()
+    const threadId = await readyTopic(harness)
+    await harness.bridge.handleUpdates([
+      messageUpdate(1, { text: '/new Build the parser', threadId, chatId: harness.chatId }),
+    ])
+    expect(harness.controller.createRequests).toEqual([])
+    expect(harness.telegram.lastTo(threadId)?.text).toBe(OUTCOME.newGeneralOnly)
+    expect(harness.controller.prompts).toEqual([])
+  })
+
+  it('refuses honestly when the host has no sessionController.create', async () => {
+    const harness = await started()
+    harness.controller.create = undefined
+    await harness.bridge.handleUpdates([
+      messageUpdate(1, { text: '/new Build the parser', chatId: harness.chatId }),
+    ])
+    expect(harness.telegram.topics).toEqual([])
+    expect(generalNotice(harness, 'sessionController.create')).toBeDefined()
+    expect(harness.controller.prompts).toEqual([])
+  })
+
+  it('records a definite create rejection as failed and settles with one notice', async () => {
+    const harness = await started()
+    harness.controller.createErrors.push(new Error('invalid request'))
+    await harness.bridge.handleUpdates([
+      messageUpdate(1, { text: '/new Build the parser', chatId: harness.chatId }),
+    ])
+    expect(harness.controller.createRequests).toHaveLength(1)
+    expect(generalNotice(harness, OUTCOME.newCreateFailed)).toBeDefined()
+    expect(harness.telegram.topics).toEqual([])
+    expect(harness.controller.prompts).toEqual([])
+    expect(harness.state.state.receipts.find((entry) => entry.updateId === 1)?.outcome).toBe(
+      'skipped',
+    )
+  })
+
+  it('treats a create whose response was lost after remote success as terminal', async () => {
+    const harness = await started()
+    harness.controller.loseCreateResponse = 1
+    await harness.bridge.handleUpdates([
+      messageUpdate(1, { text: '/new Build the parser', chatId: harness.chatId }),
+    ])
+    // The Host created a session the bridge never saw; nothing else happened.
+    expect(harness.controller.createRequests).toHaveLength(1)
+    expect(harness.sessions.get('created-1')).toBeDefined()
+    expect(harness.telegram.topics).toEqual([])
+    expect(harness.controller.prompts).toEqual([])
+    expect(generalNotice(harness, OUTCOME.newCreateRecovery)).toBeDefined()
+    await harness.bridge.drain()
+    await harness.topics.runRecordedRetries()
+    expect(harness.controller.createRequests).toHaveLength(1)
+  })
+
+  it('treats a restored attempted create as terminal without a second create', async () => {
+    const first = createHarness()
+    await first.bridge.start()
+    first.state.stage([stagedNew(5, { args: { creation: 'attempted' } })])
+    first.bridge.stop()
+    const raw = JSON.parse(readFileSync(first.path, 'utf8')) as Record<string, unknown>
+    const second = createHarness({ rawState: raw })
+    await second.bridge.start()
+    expect(second.controller.createRequests).toEqual([])
+    expect(second.telegram.topics).toEqual([])
+    expect(generalNotice(second, OUTCOME.newCreateRecovery)).toBeDefined()
+    expect(second.state.state.inbox).toEqual([])
+    // The terminal state is durable: another restart still creates nothing.
+    const third = createHarness({ rawState: JSON.parse(readFileSync(second.path, 'utf8')) })
+    await third.bridge.start()
+    expect(third.controller.createRequests).toEqual([])
+  })
+
+  it('stops before topic and prompt when the returned identity cannot persist', async () => {
+    const harness = await started()
+    harness.controller.onCreate = () => {
+      mkdirSync(`${harness.path}.tmp`)
+    }
+    try {
+      await harness.bridge.handleUpdates([
+        messageUpdate(1, { text: '/new Build the parser', chatId: harness.chatId }),
+      ])
+    } finally {
+      rmdirSync(`${harness.path}.tmp`)
+    }
+    expect(harness.controller.createRequests).toHaveLength(1)
+    expect(harness.telegram.topics).toEqual([])
+    expect(harness.controller.prompts).toEqual([])
+    // The retry cannot know the returned id: it becomes terminal recovery.
+    await harness.bridge.drain()
+    expect(harness.controller.createRequests).toHaveLength(1)
+    expect(harness.telegram.topics).toEqual([])
+    expect(harness.controller.prompts).toEqual([])
+    expect(generalNotice(harness, OUTCOME.newCreateRecovery)).toBeDefined()
+  })
+
+  it('keeps the created session when the topic fails definitely', async () => {
+    const harness = await started()
+    harness.telegram.createErrors.push(new TelegramError('bad-request', 'topic rejected'))
+    await harness.bridge.handleUpdates([
+      messageUpdate(1, { text: '/new Build the parser', chatId: harness.chatId }),
+    ])
+    expect(harness.controller.createRequests).toHaveLength(1)
+    expect(harness.controller.prompts).toEqual([])
+    expect(harness.state.state.topics['created-1']?.status).toBe('failed')
+    await waitForCondition(() =>
+      harness.telegram.sent.some((message) => message.text.includes('Topic creation for')),
+    )
+    const notice = harness.telegram.sent.find((message) =>
+      message.text.includes('Topic creation for'),
+    )
+    expect(notice?.threadId).toBeUndefined()
+    expect(harness.telegram.sent.some((message) => message.text === OUTCOME.newConfirmed)).toBe(
+      false,
+    )
+    await harness.topics.runRecordedRetries()
+    expect(harness.telegram.createAttempts).toBe(1)
+  })
+
+  it('never retries a /new topic whose response was lost after remote success', async () => {
+    const harness = await started()
+    harness.telegram.createLostResponseErrors.push(
+      new TelegramError('unknown-creation', 'response lost'),
+    )
+    await harness.bridge.handleUpdates([
+      messageUpdate(1, { text: '/new Build the parser', chatId: harness.chatId }),
+    ])
+    expect(harness.telegram.createAttempts).toBe(1)
+    // Telegram holds the topic the bridge never linked.
+    expect(harness.telegram.topics).toHaveLength(1)
+    expect(harness.state.state.topics['created-1']?.status).toBe('failed')
+    expect(harness.state.state.topics['created-1']?.lastAttempt).toBe('unknown')
+    expect(harness.controller.prompts).toEqual([])
+    expect(generalNotice(harness, OUTCOME.newTopicRecovery)).toBeDefined()
+    expect(
+      harness.telegram.sent.some((message) => message.text.includes('Topic creation for')),
+    ).toBe(false)
+    await harness.bridge.drain()
+    await harness.topics.runRecordedRetries()
+    expect(harness.telegram.createAttempts).toBe(1)
+  })
+
+  it('replays a recorded /new identity and admits the idea once', async () => {
+    const harness = await started()
+    harness.sessions.add(new FakeSession('created-7'))
+    harness.controller.items.push({ sessionId: 'created-7' })
+    harness.state.stage([
+      stagedNew(7, {
+        sessionId: 'created-7',
+        requestId: 'telegram-new-900-0-7',
+        args: { creation: 'created' },
+      }),
+    ])
+    await harness.bridge.drain()
+    expect(harness.controller.createRequests).toEqual([])
+    expect(harness.controller.prompts).toEqual([
+      { requestId: 'telegram-new-900-0-7', sessionId: 'created-7', text: 'Build the parser' },
+    ])
+    const threadId = topicThreadId(harness, 'created-7')
+    expect(
+      harness.telegram.sent.filter(
+        (message) => message.text === OUTCOME.newConfirmed && message.threadId === threadId,
+      ),
+    ).toHaveLength(1)
+    expect(harness.state.state.inbox).toEqual([])
+  })
+
+  it('treats a recorded /new whose stored session is missing as terminal', async () => {
+    const harness = await started()
+    harness.sessionQuery.missing.add('ghost-session')
+    harness.state.stage([
+      stagedNew(7, {
+        sessionId: 'ghost-session',
+        requestId: 'telegram-new-900-0-7',
+        args: { creation: 'created' },
+      }),
+    ])
+    await harness.bridge.drain()
+    expect(harness.controller.prompts).toEqual([])
+    expect(generalNotice(harness, OUTCOME.newMissing)).toBeDefined()
+    expect(harness.state.state.receipts.find((entry) => entry.updateId === 7)?.outcome).toBe(
+      'skipped',
+    )
+  })
+
+  it('replays after admission without prompting again and sends the confirmation once', async () => {
+    const harness = await started()
+    harness.sessions.add(
+      new FakeSession('created-7', {
+        events: [userPrompt('Build the parser', 5, { rpcId: 'telegram-new-900-0-7' })],
+      }),
+    )
+    harness.controller.items.push({ sessionId: 'created-7' })
+    await harness.topics.ensure('created-7', 'Created')
+    const threadId = topicThreadId(harness, 'created-7')
+    harness.state.stage([
+      stagedNew(7, {
+        sessionId: 'created-7',
+        requestId: 'telegram-new-900-0-7',
+        args: { creation: 'created' },
+      }),
+    ])
+    await harness.bridge.drain()
+    expect(harness.controller.prompts).toEqual([])
+    expect(
+      harness.telegram.sent.filter(
+        (message) => message.text === OUTCOME.newConfirmed && message.threadId === threadId,
+      ),
+    ).toHaveLength(1)
+    expect(harness.state.state.inbox).toEqual([])
+  })
+
+  it('does not settle a visible request id whose flush resolves false', async () => {
+    const harness = await started()
+    harness.sessions.add(
+      new FakeSession('created-7', {
+        events: [userPrompt('Build the parser', 5, { rpcId: 'telegram-new-900-0-7' })],
+      }),
+    )
+    harness.controller.items.push({ sessionId: 'created-7' })
+    await harness.topics.ensure('created-7', 'Created')
+    harness.state.stage([
+      stagedNew(7, {
+        sessionId: 'created-7',
+        requestId: 'telegram-new-900-0-7',
+        args: { creation: 'created' },
+      }),
+    ])
+    harness.sessions.flushResult = false
+    await harness.bridge.drain()
+    expect(harness.state.state.inbox.some((entry) => entry.updateId === 7)).toBe(true)
+    expect(harness.controller.prompts).toEqual([])
+    expect(harness.telegram.sent.some((message) => message.text === OUTCOME.newConfirmed)).toBe(
+      false,
+    )
+    harness.sessions.flushResult = true
+    await harness.bridge.drain()
+    expect(harness.state.state.inbox).toEqual([])
+    expect(
+      harness.telegram.sent.filter((message) => message.text === OUTCOME.newConfirmed),
+    ).toHaveLength(1)
+  })
+
+  it('sends the missing confirmation once after a crash before the claim', async () => {
+    const harness = await started()
+    harness.sessions.add(
+      new FakeSession('created-7', {
+        events: [userPrompt('Build the parser', 5, { rpcId: 'telegram-new-900-0-7' })],
+      }),
+    )
+    harness.controller.items.push({ sessionId: 'created-7' })
+    await harness.topics.ensure('created-7', 'Created')
+    harness.state.stage([
+      stagedNew(7, {
+        sessionId: 'created-7',
+        requestId: 'telegram-new-900-0-7',
+        args: { creation: 'created', admission: 'delivered' },
+      }),
+    ])
+    await harness.bridge.drain()
+    expect(harness.controller.prompts).toEqual([])
+    expect(
+      harness.telegram.sent.filter((message) => message.text === OUTCOME.newConfirmed),
+    ).toHaveLength(1)
+    expect(harness.state.state.inbox).toEqual([])
+    await harness.bridge.drain()
+    expect(
+      harness.telegram.sent.filter((message) => message.text === OUTCOME.newConfirmed),
+    ).toHaveLength(1)
+  })
+
+  it('never resends a confirmation that was claimed before a crash', async () => {
+    const harness = await started()
+    harness.sessions.add(new FakeSession('created-7'))
+    harness.controller.items.push({ sessionId: 'created-7' })
+    await harness.topics.ensure('created-7', 'Created')
+    harness.state.stage([
+      stagedNew(7, {
+        sessionId: 'created-7',
+        requestId: 'telegram-new-900-0-7',
+        args: { creation: 'created', admission: 'delivered', confirmation: 'claimed' },
+      }),
+    ])
+    await harness.bridge.drain()
+    expect(harness.telegram.sent.some((message) => message.text === OUTCOME.newConfirmed)).toBe(
+      false,
+    )
+    const receipt = harness.state.state.receipts.find((entry) => entry.updateId === 7)
+    expect(receipt?.outcome).toBe('delivered')
+    expect(receipt?.args?.confirmation).toBe('unknown')
+    expect(harness.state.state.inbox).toEqual([])
+  })
+
+  it('records an unknown confirmation outcome and never resends it', async () => {
+    const harness = await started()
+    harness.telegram.sendErrors.push(networkError())
+    await harness.bridge.handleUpdates([
+      messageUpdate(1, { text: '/new Build the parser', chatId: harness.chatId }),
+    ])
+    expect(harness.controller.prompts).toHaveLength(1)
+    const receipt = harness.state.state.receipts.find((entry) => entry.updateId === 1)
+    expect(receipt?.outcome).toBe('delivered')
+    expect(receipt?.args?.confirmation).toBe('unknown')
+    expect(harness.state.state.inbox).toEqual([])
+    await harness.bridge.drain()
+    expect(harness.telegram.sent.some((message) => message.text === OUTCOME.newConfirmed)).toBe(
+      false,
+    )
+  })
+
+  it('reports a flushed /new idea as delivered across a group change, never re-admitting', async () => {
+    const harness = createHarness({ chatId: -200, boundChatId: -100 })
+    harness.sessions.add(
+      new FakeSession('old-session', {
+        events: [userPrompt('old idea', 5, { rpcId: 'telegram-new-900-0-7' })],
+      }),
+    )
+    harness.controller.items.push({ sessionId: 'old-session' })
+    await harness.bridge.start()
+    harness.state.stage([
+      stagedNew(7, {
+        sessionId: 'old-session',
+        requestId: 'telegram-new-900-0-7',
+        args: { creation: 'created', admission: 'delivered' },
+      }),
+    ])
+    await harness.bridge.handleUpdates([
+      messageUpdate(8, { text: '/start', chatId: harness.chatId }),
+    ])
+    expect(harness.state.state.boundChatId).toBe(-200)
+    expect(harness.controller.prompts).toEqual([])
+    expect(
+      harness.telegram.sent.some((message) => message.text.includes('Delivered: 1, skipped: 0')),
+    ).toBe(true)
+    expect(harness.state.state.inbox).toEqual([])
+  })
+
+  it('settles a flushed /new idea from its receipt when the instance changes', async () => {
+    const raw = {
+      version: 1,
+      botId: 900,
+      ownerId: 42,
+      instanceId: 'instance-b',
+      boundChatId: -100,
+      boundAt: 1,
+      stream: 0,
+      offset: 5,
+      uncommittedOffset: 8,
+      topics: {},
+      questions: {},
+      receipts: [],
+      inbox: [
+        stagedNew(7, {
+          sessionId: 'old-session',
+          requestId: 'telegram-new-900-0-7',
+          args: { creation: 'created', admission: 'delivered' },
+        }),
+      ],
+      deliverySuspended: false,
+    }
+    const harness = createHarness({ rawState: raw })
+    harness.sessions.add(
+      new FakeSession('old-session', {
+        events: [userPrompt('old idea', 5, { rpcId: 'telegram-new-900-0-7' })],
+      }),
+    )
+    harness.controller.items.push({ sessionId: 'old-session' })
+    await harness.bridge.start()
+    expect(harness.state.state.inbox).toEqual([])
+    expect(harness.state.state.pendingRebindReport).toEqual({ delivered: 1, skipped: 0 })
+    expect(harness.controller.prompts).toEqual([])
+    // `/start` names the configured instance and reports the settled outcome once.
+    await harness.bridge.handleUpdates([
+      messageUpdate(9, { text: '/start', chatId: harness.chatId }),
+    ])
+    expect(harness.state.state.instanceId).toBe('instance-a')
+    expect(
+      harness.telegram.sent.some((message) => message.text.includes('Delivered: 1, skipped: 0')),
+    ).toBe(true)
+    expect(harness.controller.prompts).toEqual([])
+  })
+
+  it('reconciles an archived prompt-bearing /new from its durable receipt', async () => {
+    const harness = await started()
+    harness.workspace.archivedSessionIds = ['created-7']
+    harness.sessions.add(
+      new FakeSession('created-7', {
+        events: [userPrompt('Build the parser', 5, { rpcId: 'telegram-new-900-0-7' })],
+      }),
+    )
+    harness.controller.items.push({ sessionId: 'created-7' })
+    harness.state.stage([
+      stagedNew(7, {
+        sessionId: 'created-7',
+        requestId: 'telegram-new-900-0-7',
+        args: { creation: 'created', admission: 'delivered' },
+      }),
+    ])
+    await harness.bridge.drain()
+    const receipt = harness.state.state.receipts.find((entry) => entry.updateId === 7)
+    expect(receipt?.outcome).toBe('delivered')
+    expect(harness.controller.prompts).toEqual([])
   })
 })

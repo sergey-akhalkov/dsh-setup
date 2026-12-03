@@ -38,4 +38,12 @@ export declare const OUTCOME: {
     readonly selectionArchived: "That session is archived; it has no live topic.";
     readonly selectionLinked: "This topic now follows the selected session.";
     readonly legacyCommand: "This pending command predates address validation; send it again to authorize it.";
+    readonly newUsage: "Send /new followed by the idea, for example: /new Build the parser.";
+    readonly newGeneralOnly: "Send /new in the General topic; nothing was created.";
+    readonly newUnsupported: "This Host does not expose sessionController.create; no session was created.";
+    readonly newCreateFailed: "The Host rejected the new session; nothing was created.";
+    readonly newCreateRecovery: "A new session may have been created; check /sessions or the GUI. The idea was not admitted and no retry was made.";
+    readonly newTopicRecovery: "The idea was not queued because the new topic creation outcome is unknown. Check /sessions and resolve a possible unlinked topic; no automatic retry was made.";
+    readonly newMissing: "The created session no longer exists; the idea was not admitted.";
+    readonly newConfirmed: "Session created and idea queued.";
 };

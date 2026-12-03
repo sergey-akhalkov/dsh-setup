@@ -13,7 +13,13 @@ import { QuestionAnswerDeferredError, type QuestionBroker } from './questions.js
 import type { PanelRow } from './router.js'
 import { classifyCallback, classifyMessage, parseCallbackCallRef, renderPanel } from './router.js'
 import type { SessionObserver } from './session-observer.js'
-import { entryKey, type InboxEntry, type StateStore, UPDATE_CURSOR_RESET_MS } from './state.js'
+import {
+  entryKey,
+  type InboxEntry,
+  isPromptBearing,
+  type StateStore,
+  UPDATE_CURSOR_RESET_MS,
+} from './state.js'
 import type {
   AgentsLike,
   BridgeLogger,
@@ -61,6 +67,12 @@ export interface BridgeStats {
   foreignSenders: number
   foreignChats: number
   ignored: number
+}
+
+/** The terminal outcome of one staged `/new` attempt. */
+interface NewOutcome {
+  readonly outcome: 'delivered' | 'skipped'
+  readonly notice?: string
 }
 
 /** The bridge seams. */
@@ -387,6 +399,12 @@ export class Bridge {
         if (!(await this.admitPrompt(first))) return
         continue
       }
+      // `/new` owns its create/topic/admission/confirmation phases and settles
+      // skipped or delivered itself; the execute path always means delivered.
+      if (first.kind === 'command' && first.command === 'new') {
+        if (!(await this.runStagedNew(first))) return
+        continue
+      }
       if (this.bindingOnlyBlocks(first)) {
         await this.acknowledgeCallback(first)
         this.options.state.settle(first, 'skipped', 'binding changed')
@@ -529,6 +547,328 @@ export class Bridge {
     }
     this.options.state.advance()
     return true
+  }
+
+  /**
+   * Run one staged `/new` command. It settles skipped or delivered itself (the
+   * command path would always record delivered); `false` stops the drain.
+   */
+  private async runStagedNew(entry: InboxEntry): Promise<boolean> {
+    if (this.isArchived(entry.sessionId)) {
+      // A prompt-bearing command verifies its flush before the archive retires it.
+      return await this.settleArchivedPrompt(entry)
+    }
+    if (this.bindingOnlyBlocks(entry)) {
+      if (!isPromptBearing(entry)) {
+        this.options.state.settle(entry, 'skipped', 'binding changed')
+        this.options.state.advance()
+        return true
+      }
+      // Never re-admit an idea across a changed binding: settle from its receipt.
+      const admission = await this.verifyDurableAdmission(entry)
+      if (admission === 'unverified') {
+        this.deferPrompt(entry)
+        return true
+      }
+      if (admission === 'delivered') this.options.state.settle(entry, 'delivered')
+      else this.options.state.settle(entry, 'skipped', 'binding changed')
+      this.options.state.advance()
+      return true
+    }
+    if (!this.options.state.isDeliveryEnabled()) {
+      // The binding still matches but the audience is not verified: keep it staged.
+      this.options.state.advance()
+      return false
+    }
+    try {
+      const result = await this.executeNew(entry)
+      this.options.state.settle(entry, result.outcome, result.notice)
+      this.options.state.advance()
+      return true
+    } catch (error) {
+      this.options.logger.debug(`staged /new deferred: ${messageOf(error)}`)
+      return false
+    }
+  }
+
+  /** The create, topic, admission, and confirmation phases of one `/new`. */
+  private async executeNew(entry: InboxEntry): Promise<NewOutcome> {
+    let staged = this.readNewEntry(entry)
+    if (staged === undefined) return { outcome: 'skipped', notice: 'the staged /new entry is gone' }
+    if (staged.text === undefined || staged.text.trim() === '') {
+      await this.notifyNewOnce(staged, OUTCOME.newUsage)
+      return { outcome: 'skipped', notice: 'empty idea' }
+    }
+    if (staged.sessionId === undefined) {
+      const created = await this.createNewSession(staged)
+      if (created !== undefined) return created
+      staged = this.readNewEntry(entry)
+      if (staged?.sessionId === undefined) {
+        return { outcome: 'skipped', notice: 'session identity missing' }
+      }
+    }
+    const topic = await this.createNewTopic(staged)
+    if (topic !== undefined) return topic
+    staged = this.readNewEntry(entry)
+    if (staged === undefined) return { outcome: 'skipped', notice: 'the staged /new entry is gone' }
+    const admitted = await this.admitNewIdea(staged)
+    if (admitted !== undefined) return admitted
+    staged = this.readNewEntry(entry)
+    if (staged === undefined) return { outcome: 'skipped', notice: 'the staged /new entry is gone' }
+    return await this.confirmNew(staged)
+  }
+
+  private readNewEntry(entry: InboxEntry): InboxEntry | undefined {
+    return this.options.state.entry(entry.stream, entry.updateId)
+  }
+
+  /** Replace one staged entry's stored fields atomically; the writer rolls back on failure. */
+  private updateNewEntry(entry: InboxEntry, update: (current: InboxEntry) => InboxEntry): void {
+    this.options.state.save((state) => {
+      const index = state.inbox.findIndex(
+        (item) => item.stream === entry.stream && item.updateId === entry.updateId,
+      )
+      const current = index < 0 ? undefined : state.inbox[index]
+      if (current === undefined) return
+      state.inbox[index] = update(current)
+    })
+  }
+
+  private setNewArgs(entry: InboxEntry, patch: Readonly<Record<string, string | number>>): void {
+    this.updateNewEntry(entry, (current) => ({
+      ...current,
+      args: { ...current.args, ...patch },
+    }))
+  }
+
+  private clearNewArg(entry: InboxEntry, key: string): void {
+    this.updateNewEntry(entry, (current) => {
+      if (current.args === undefined) return current
+      const args = { ...current.args }
+      delete args[key]
+      return { ...current, args }
+    })
+  }
+
+  /**
+   * Phase 1: create the session with no requested id and record the returned
+   * identity before any topic or prompt. An attempted create with no recorded
+   * response is terminal recovery, never a second create.
+   */
+  private async createNewSession(entry: InboxEntry): Promise<NewOutcome | undefined> {
+    const creation = entry.args?.creation
+    if (creation === 'attempted' || creation === 'ambiguous') {
+      if (creation === 'attempted') this.setNewArgs(entry, { creation: 'ambiguous' })
+      this.options.logger.warn('telegram bridge: /new create outcome unknown; not retried')
+      await this.notifyNewOnce(entry, OUTCOME.newCreateRecovery)
+      return { outcome: 'skipped', notice: 'session creation ambiguous' }
+    }
+    if (creation === 'failed') {
+      await this.notifyNewOnce(entry, OUTCOME.newCreateFailed)
+      return { outcome: 'skipped', notice: 'session creation failed' }
+    }
+    const controller = this.options.controller
+    const create = controller?.create
+    if (controller === undefined || create === undefined) {
+      this.setNewArgs(entry, { creation: 'failed' })
+      this.options.logger.info('telegram bridge: /new refused; sessionController.create is absent')
+      await this.notifyNewOnce(entry, OUTCOME.newUnsupported)
+      return { outcome: 'skipped', notice: 'sessionController.create unavailable' }
+    }
+    if (!this.options.state.isDeliveryEnabled()) {
+      // Creating a session is irreversible; it waits for a verified audience.
+      throw new Error('delivery is not verified')
+    }
+    // Persist the attempt before the request so a crash is known to be ambiguous.
+    this.setNewArgs(entry, { creation: 'attempted' })
+    this.options.logger.info('telegram bridge: /new session creation requested')
+    let created: Awaited<ReturnType<typeof create>> | undefined
+    try {
+      created = await create.call(controller, {})
+    } catch (error) {
+      if (isCreateOutcomeUnknown(error)) {
+        this.setNewArgs(entry, { creation: 'ambiguous' })
+        this.options.logger.warn(
+          `telegram bridge: /new create outcome unknown: ${messageOf(error)}`,
+        )
+        await this.notifyNewOnce(entry, OUTCOME.newCreateRecovery)
+        return { outcome: 'skipped', notice: 'session creation ambiguous' }
+      }
+      this.setNewArgs(entry, { creation: 'failed' })
+      this.options.logger.info(`telegram bridge: /new create rejected: ${messageOf(error)}`)
+      await this.notifyNewOnce(entry, OUTCOME.newCreateFailed)
+      return { outcome: 'skipped', notice: 'session creation failed' }
+    }
+    const sessionId =
+      typeof created?.sessionId === 'string' && created.sessionId !== ''
+        ? created.sessionId
+        : undefined
+    if (sessionId === undefined) {
+      this.setNewArgs(entry, { creation: 'ambiguous' })
+      await this.notifyNewOnce(entry, OUTCOME.newCreateRecovery)
+      return { outcome: 'skipped', notice: 'session creation ambiguous' }
+    }
+    const requestId = `telegram-new-${String(this.botId ?? 0)}-${String(entry.stream)}-${String(entry.updateId)}`
+    try {
+      this.updateNewEntry(entry, (current) => ({
+        ...current,
+        sessionId,
+        requestId,
+        args: { ...current.args, creation: 'created' },
+      }))
+    } catch (error) {
+      // The session may exist although its identity could not be recorded:
+      // never create again, never touch a topic, never admit the idea.
+      this.options.logger.warn(
+        `telegram bridge: /new returned session id was not persisted: ${messageOf(error)}`,
+      )
+      await this.notifyNewOnce(entry, OUTCOME.newCreateRecovery)
+      return { outcome: 'skipped', notice: 'session creation ambiguous' }
+    }
+    this.options.logger.info(`telegram bridge: /new session ${sessionId.slice(0, 8)} created`)
+    return undefined
+  }
+
+  /**
+   * Phase 2: create and link the topic. The operation and its answered/unknown
+   * state are durable before the call; an unknown outcome is owner recovery.
+   */
+  private async createNewTopic(entry: InboxEntry): Promise<NewOutcome | undefined> {
+    const sessionId = entry.sessionId
+    if (sessionId === undefined) return { outcome: 'skipped', notice: 'session identity missing' }
+    const topic = this.options.topics.record(sessionId)
+    if (topic?.status === 'active' && topic.threadId !== null) return undefined
+    const topicState = entry.args?.topic
+    const unknown =
+      topicState === 'unknown' ||
+      topicState === 'attempted' ||
+      topic?.lastAttempt === 'unknown' ||
+      topic?.status === 'creating'
+    if (unknown) {
+      this.setNewArgs(entry, { topic: 'unknown' })
+      this.options.logger.warn('telegram bridge: /new topic outcome unknown; owner recovery only')
+      await this.notifyNewOnce(entry, OUTCOME.newTopicRecovery)
+      return { outcome: 'skipped', notice: 'topic creation outcome unknown' }
+    }
+    if (topicState === 'failed' || topic?.status === 'failed') {
+      // The definite failure already sent its one generic notice.
+      return { outcome: 'skipped', notice: 'topic creation failed' }
+    }
+    this.setNewArgs(entry, { topic: 'attempted' })
+    const outcome = await this.options.topics.ensureNew(sessionId)
+    if (outcome === 'retry') {
+      // Nothing reached Telegram: clear the marker so the operation may retry.
+      this.clearNewArg(entry, 'topic')
+      throw new Error('/new topic creation deferred')
+    }
+    if (outcome === 'unknown') {
+      this.setNewArgs(entry, { topic: 'unknown' })
+      this.options.logger.warn('telegram bridge: /new topic outcome unknown; owner recovery only')
+      await this.notifyNewOnce(entry, OUTCOME.newTopicRecovery)
+      return { outcome: 'skipped', notice: 'topic creation outcome unknown' }
+    }
+    if (outcome === 'failed') {
+      this.setNewArgs(entry, { topic: 'failed' })
+      return { outcome: 'skipped', notice: 'topic creation failed' }
+    }
+    return undefined
+  }
+
+  /** Phase 3: verify durable admission before ever prompting the idea again. */
+  private async admitNewIdea(entry: InboxEntry): Promise<NewOutcome | undefined> {
+    if (entry.args?.admission === 'delivered') return undefined
+    const admission = await this.verifyDurableAdmission(entry)
+    if (admission === 'unverified') {
+      // Keep the entry staged without prompting again; a later drain re-verifies.
+      throw new Error('the /new idea admission receipt is unreadable')
+    }
+    if (admission === 'missing') {
+      await this.notifyNewOnce(entry, OUTCOME.newMissing)
+      return { outcome: 'skipped', notice: 'session missing' }
+    }
+    if (admission === 'not-admitted') {
+      if (!this.options.state.isDeliveryEnabled()) throw new Error('delivery is not verified')
+      const result = await this.options.journal.admit(entry)
+      if (result.kind === 'retryable') throw new Error(result.notice)
+      if (result.kind === 'terminal') {
+        await this.notifyNewOnce(entry, result.notice)
+        return { outcome: 'skipped', notice: result.notice }
+      }
+      if (result.kind === 'archived') {
+        await this.notifyNewOnce(entry, OUTCOME.sessionArchived)
+        return { outcome: 'skipped', notice: 'session archived before admission' }
+      }
+    }
+    // The true flush before the confirmation claim is the durable admitted mark.
+    this.setNewArgs(entry, { admission: 'delivered' })
+    return undefined
+  }
+
+  /**
+   * Phase 4: the confirmation is tracked apart from admission. The claim is
+   * durable before the send; a claim without an outcome is never resent.
+   */
+  private async confirmNew(entry: InboxEntry): Promise<NewOutcome> {
+    const confirmation = entry.args?.confirmation
+    if (confirmation === 'sent' || confirmation === 'unknown') return { outcome: 'delivered' }
+    if (confirmation === 'claimed') {
+      this.setNewArgs(entry, { confirmation: 'unknown' })
+      this.options.logger.warn('telegram bridge: /new confirmation outcome unknown; not resent')
+      return { outcome: 'delivered', notice: 'confirmation unknown' }
+    }
+    const sessionId = entry.sessionId
+    if (sessionId === undefined) return { outcome: 'skipped', notice: 'session identity missing' }
+    this.setNewArgs(entry, { confirmation: 'claimed' })
+    try {
+      const sent = await this.options.outbox.sendResolved(
+        () => this.options.topics.currentThreadId(sessionId),
+        OUTCOME.newConfirmed,
+        { maxChars: this.options.config.maxTextChars },
+      )
+      if (sent === 0) {
+        // The mapping vanished after admission: a 0 is not sent, so deliver the
+        // one confirmation in General instead of claiming an unproven send.
+        await this.options.outbox.send(undefined, OUTCOME.newConfirmed, {
+          maxChars: this.options.config.maxTextChars,
+        })
+      }
+    } catch (error) {
+      if (isSendOutcomeUnknown(error)) {
+        this.setNewArgs(entry, { confirmation: 'unknown' })
+        this.options.logger.warn(
+          `telegram bridge: /new confirmation outcome unknown: ${messageOf(error)}`,
+        )
+        return { outcome: 'delivered', notice: 'confirmation unknown' }
+      }
+      // A definite rejection proves the confirmation was not sent: retry later.
+      this.clearNewArg(entry, 'confirmation')
+      throw error
+    }
+    this.setNewArgs(entry, { confirmation: 'sent' })
+    return { outcome: 'delivered', notice: 'confirmed' }
+  }
+
+  /** Queue one durable terminal `/new` notice; a replay never queues a second. */
+  private async notifyNewOnce(entry: InboxEntry, text: string): Promise<void> {
+    const current = this.readNewEntry(entry)
+    if (current === undefined) return
+    if (current.args?.notice !== 1) {
+      const chatId = this.options.state.state.boundChatId
+      if (chatId === undefined) throw new Error('the /new notice has no bound group')
+      this.noticeSeq += 1
+      const id = `${String(this.now())}-new-${String(this.noticeSeq)}`
+      this.options.state.save((state) => {
+        const index = state.inbox.findIndex(
+          (item) => item.stream === entry.stream && item.updateId === entry.updateId,
+        )
+        const target = index < 0 ? undefined : state.inbox[index]
+        if (target === undefined) return
+        state.inbox[index] = { ...target, args: { ...target.args, notice: 1 } }
+        state.pendingNotices.push({ id, chatId, text, createdAt: this.now() })
+      })
+    }
+    // A crash between the claim and the send re-runs this flush on replay.
+    await this.flushPendingNotices()
   }
 
   /**
@@ -1204,6 +1544,15 @@ export class Bridge {
         }
       case 'panel':
         return { kind: 'command', command: 'panel', addresseeValidated: true }
+      case 'new':
+        // The exact idea text is journaled; the returned identity and the idea
+        // request id are added atomically before any topic or prompt.
+        return {
+          kind: 'command',
+          command: 'new',
+          addresseeValidated: true,
+          text: action.text,
+        }
       case 'stop':
         return {
           kind: 'command',
@@ -1473,7 +1822,7 @@ export class Bridge {
       // before the one atomic rebind write retires the old routing records.
       const outcomes = new Map<string, InboxEntry['outcome']>()
       for (const staged of [...this.options.state.state.inbox]) {
-        if (staged.kind !== 'prompt' || staged.status === 'settled') continue
+        if (!isPromptBearing(staged) || staged.status === 'settled') continue
         const admission = await this.verifyDurableAdmission(staged)
         if (admission === 'unverified') {
           // Never drop a prompt whose durable receipt cannot be read; retry later.
@@ -1684,7 +2033,7 @@ export class Bridge {
     const archived = new Set(archivedIds)
     this.options.observer.reconcileArchived(archivedIds)
     for (const entry of [...this.options.state.state.inbox]) {
-      if (entry.kind !== 'prompt' || entry.sessionId === undefined) continue
+      if (!isPromptBearing(entry) || entry.sessionId === undefined) continue
       if (!archived.has(entry.sessionId) || entry.status === 'settled') continue
       const admission = await this.verifyDurableAdmission(entry)
       if (admission === 'unverified') continue
@@ -1714,7 +2063,7 @@ export class Bridge {
     let delivered = 0
     let skipped = 0
     for (const entry of [...this.options.state.state.inbox, ...this.options.state.state.receipts]) {
-      if (entry.kind !== 'prompt' || entry.sessionId === undefined) continue
+      if (!isPromptBearing(entry) || entry.sessionId === undefined) continue
       if (!archived.has(entry.sessionId)) continue
       if (entry.outcome !== 'delivered' && entry.outcome !== 'skipped') continue
       const key = entryKey(entry.stream, entry.updateId)
@@ -1772,6 +2121,25 @@ export class Bridge {
 
 function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : 'unknown error'
+}
+
+/**
+ * Whether a rejected `sessionController.create` may have reached the Host
+ * without an answer. A structured, non-transport error is a definite refusal.
+ */
+function isCreateOutcomeUnknown(error: unknown): boolean {
+  if (typeof error !== 'object' || error === null) return true
+  const code = (error as { readonly code?: unknown }).code
+  if (typeof code !== 'string') return false
+  return /^(network|server|aborted|timeout|conflict|gateway\/)/.test(code)
+}
+
+/** Whether a failed send may have reached Telegram; only such outcomes are unknown. */
+function isSendOutcomeUnknown(error: unknown): boolean {
+  if (error instanceof TelegramError) {
+    return ['network', 'server', 'aborted', 'suspended', 'unknown-creation'].includes(error.code)
+  }
+  return true
 }
 
 /** The session-query service reports a missing stored session with this code. */

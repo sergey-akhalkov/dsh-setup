@@ -139,11 +139,36 @@ export function parseCommand(text: string): ParsedCommand | undefined {
   }
 }
 
+/** Whether one `@addressee` names this bot (an absent addressee is universal). */
+function addresseeMatches(addressee: string | undefined, botUsername: string | undefined): boolean {
+  if (addressee === undefined) return true
+  if (botUsername === undefined) return false
+  return addressee.toLowerCase() === botUsername.toLowerCase()
+}
+
 /** Whether one command is addressed to this bot (an absent addressee is universal). */
 function addressedToBot(command: ParsedCommand, botUsername: string | undefined): boolean {
-  if (command.addressee === undefined) return true
-  if (botUsername === undefined) return false
-  return command.addressee.toLowerCase() === botUsername.toLowerCase()
+  return addresseeMatches(command.addressee, botUsername)
+}
+
+/** One parsed `/new <idea>`; the idea keeps its inner newlines and is trimmed only at the ends. */
+export interface ParsedNewIdea {
+  readonly idea: string
+  readonly addressee?: string
+}
+
+/**
+ * Parse `/new <idea>` separately from `parseCommand`: that parser is single-line
+ * and whitespace-splits its arguments, so a multi-line idea would otherwise be
+ * lost. Only the command token and its one separator are consumed.
+ */
+export function parseNewIdea(text: string): ParsedNewIdea | undefined {
+  const match = /^\/new(?:@([A-Za-z0-9_]+))?(?:\s+([\s\S]*))?$/.exec(text.trim())
+  if (match === null) return undefined
+  return {
+    idea: (match[2] ?? '').trim(),
+    ...(match[1] === undefined ? {} : { addressee: match[1] }),
+  }
 }
 
 /** One numbered line of a multi-question reply. */
@@ -194,6 +219,7 @@ export type MessageAction =
       readonly threadId: number
       readonly text: string
     }
+  | { readonly kind: 'new'; readonly text: string }
   | { readonly kind: 'panel' }
   | { readonly kind: 'ignore'; readonly notice?: string }
 
@@ -285,6 +311,14 @@ export function classifyMessage(message: TelegramMessage, context: RoutingContex
       return { kind: 'ignore', notice: 'This topic is not linked to a session.' }
     }
     return { kind: 'stop', sessionId: topic.sessionId, threadId }
+  }
+  const newIdea = parseNewIdea(text)
+  if (newIdea !== undefined) {
+    if (!addresseeMatches(newIdea.addressee, context.botUsername)) return { kind: 'ignore' }
+    // The General topic (no message_thread_id) is the only place `/new` is accepted.
+    if (threadId !== undefined) return { kind: 'ignore', notice: OUTCOME.newGeneralOnly }
+    if (newIdea.idea === '') return { kind: 'ignore', notice: OUTCOME.newUsage }
+    return { kind: 'new', text: newIdea.idea }
   }
   if (topic === undefined) {
     if (threadId === undefined) return { kind: 'panel' }

@@ -20,6 +20,18 @@ export const MAX_QUESTIONS = 50;
 export const MAX_CALLBACK_RECEIPTS = 200;
 /** Telegram may abandon sequential update ids after a week without updates. */
 export const UPDATE_CURSOR_RESET_MS = 7 * 24 * 60 * 60 * 1000;
+/**
+ * Whether a staged entry already carries an admitted idea that must be reconciled
+ * like a prompt: a `/new` command counts once its returned session id and the
+ * idea's request identity are recorded.
+ */
+export function isPromptBearing(entry) {
+    return (entry.kind === 'prompt' ||
+        (entry.kind === 'command' &&
+            entry.command === 'new' &&
+            entry.sessionId !== undefined &&
+            entry.requestId !== undefined));
+}
 /** Fresh defaults for a machine with no usable state file. */
 export function defaultState() {
     return {
@@ -116,6 +128,7 @@ function readTopic(value) {
         ...(value.desiredState === 'working' || value.desiredState === 'idle'
             ? { desiredState: value.desiredState }
             : {}),
+        ...(value.newOperation === true ? { newOperation: true } : {}),
     };
 }
 const COMMANDS = new Set([
@@ -127,6 +140,7 @@ const COMMANDS = new Set([
     'select',
     'retry',
     'reply',
+    'new',
 ]);
 const OUTCOMES = new Set(['delivered', 'skipped', 'invalid', 'failed']);
 /**
@@ -435,7 +449,7 @@ export function parseState(raw) {
     let delivered = 0;
     let skipped = 0;
     for (const entry of [...state.receipts, ...state.inbox]) {
-        if (entry.kind !== 'prompt' || entry.status !== 'settled')
+        if (!isPromptBearing(entry) || entry.status !== 'settled')
             continue;
         if (entry.outcome === 'delivered')
             delivered += 1;
@@ -532,7 +546,7 @@ export class StateStore {
     async retirementOutcomes(admission) {
         const outcomes = new Map();
         for (const entry of this.current.inbox) {
-            if (entry.kind !== 'prompt' || entry.status === 'settled')
+            if (!isPromptBearing(entry) || entry.status === 'settled')
                 continue;
             // Without a reader, the caller still settles every prompt as skipped.
             const outcome = admission === undefined ? 'skipped' : await admission(entry);
@@ -881,8 +895,9 @@ export class StateStore {
             target.outcome = outcome;
             if (notice !== undefined)
                 target.notice = notice;
-            // Transition totals survive the rolling receipt history.
-            if (firstSettlement && target.kind === 'prompt') {
+            // Transition totals survive the rolling receipt history; a prompt-bearing
+            // `/new` idea counts exactly like a prompt.
+            if (firstSettlement && isPromptBearing(target)) {
                 if (outcome === 'delivered')
                     state.deliveredSinceBind += 1;
                 else if (outcome === 'skipped')
@@ -991,7 +1006,7 @@ export class StateStore {
             skipped += state.pendingRebindReport?.skipped ?? 0;
             const kept = [];
             for (const entry of state.inbox) {
-                if (entry.kind !== 'prompt' || entry.status === 'settled')
+                if (!isPromptBearing(entry) || entry.status === 'settled')
                     continue;
                 const outcome = outcomes.get(entryKey(entry.stream, entry.updateId));
                 // Never drop a prompt whose durable receipt cannot be read.
@@ -1067,7 +1082,7 @@ export class StateStore {
                     kept.push(entry);
                     continue;
                 }
-                if (entry.kind !== 'prompt' || entry.status === 'settled')
+                if (!isPromptBearing(entry) || entry.status === 'settled')
                     continue;
                 const outcome = outcomes.get(entryKey(entry.stream, entry.updateId));
                 if (outcome === 'delivered')

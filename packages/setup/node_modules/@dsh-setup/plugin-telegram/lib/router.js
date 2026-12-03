@@ -109,13 +109,31 @@ export function parseCommand(text) {
         ...(match[2] === undefined ? {} : { addressee: match[2] }),
     };
 }
-/** Whether one command is addressed to this bot (an absent addressee is universal). */
-function addressedToBot(command, botUsername) {
-    if (command.addressee === undefined)
+/** Whether one `@addressee` names this bot (an absent addressee is universal). */
+function addresseeMatches(addressee, botUsername) {
+    if (addressee === undefined)
         return true;
     if (botUsername === undefined)
         return false;
-    return command.addressee.toLowerCase() === botUsername.toLowerCase();
+    return addressee.toLowerCase() === botUsername.toLowerCase();
+}
+/** Whether one command is addressed to this bot (an absent addressee is universal). */
+function addressedToBot(command, botUsername) {
+    return addresseeMatches(command.addressee, botUsername);
+}
+/**
+ * Parse `/new <idea>` separately from `parseCommand`: that parser is single-line
+ * and whitespace-splits its arguments, so a multi-line idea would otherwise be
+ * lost. Only the command token and its one separator are consumed.
+ */
+export function parseNewIdea(text) {
+    const match = /^\/new(?:@([A-Za-z0-9_]+))?(?:\s+([\s\S]*))?$/.exec(text.trim());
+    if (match === null)
+        return undefined;
+    return {
+        idea: (match[2] ?? '').trim(),
+        ...(match[1] === undefined ? {} : { addressee: match[1] }),
+    };
 }
 /** Parse the numbered batch form: one line per question, stable 1-based numbers. */
 export function parseNumberedReply(text, questionCount) {
@@ -225,6 +243,17 @@ export function classifyMessage(message, context) {
             return { kind: 'ignore', notice: 'This topic is not linked to a session.' };
         }
         return { kind: 'stop', sessionId: topic.sessionId, threadId };
+    }
+    const newIdea = parseNewIdea(text);
+    if (newIdea !== undefined) {
+        if (!addresseeMatches(newIdea.addressee, context.botUsername))
+            return { kind: 'ignore' };
+        // The General topic (no message_thread_id) is the only place `/new` is accepted.
+        if (threadId !== undefined)
+            return { kind: 'ignore', notice: OUTCOME.newGeneralOnly };
+        if (newIdea.idea === '')
+            return { kind: 'ignore', notice: OUTCOME.newUsage };
+        return { kind: 'new', text: newIdea.idea };
     }
     if (topic === undefined) {
         if (threadId === undefined)

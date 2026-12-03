@@ -39,6 +39,17 @@ export interface ParsedCommand {
 }
 /** Parse `/command args`; undefined for ordinary text. */
 export declare function parseCommand(text: string): ParsedCommand | undefined;
+/** One parsed `/new <idea>`; the idea keeps its inner newlines and is trimmed only at the ends. */
+export interface ParsedNewIdea {
+    readonly idea: string;
+    readonly addressee?: string;
+}
+/**
+ * Parse `/new <idea>` separately from `parseCommand`: that parser is single-line
+ * and whitespace-splits its arguments, so a multi-line idea would otherwise be
+ * lost. Only the command token and its one separator are consumed.
+ */
+export declare function parseNewIdea(text: string): ParsedNewIdea | undefined;
 /** One numbered line of a multi-question reply. */
 export interface NumberedAnswer {
     readonly index: number;
@@ -66,6 +77,9 @@ export type MessageAction = {
     readonly kind: 'prompt';
     readonly sessionId: string;
     readonly threadId: number;
+    readonly text: string;
+} | {
+    readonly kind: 'new';
     readonly text: string;
 } | {
     readonly kind: 'panel';
