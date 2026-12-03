@@ -176,21 +176,12 @@ export class Outbox {
      * prefix reports the count instead of replaying it.
      */
     sendResolved(resolveThread, text, options = {}) {
-        const parseHtml = options.format === 'html' || options.html === true;
+        const parseHtml = options.format === 'html';
         const maxChars = options.maxChars ?? 3500;
         let prepared;
         if (options.single === true) {
-            let one;
-            if (options.html === true) {
-                one = trimFormattedHtml(text, maxChars, TRIM_MARKER);
-            }
-            else {
-                one = this.prepare(text, maxChars, parseHtml);
-            }
+            const one = this.prepare(text, maxChars, parseHtml);
             prepared = one === '' ? [] : [one];
-        }
-        else if (options.html === true) {
-            prepared = splitFormattedHtml(text, maxChars);
         }
         else {
             prepared = this.prepareParts(text, maxChars, parseHtml);
@@ -242,8 +233,14 @@ export class Outbox {
                     }
                     throw error;
                 }
-                if (sent === undefined)
+                if (sent === undefined) {
+                    // The live resolver cancelled the remaining send (an inactive or archived
+                    // mapping); an accepted prefix stands and only its count is reported.
+                    if (delivered > 0) {
+                        this.onWarning?.(`message delivery stopped after ${String(delivered)} accepted part(s): the topic mapping is no longer active`);
+                    }
                     return delivered;
+                }
                 delivered += 1;
             }
             return delivered;

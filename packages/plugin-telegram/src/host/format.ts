@@ -385,7 +385,24 @@ export function trimFormattedHtml(html: string, maxChars: number, marker: string
 interface VisibleToken {
   readonly text: string
   readonly visible: number
+  /** Visible UTF-16 units: a tag zero, an entity its decoded width, a code point its width. */
+  readonly units: number
   readonly newline: boolean
+}
+
+/** The visible text of one token: a tag is empty, an entity decodes, everything else stays. */
+function tokenVisibleText(text: string): string {
+  return text.startsWith('&') ? stripTelegramHtml(text) : text
+}
+
+/** Whether a token range carries any non-whitespace visible text. */
+function hasVisibleText(tokens: readonly VisibleToken[], start: number, end: number): boolean {
+  for (let index = start; index < end; index += 1) {
+    const token = tokens[index]
+    if (token === undefined || token.visible === 0) continue
+    if (!/^\s*$/u.test(tokenVisibleText(token.text))) return true
+  }
+  return false
 }
 
 /** One open entity, kept whole so a split can close and reopen it. */
@@ -403,7 +420,7 @@ function tokenizeHtml(html: string): VisibleToken[] {
     if (char === '<') {
       const end = html.indexOf('>', index)
       if (end !== -1) {
-        tokens.push({ text: html.slice(index, end + 1), visible: 0, newline: false })
+        tokens.push({ text: html.slice(index, end + 1), visible: 0, units: 0, newline: false })
         index = end + 1
         continue
       }
@@ -411,7 +428,13 @@ function tokenizeHtml(html: string): VisibleToken[] {
     if (char === '&') {
       const end = html.indexOf(';', index)
       if (end !== -1 && end - index <= 10) {
-        tokens.push({ text: html.slice(index, end + 1), visible: 1, newline: false })
+        const text = html.slice(index, end + 1)
+        tokens.push({
+          text,
+          visible: 1,
+          units: tokenVisibleText(text).length,
+          newline: false,
+        })
         index = end + 1
         continue
       }
@@ -419,7 +442,7 @@ function tokenizeHtml(html: string): VisibleToken[] {
     const code = html.codePointAt(index)
     if (code === undefined) break
     const text = String.fromCodePoint(code)
-    tokens.push({ text, visible: 1, newline: text === '\n' })
+    tokens.push({ text, visible: 1, units: text.length, newline: text === '\n' })
     index += text.length
   }
   return tokens
@@ -472,8 +495,16 @@ export function splitFormattedHtml(html: string, maxChars: number): string[] {
   const budget = maxChars
   const tokens = tokenizeHtml(html)
   let total = 0
-  for (const token of tokens) total += token.visible
-  if (total <= budget && html.length <= TELEGRAM_TEXT_LIMIT) return [html]
+  let totalUnits = 0
+  for (const token of tokens) {
+    total += token.visible
+    totalUnits += token.units
+  }
+  // The budget counts visible code points; tags and entity spelling consume
+  // neither that budget nor the separate visible UTF-16 transport ceiling.
+  if (total <= budget && totalUnits <= TELEGRAM_TEXT_LIMIT) {
+    return hasVisibleText(tokens, 0, tokens.length) ? [html] : []
+  }
   const parts: string[] = []
   let start = 0
   let openAtStart: OpenTag[] = []
@@ -493,12 +524,12 @@ export function splitFormattedHtml(html: string, maxChars: number): string[] {
       if (
         visible > 0 &&
         token.visible > 0 &&
-        (visible + token.visible > budget || units + token.text.length > TELEGRAM_TEXT_LIMIT)
+        (visible + token.visible > budget || units + token.units > TELEGRAM_TEXT_LIMIT)
       ) {
         break
       }
       visible += token.visible
-      units += token.text.length
+      units += token.units
       updateOpenTags(open, token)
       index += 1
       fitEnd = index
@@ -512,13 +543,9 @@ export function splitFormattedHtml(html: string, maxChars: number): string[] {
     const chosen = paragraph ?? line
     const end = chosen?.end ?? fitEnd
     if (end <= start) break
-    // A part holding only whitespace is a separator, not a message: skip it
-    // without a send and carry its open tags into the next part.
-    const text = tokens
-      .slice(start, end)
-      .map((token) => token.text)
-      .join('')
-    if (text.trim() !== '') {
+    // A part holding only whitespace (even inside an entity) is a separator, not
+    // a message: skip it without a send and carry its open tags into the next part.
+    if (hasVisibleText(tokens, start, end)) {
       parts.push(renderHtmlPart(tokens, start, end, openAtStart, chosen?.open ?? fitOpen))
     }
     start = end
