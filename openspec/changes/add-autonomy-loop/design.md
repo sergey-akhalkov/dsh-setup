@@ -140,9 +140,9 @@ A final/error stop enters the ladder: claim recovery for the goal revision and s
 starting compaction; every resume path (driver, watchdog, reconciliation) honors the claim. Compact
 and resume once. Before the resume, re-read the latest plan: a `done` plan, an unresolved decision, a
 pending decision, or a user Stop vetoes the resume even when the terminal policy owns the notice. If
-compaction is unavailable and no veto applies, the session budget or hard cap is spent, or recovery
-is disabled, block with `continuity-stopped` and a visible reason; an initial resume refusal enters
-the retry ladder, and a refused retry blocks. The ladder does not bypass the cap. A
+compaction is unavailable and no veto applies, the ladder first retries on a changed route; a
+rejected retry, a refused resume retry, a spent session budget or hard cap, or disabled recovery
+block with `continuity-stopped` and a visible reason. The ladder does not bypass the cap. A
 user Stop wins and releases the claim. A restart that finds an open claim SHALL settle it against the
 goal revision and turn; when the compaction cannot be verified, it blocks visibly instead of
 resuming.

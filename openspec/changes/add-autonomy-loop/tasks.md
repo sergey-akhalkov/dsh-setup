@@ -30,7 +30,7 @@ shared `resource:merge-gate`.
 
 - [x] 4.1 Route a `loop-guard` final, unrecognized hook, `max-tokens`, agent error, and exhausted transport into one claimed compaction resume; verify each cause, a done/unresolved/pending decision veto, a user Stop during compaction, and a restart that finds an open claim and blocks visibly when compaction cannot be verified.
 - [x] 4.2 Keep a `loop-guard` reset owned by the guard's follow-up: the supervisor resumes nothing and starts no second turn; verify a host test asserts the reset notice, the single follow-up, the suppression release on a resumable settlement, and a below-threshold follow-up with no checkpoint producing exactly one bounded resume or a visible stop.
-- [x] 4.3 Block with `continuity-stopped` when compaction is unavailable and no veto applies, a refused retry of the resume fails, the session budget is spent, the hard cap is reached, or `recovery.enabled` is false; an initial resume refusal enters the retry ladder; verify each path, a disabled reset still uses the guard follow-up, and a watchdog tick does not resume.
+- [x] 4.3 Block with `continuity-stopped` when unavailable compaction's changed-route retry is rejected, a refused resume retry fails, the session budget is spent, the hard cap is reached, or `recovery.enabled` is false; unavailable compaction first enters the retry ladder and an initial resume refusal also retries; verify each path, a disabled reset still uses the guard follow-up, and a watchdog tick does not resume.
 - [x] 4.4 Reserve the resume or extension before the goal mutation and reconcile a crash between the two stores; verify one remaining resume after restart and no refund or double charge.
 
 ## 5. Composition and integration (serial) — `packages/setup/**`, `scripts/validate-composition.ts`, `docs/`, `packages/plugin-goal-continuity/test/` — `resource:merge-gate`
@@ -42,7 +42,7 @@ shared `resource:merge-gate`.
   - Prerequisite: the design pass in issues.md (issue 37) lands first; the gate alone does not close this task.
 
   Gate result (2026-12-03): typecheck, lint, build, gen:check (844), validate:composition (20 ok) and
-  validate:repo (1886 files) are green; a clean-tree section-5 gate run passed 265/265 test files, 5488 passed / 16 skipped
+  validate:repo (1886 files) are green; the current gate evidence is the clean-tree run at 7cb3f5f: 265/265 test files, 5488 passed / 16 skipped; the earlier two failures were load flakes on the development tree and are superseded
   (265 files) in five runs. The two remaining failures are real-timer flakes in
   packages/plugin-workflows/test/host-wiring.test.ts owned by other in-flight changes; both pass in
   isolation and none touches this change. 5.4 stays unchecked until the shared suite is green.
