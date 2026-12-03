@@ -7412,8 +7412,13 @@ export function apply(ctx, config) {
     /** Restore the durable counters a restart must keep: no refill, no double charge. */
     function restoreConsumed(agent, state) {
         const workspace = stateWorkspaceFor(ctx, agent);
-        const consumed = readConsumed(workspace, agent.session.id);
-        const pending = readPendingOperation(workspace, agent.session.id);
+        const sessionId = agent.session.id;
+        // An invalid existing record must be preserved and withhold the resume; the
+        // journal merge would overwrite it before the validation could see it.
+        if (invalidStateRecord(workspace, sessionId) !== undefined)
+            return;
+        const consumed = readConsumed(workspace, sessionId);
+        const pending = readPendingOperation(workspace, sessionId);
         // The reservation precedes the edit: a current-format journal has already
         // spent the counters it names, so a restart must not refund them.
         state.resumes = Math.max(consumed?.resumes ?? 0, pending?.paid === true ? pending.resumes : 0);
@@ -7427,9 +7432,10 @@ export function apply(ctx, config) {
         }
         state.extensions = extensions;
         // The journal's charge is already spent: persist the reconciled counters so
-        // a second restart before the journal is deleted cannot spend it again.
-        if (pending?.paid === true) {
-            writeConsumed(workspace, agent.session.id, state.resumes, state.extensions);
+        // a second restart cannot spend it again. A failed write keeps the journal
+        // and holds the goal until the counters land.
+        if (pending?.paid === true && !writeConsumed(workspace, sessionId, state.resumes, state.extensions)) {
+            state.restartHold = true;
         }
     }
     /** The latest direct user message text, or undefined before one arrives. */
