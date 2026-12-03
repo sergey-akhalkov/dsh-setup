@@ -49,9 +49,10 @@ describe('release workflow closeout', () => {
     expect(step?.env?.GH_REPO).toBe('${{ github.repository }}')
   })
 
-  it('appends the tracked migration note when creating the v2.0.0 Release', () => {
+  it('appends the tracked migration note after the generated notes in the v2.0.0 Release body', () => {
     // The note lives in the tagged commit, so the release job must check it out before `gh`
-    // reads it. Both branches keep `--generate-notes`.
+    // reads it. GitHub prepends a supplied body, so the job creates the Release with the
+    // generated notes first and then edits the body to generated-notes followed by the note.
     const checkout = document.jobs?.release?.steps?.find(
       (entry) => entry.uses === 'actions/checkout@v4',
     )
@@ -60,14 +61,20 @@ describe('release workflow closeout', () => {
     const lines = (step?.run ?? '').split('\n').map((line) => line.trim())
     const guard = lines.indexOf('if gh release view "$TAG" > /dev/null 2>&1; then')
     const branch = lines.indexOf('elif [ "$TAG" = "v2.0.0" ]; then')
-    const create = lines.findIndex((line) =>
-      line.startsWith('gh release create "$TAG" --generate-notes --verify-tag --notes-file'),
+    const create = lines.indexOf('gh release create "$TAG" --generate-notes --verify-tag')
+    const view = lines.findIndex((line) =>
+      line.startsWith('gh release view "$TAG" --json body --jq .body >'),
     )
+    const combine = lines.findIndex((line) =>
+      line.startsWith('cat "$RUNNER_TEMP/generated-notes.md" docs/release-notes/v2.0.0.md'),
+    )
+    const edit = lines.findIndex((line) => line.startsWith('gh release edit "$TAG" --notes-file'))
     expect(branch).toBeGreaterThan(guard)
     expect(create).toBeGreaterThan(branch)
-    expect(lines[create]).toBe(
-      'gh release create "$TAG" --generate-notes --verify-tag --notes-file docs/release-notes/v2.0.0.md',
-    )
+    expect(view).toBeGreaterThan(create)
+    // The generated notes are the first input of the combined body, so they open the Release.
+    expect(combine).toBeGreaterThan(view)
+    expect(edit).toBeGreaterThan(combine)
     const note = readFileSync(join(root, 'docs', 'release-notes', 'v2.0.0.md'), 'utf8')
     expect(note).toContain('# dsh-studio 2.0.0')
     expect(note).toContain('@dsh-setup/setup')
@@ -78,7 +85,9 @@ describe('release workflow closeout', () => {
     const lines = (step?.run ?? '').split('\n').map((line) => line.trim())
     const branch = lines.indexOf('elif [ "$TAG" = "v2.0.0" ]; then')
     const otherwise = lines.indexOf('else', branch)
-    const create = lines.indexOf('gh release create "$TAG" --generate-notes --verify-tag')
+    const create = lines.findIndex(
+      (line, index) => index > otherwise && line === 'gh release create "$TAG" --generate-notes --verify-tag',
+    )
     expect(otherwise).toBeGreaterThan(branch)
     expect(create).toBeGreaterThan(otherwise)
     expect(lines[create]).toBe('gh release create "$TAG" --generate-notes --verify-tag')

@@ -209,7 +209,10 @@ jobs:
           if gh release view "$TAG" > /dev/null 2>&1; then
             echo "the Release for $TAG already exists; leaving it unchanged"
           elif [ "$TAG" = "v2.0.0" ]; then
-            gh release create "$TAG" --generate-notes --verify-tag --notes-file docs/release-notes/v2.0.0.md
+            gh release create "$TAG" --generate-notes --verify-tag
+            gh release view "$TAG" --json body --jq .body > "$RUNNER_TEMP/generated-notes.md"
+            cat "$RUNNER_TEMP/generated-notes.md" docs/release-notes/v2.0.0.md > "$RUNNER_TEMP/release-body.md"
+            gh release edit "$TAG" --notes-file "$RUNNER_TEMP/release-body.md"
           else
             gh release create "$TAG" --generate-notes --verify-tag
           fi

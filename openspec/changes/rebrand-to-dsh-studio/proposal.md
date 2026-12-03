@@ -77,6 +77,10 @@ guard.
   observability section replacements, and the retired ids; adds the dogfood legacy-copy refusal,
   retained-archive copying, and the orphaned delegation-row allowance to the owner-profile
   verification requirement; and renames the lazy MCP row in the defaults requirement.
+- `setup-settings`: the section requirement and the scope-isolation requirement match rows by the
+  `dsh-studio-` prefix while the page keeps its `DSH setup` label.
+- `dependencies-dashboard`: the registered-route scenario names the renamed
+  `/api/plugins/dsh-studio-dependencies/list` route.
 - `plugin-market`: the update-visibility requirement covers only the new package identity, the
   Discover route documentation, its shared screenshot, and both alt texts move to the new market,
   and the first Release body carries the tracked migration note beside the generated notes.

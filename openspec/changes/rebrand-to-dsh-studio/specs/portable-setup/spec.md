@@ -324,10 +324,7 @@ The repository SHALL provide a dogfood command that verifies the installer again
 Rerunning the documented install command on an installation that already selects `@dsh-studio/setup`
 SHALL update it to the newest released setup version of the same package identity. The installer MUST
 verify that the installed version is the version it resolved, and MUST fail the run when they
-differ. A rerun on a profile that still depends on or selects any legacy `@dsh-setup` bundle is the
-one-time cross-scope migration, not an update: legacy detection takes precedence even when the
-profile also selects `@dsh-studio/setup`, and the installer MUST refuse it as the legacy migration
-requirement defines, installing or removing nothing during the run.
+differ.
 
 #### Scenario: Newer release available
 
@@ -338,6 +335,7 @@ requirement defines, installing or removing nothing during the run.
 
 - **WHEN** the user reruns the documented command on a 1.x profile that still selects `@dsh-setup/setup`
 - **THEN** the run is refused as the legacy migration before changing any file, reports that removal and rerun are required, and does not treat the legacy profile as an update target
+- **AND** legacy detection takes precedence even when the profile also selects `@dsh-studio/setup`, and installs or removes nothing during the run
 
 #### Scenario: Already current
 
