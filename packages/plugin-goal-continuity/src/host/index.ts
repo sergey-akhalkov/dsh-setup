@@ -12634,8 +12634,7 @@ export function apply(ctx: Context, config?: Config): void {
         })
       }
       return checkpoints.some(
-        (checkpoint) =>
-          checkpoint.index > index && checkpoint.index < before && covers(checkpoint),
+        (checkpoint) => checkpoint.index > index && checkpoint.index < before && covers(checkpoint),
       )
     }
     /**
