@@ -2183,13 +2183,14 @@ function codexStatusTool(ctx, config) {
 	});
 }
 /**
-* Build the visible-subagent tool. It starts a parent-delivered activation on
-* the read-only provider so the run is cataloged as an external child and its
-* answer arrives as a settlement notice; it accepts no follow-up input.
+* Build the visible-subagent tool. It starts a parent-delivered native local
+* child on the hidden `codex-cli` route so the run is cataloged with native
+* status, metrics, and conversation; its answer arrives as a settlement notice.
 * @param ctx - context carrying the shared subagent service.
+* @param config - resolved row config carrying optional model and reasoning effort.
 * @returns the registry-ready tool definition.
 */
-function codexSubagentTool(ctx) {
+function codexSubagentTool(ctx, config) {
 	return defineTool({
 		name: "codex_subagent",
 		description: "Start a visible Codex subagent on the read-only `codex-subagent` provider: the run is cataloged as an external entry in this Session's subagent list, and its answer arrives later as a settlement notice that starts a new turn. Use it only when the user explicitly asks for a Codex delegation; it accepts no follow-up messages. Write work stays on the `delegate` patch rule.",
@@ -2231,14 +2232,19 @@ function codexSubagentTool(ctx) {
 			const parent = exec.agent;
 			if (parent === undefined) throw new Error("codex_subagent requires a calling agent (exec.agent was undefined)");
 			const started = await ctx.subagents.startActivation({
-				provider: READ_ONLY_PROVIDER_NAME,
+				provider: "spawn",
 				label: args.description,
 				...args.name === void 0 ? {} : { name: args.name },
 				...args.cwd === void 0 ? {} : { cwd: args.cwd },
 				prompt: [{ type: "text", text: args.prompt }],
 				parent,
 				signal: exec.signal,
-				delivery: "parent"
+				delivery: "parent",
+				agentOptions: {
+					provider: LLM_PROVIDER_NAME,
+					model: config.model ?? CODEX_DEFAULT_MODEL,
+					...config.reasoningEffort === void 0 ? {} : { reasoningEffort: config.reasoningEffort }
+				}
 			});
 			return { kind: "activation", name: started.name };
 		}
@@ -2258,7 +2264,7 @@ function apply(ctx, config = {}) {
 	ctx.subagents.registerProvider(new CodexProvider(WRITE_PROVIDER_NAME, ctx, resolved, WORKSPACE_WRITE_SANDBOX));
 	ctx.llm.registerAdapter([LLM_PROVIDER_NAME], new CodexCliLlmAdapter(ctx, resolved));
 	ctx.tools.register(codexStatusTool(ctx, resolved));
-	ctx.tools.register(codexSubagentTool(ctx));
+	ctx.tools.register(codexSubagentTool(ctx, resolved));
 }
 //#endregion
 export { BUNDLED_CODEX_PACKAGE, CODEX_PERMISSION_MODES, CODEX_SANDBOX_MODES, CodexCliError, Config, DEFAULT_CODEX_PERMISSION_MODE, DEFAULT_DISPOSE_GRACE_MS, apply, bundledCodexInfo, codexAppServerArgs, codexLoginCommand, codexSpawnPlan, codexSubagentStatus, codexTargetTriple, discoverCodexPath, inject, name, parseCodexVersion, resolveCodexCli };

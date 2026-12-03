@@ -2431,36 +2431,75 @@ describe('codex_subagent_status', () => {
 })
 
 describe('codex_subagent tool', () => {
-  async function subagentTool(): Promise<{
+  async function subagentTool(config: Record<string, unknown> = {}): Promise<{
     tool: FakeTool
     activations: Record<string, unknown>[]
   }> {
     const plugin = await loadPlugin()
     const spawn = createSpawn({})
     const { tools, activations, ctx } = createContext(spawn.spawn)
-    plugin.apply(ctx)
+    plugin.apply(ctx, config)
     const tool = tools.find((entry) => entry.name === 'codex_subagent')
     if (tool === undefined) throw new Error('codex_subagent tool missing')
     return { tool, activations }
   }
 
-  it('starts a parent-delivered activation and returns the child name', async () => {
+  it('starts a native spawn child on the codex-cli route with the default sentinel', async () => {
     const { tool, activations } = await subagentTool()
     const agent = { id: 'session-1' }
+    const signal = new AbortController().signal
 
     const result = await tool.execute(
-      { prompt: 'review the change', description: 'spec review', name: 'codex-review' },
-      { signal: new AbortController().signal, agent },
+      {
+        prompt: 'review the change',
+        description: 'spec review',
+        name: 'codex-review',
+        cwd: 'packages/plugin-codex-subagent',
+      },
+      { signal, agent },
     )
     expect(result).toEqual({ kind: 'activation', name: 'codex-review' })
     expect(activations).toHaveLength(1)
     expect(activations[0]).toMatchObject({
-      provider: 'codex-subagent',
+      provider: 'spawn',
+      label: 'spec review',
+      name: 'codex-review',
+      cwd: 'packages/plugin-codex-subagent',
+      parent: agent,
+      signal,
+      delivery: 'parent',
+      prompt: [{ type: 'text', text: 'review the change' }],
+    })
+    expect(activations[0]?.agentOptions).toEqual({
+      provider: 'codex-cli',
+      model: 'codex-default',
+    })
+  })
+
+  it('passes the configured row model and effort on the codex-cli route', async () => {
+    const { tool, activations } = await subagentTool({
+      model: 'gpt-6.2-astra',
+      reasoningEffort: 'xhigh',
+    })
+    const agent = { id: 'session-1' }
+
+    await tool.execute(
+      { prompt: 'review the change', description: 'spec review', name: 'codex-review' },
+      { signal: new AbortController().signal, agent },
+    )
+    expect(activations).toHaveLength(1)
+    expect(activations[0]).toMatchObject({
+      provider: 'spawn',
       label: 'spec review',
       name: 'codex-review',
       parent: agent,
       delivery: 'parent',
       prompt: [{ type: 'text', text: 'review the change' }],
+    })
+    expect(activations[0]?.agentOptions).toEqual({
+      provider: 'codex-cli',
+      model: 'gpt-6.2-astra',
+      reasoningEffort: 'xhigh',
     })
   })
 
