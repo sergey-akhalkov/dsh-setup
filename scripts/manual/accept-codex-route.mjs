@@ -412,8 +412,11 @@ function main() {
   check('child turn/end completed', turnEnd?.reason?.kind === 'completed', turnEnd?.reason?.kind)
 
   const observer = readJsonLines(eventsLog)
-  const start = observer.find((entry) => entry.type === 'subagent/start')
-  const end = observer.find((entry) => entry.type === 'subagent/end')
+  const start = observer.find((entry) => entry.type === 'subagent/start' && entry.id === childId)
+  const end = observer.find(
+    (entry) =>
+      entry.type === 'subagent/end' && entry.id === childId && entry.runId === start?.runId,
+  )
   report.subagentLifecycle = { start: start ?? null, end: end ?? null }
   check(
     'subagent/start local true for the child',

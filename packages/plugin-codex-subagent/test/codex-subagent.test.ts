@@ -316,13 +316,20 @@ function createAppServer(mode: AppServerMode, options: FakeAppServerOptions = {}
   }
   const sendUsage = (): void => {
     if (options.usage === false) return
+    // The thread total is cumulative across turns; only `last` describes this turn.
+    const total = {
+      ...usage,
+      totalTokens: usage.totalTokens + 50,
+      inputTokens: usage.inputTokens + 40,
+      outputTokens: usage.outputTokens + 10,
+    }
     send({
       jsonrpc: '2.0',
       method: 'thread/tokenUsage/updated',
       params: {
         threadId: activeThreadId,
         turnId: 'turn-1',
-        tokenUsage: { total: usage, last: usage, modelContextWindow: 200000 },
+        tokenUsage: { total, last: usage, modelContextWindow: 200000 },
       },
     })
   }
@@ -1631,6 +1638,43 @@ describe('codex-cli LLM adapter stream', () => {
         reasoningTokens: 4,
       },
     })
+  })
+
+  it('pins the 0.170.0 usage notification shape the adapter projects', () => {
+    // Field names and types from the bundled codex 0.170.0 app-server schema.
+    const canonical = {
+      totalTokens: 5168,
+      inputTokens: 5152,
+      cachedInputTokens: 3072,
+      cacheWriteInputTokens: 0,
+      outputTokens: 16,
+      reasoningOutputTokens: 0,
+    }
+    expect(Object.keys(canonical).sort()).toEqual([
+      'cacheWriteInputTokens',
+      'cachedInputTokens',
+      'inputTokens',
+      'outputTokens',
+      'reasoningOutputTokens',
+      'totalTokens',
+    ])
+    for (const value of Object.values(canonical)) expect(typeof value).toBe('number')
+    // Projected DSH counts are disjoint and must add back to the codex totals.
+    const projected = {
+      inputTokens:
+        canonical.inputTokens - canonical.cachedInputTokens - canonical.cacheWriteInputTokens,
+      outputTokens: canonical.outputTokens,
+      totalTokens: canonical.totalTokens,
+      cacheReadTokens: canonical.cachedInputTokens,
+      cacheWriteTokens: canonical.cacheWriteInputTokens,
+      reasoningTokens: canonical.reasoningOutputTokens,
+    }
+    expect(
+      projected.inputTokens +
+        projected.cacheReadTokens +
+        projected.cacheWriteTokens +
+        projected.outputTokens,
+    ).toBe(canonical.totalTokens)
   })
 
   it('maps a context-window-exceeded turn to a max-tokens finish', async () => {

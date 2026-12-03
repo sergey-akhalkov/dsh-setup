@@ -56,6 +56,22 @@ class ScriptedAdapter {
   }
 
   async *stream(options) {
+    if (options.purpose === 'session-title') {
+      log({
+        type: 'request',
+        provider: options.provider,
+        model: options.model,
+        purpose: options.purpose,
+        sessionId: options.sessionId ?? null,
+        mainRequest: mainRequests,
+      })
+      const text = 'Codex route acceptance'
+      yield { type: 'block-start', index: 0, blockType: 'text' }
+      yield { type: 'text-delta', index: 0, text }
+      yield { type: 'block-end', index: 0, block: { type: 'text', text } }
+      yield { type: 'finish', reason: { kind: 'stop' } }
+      return
+    }
     mainRequests += 1
     log({
       type: 'request',
@@ -65,14 +81,6 @@ class ScriptedAdapter {
       sessionId: options.sessionId ?? null,
       mainRequest: mainRequests,
     })
-    if (options.purpose === 'session-title') {
-      const text = 'Codex route acceptance'
-      yield { type: 'block-start', index: 0, blockType: 'text' }
-      yield { type: 'text-delta', index: 0, text }
-      yield { type: 'block-end', index: 0, block: { type: 'text', text } }
-      yield { type: 'finish', reason: { kind: 'stop' } }
-      return
-    }
     if (mainRequests === 1) {
       yield { type: 'block-start', index: 0, blockType: 'tool-call' }
       yield {
