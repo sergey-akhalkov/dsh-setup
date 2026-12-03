@@ -42,7 +42,7 @@ per-tool prerequisite instructions below and does not restate the pins.
 Run this from an ordinary PowerShell window:
 
 ```powershell
-irm https://raw.githubusercontent.com/sergey-akhalkov/dsh-setup/main/install.ps1 | iex
+irm https://raw.githubusercontent.com/sergey-akhalkov/dsh-studio/main/install.ps1 | iex
 ```
 
 The command downloads and executes the installer in one pipeline: it prints its plan, closes
@@ -52,7 +52,7 @@ The pipeline needs no execution-policy change, because a downloaded expression i
 From `cmd.exe`, wrap it the same way as other installers:
 
 ```powershell
-powershell -ExecutionPolicy Bypass -c "irm https://raw.githubusercontent.com/sergey-akhalkov/dsh-setup/main/install.ps1 | iex"
+powershell -ExecutionPolicy Bypass -c "irm https://raw.githubusercontent.com/sergey-akhalkov/dsh-studio/main/install.ps1 | iex"
 ```
 
 The script resolves the setup version from the published market index and falls back to the newest
@@ -62,8 +62,8 @@ The pipeline form runs with the default options. For `-DryRun`, `-Profile`, `-Se
 `-SetupSpec`, download the script and run the file:
 
 ```powershell
-$installer = Join-Path $env:TEMP 'dsh-setup-install.ps1'
-Invoke-WebRequest https://raw.githubusercontent.com/sergey-akhalkov/dsh-setup/main/install.ps1 -OutFile $installer
+$installer = Join-Path $env:TEMP 'dsh-studio-install.ps1'
+Invoke-WebRequest https://raw.githubusercontent.com/sergey-akhalkov/dsh-studio/main/install.ps1 -OutFile $installer
 & $installer -DryRun
 ```
 
@@ -131,7 +131,7 @@ The installer creates `DeepSeek Harness (Administrator)` on the current user's D
 Windows UAC prompt; it does not elevate the current app. Close DeepSeek Harness before using it, and
 keep the normal shortcut for everyday work.
 
-The `@dsh-setup/plugin-admin-indicator` bundle adds a shield and the visible label **Standard User** or
+The `@dsh-studio/plugin-admin-indicator` bundle adds a shield and the visible label **Standard User** or
 **Administrator** next to the composer permission control; the label collapses to the shield on narrow
 windows. Its “Create admin desktop shortcut” menu action calls the fixed authenticated route and shows a
 native success or error toast; it never reads or changes the composer draft and works alongside
@@ -163,7 +163,7 @@ installer selects them; the setup bundle does not duplicate their rows or add th
 - **Change requests & worktrees** — `@deepseek-ai/dsh-experimental-forge-bundle`
 - **Conversation-following titles** — `@deepseek-ai/dsh-experimental-session-titles-bundle`
 
-Codex subagents come from the setup bundle's `@dsh-setup/plugin-codex-subagent`; the stock
+Codex subagents come from the setup bundle's `@dsh-studio/plugin-codex-subagent`; the stock
 `@deepseek-ai/dsh-subagent-codex` bundle is not selected by the installer.
 
 The list is the single source in [`dsh.json`](../dsh.json) (`installBundles`); the standalone installer
@@ -171,11 +171,11 @@ contains its own copy, and repository validation fails if the two disagree.
 
 ### Setup-provided plugin bundles
 
-In addition to the shipped DSH bundles above, the setup bundle mounts its own `@dsh-setup/plugin-*`
+In addition to the shipped DSH bundles above, the setup bundle mounts its own `@dsh-studio/plugin-*`
 rows; the root `README.md` plugin table lists them all. The verification gate is inert until an owner
 configures it:
 
-- **Verification gate** — `@dsh-setup/plugin-verification-gate` (row `dsh-studio-verification-gate`).
+- **Verification gate** — `@dsh-studio/plugin-verification-gate` (row `dsh-studio-verification-gate`).
   It refuses to close a code-changing turn until one exact check command succeeds after the last
   edit. The shipped row has no `commands`, so every turn closes as before. To use it, name the check
   in the profile's `cordis.patch.yml` (a patch replaces the whole config, so restate it):
@@ -196,7 +196,7 @@ The installer also installs one third-party bundle from a commit-pinned git spec
 design skill for prototypes, slides, infographics, App Store images, and motion. It is a skill, so
 it costs no prompt text per request: the catalog lists it, and its body loads only when invoked.
 
-The bundle is not part of `@dsh-setup/setup`; it is a separate profile dependency that the installer
+The bundle is not part of `@dsh-studio/setup`; it is a separate profile dependency that the installer
 adds with `dsh plugin add` and selects before the setup bundle, so the setup stays last. Keeping it
 separate keeps its 47 MB asset tree out of this repository and out of every setup install, and leaves
 the upstream package to own its skill provider and its own dependencies. The spec pins a commit, so
@@ -218,7 +218,7 @@ Screenshots, PPTX export, and MP4 rendering need a Chromium that Playwright can 
 
 The catalog entry is English. The upstream skill is Chinese-only: its catalog line and its trigger
 words are Chinese, so an English or Russian request would not route to it. The setup mounts
-`@dsh-setup/plugin-huashu-design`, which wins the `huashu-design` name with a rank between a user
+`@dsh-studio/plugin-huashu-design`, which wins the `huashu-design` name with a rank between a user
 skill and the bundled root: the skills list shows an English description and English trigger words,
 and loading returns the installed upstream manual unchanged plus an English directive to talk in the
 user's language and write the deliverable's own copy in English unless asked otherwise. The adapter
@@ -241,10 +241,10 @@ Use this path when you cannot run the installer, for example on a CLI-only machi
 2. In **Discover**, select **Add index source** and enter:
 
    ```text
-   https://sergey-akhalkov.github.io/dsh-setup/index.json
+   https://sergey-akhalkov.github.io/dsh-studio/index.json
    ```
 
-3. Select the **dsh-setup** market, open the **dsh-setup** entry, and select **Install**.
+3. Select the **dsh-studio** market, open the **dsh-studio** entry, and select **Install**.
 4. Confirm the version and its source. The bundle is added to the running profile, its patch applies,
    and the setup rows and owner defaults appear in the composed config.
 
@@ -272,7 +272,7 @@ The setup is an ordinary git-hosted bundle. Install a specific release commit di
 when the market is unavailable or you want an exact pin):
 
 ```sh
-dsh plugin --profile desktop add "git+https://github.com/sergey-akhalkov/dsh-setup.git#<commit>&path:/packages/setup"
+dsh plugin --profile desktop add "git+https://github.com/sergey-akhalkov/dsh-studio.git#<commit>&path:/packages/setup"
 ```
 
 Quit DeepSeek Harness completely before running that command, then start it again. The commit and
@@ -317,7 +317,7 @@ To pin an exact version or install a checkout, use the downloaded-file form with
 
 ## Apply local changes from a linked checkout
 
-Check the profile's `dependencies."@dsh-setup/setup"` in `profiles/<name>/package.json` under the
+Check the profile's `dependencies."@dsh-studio/setup"` in `profiles/<name>/package.json` under the
 Harness home. When it is `link:<absolute checkout>/packages/setup`, the app reads that checkout
 directly; no release or reinstall is involved. After changing an asset or manifest, run `pnpm gen`
 (and `pnpm build` for Host/Client code), then **fully quit and relaunch** DeepSeek Harness. A page
@@ -336,7 +336,7 @@ shell hosted by the running app.
 The setup configures Serena's symbol-level code tools as a lazy MCP server: `serena` is one of the two
 servers in the `dsh-studio-mcp-lazy` row, reached through `mcp_tools` and `mcp_call` (see
 [lazy-mcp.md](lazy-mcp.md)). No static adapter row is mounted, so no `mcp__serena__*` tool schema is
-sent in each request. The `@dsh-setup/plugin-serena` bundle ships the always-on trigger and the
+sent in each request. The `@dsh-studio/plugin-serena` bundle ships the always-on trigger and the
 `serena-discipline` skill that describe the lazy path; see [Serena code guidance](serena.md) for the
 rule, its prompt cost and its opt-out.
 
@@ -479,7 +479,7 @@ that spawns the same server. The same one-home rule applies inside the profile.
 
 ## OpenSpec
 
-The setup ships the six core OpenSpec skills from `@dsh-setup/plugin-openspec`. The catalog lists them
+The setup ships the six core OpenSpec skills from `@dsh-studio/plugin-openspec`. The catalog lists them
 in every session, a skill body loads only when invoked, and the skills work on the workspace's own
 `openspec/` root.
 
@@ -500,7 +500,7 @@ packaged definitions win. See [openspec.md](openspec.md) for the full workflow a
 
 ## Hindsight memory
 
-The setup ships `@dsh-setup/plugin-hindsight`, which mounts the official native
+The setup ships `@dsh-studio/plugin-hindsight`, which mounts the official native
 `@vectorize-io/hindsight-coding-agents` DSH entry point and defaults it to a local
 `hindsight-embed` daemon at `http://127.0.0.1:8888`. The pinned release of each is recorded once in
 the dependency inventory

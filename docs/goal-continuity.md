@@ -1,6 +1,6 @@
 # Goal continuity, user-decision review, and work checkpoints
 
-`@dsh-setup/plugin-goal-continuity` keeps an active goal alive across recoverable harness stops,
+`@dsh-studio/plugin-goal-continuity` keeps an active goal alive across recoverable harness stops,
 adopts a goal for an eligible substantial root turn that has none, re-arms an idle goal from a
 watchdog, reviews every model-proposed goal block and every goal-round user question with one
 independent, bounded, read-only model call before either can end or hold the run, and requires one

@@ -1,6 +1,6 @@
 # Workflows
 
-`@dsh-setup/plugin-workflows` has two halves in one row (`dsh-studio-workflows`):
+`@dsh-studio/plugin-workflows` has two halves in one row (`dsh-studio-workflows`):
 
 - the read-only **observability** surface from `add-workflow-observability` — a per-session event journal, a shadow trigger catalog, a run projection, health, the read API, and the Workflows view;
 - the **obligation engine** from `add-workflow-obligations` — stored definitions, deterministic triggers, durable runs, evidence-verified steps, and the gates that refuse a turn close or an `openspec` creation/archive while a required step is open.
@@ -17,7 +17,7 @@ Top-level fields: `v`, `id` (lowercase kebab, also the install file name), `name
 
 A step has `id`, `title`, `executor` (`main`, `subagent`, `tool`, `branch`, `loop`, `human`, `review`), optional `prompt`, an `evidence` completion contract, `next` (a step id or `end`), optional `blockTurnClose`, `nonCritical`, `ownership`, `legacy`, and the executor-specific object. A `branch` step declares `branch: {predicate, then, else}`; a `loop` step declares `loop: {maxIterations (≤50), stop, next, cap}` and must be the only way to iterate. An `all` evidence contract is a non-empty recursive list, passes only when every item passes, and its failure names the first failing item path (`items[0].items[1]`). A `review` step declares `review: {target, instruction, scope (`whole`or`task`), phase?}` and runs the reviewer natively (see [Review executor](#review-executor)).
 
-Installed definitions: the engine ships `spec-review`, `task-review`, `integration-review`, `retro`, and `verify`; the three review definitions run on the `review` executor, declare `settings.gate: "review"` with their gate identity, are `own` with no legacy source, and opt in to model starts so the audit's review call can start them. `@dsh-setup/plugin-openspec` contributes `change-intake` (active, own, `settings.gate: "intake"`, with its `spec-review` step owned by the review executor on the shared whole-spec review identity) when the engine's registry service is available.
+Installed definitions: the engine ships `spec-review`, `task-review`, `integration-review`, `retro`, and `verify`; the three review definitions run on the `review` executor, declare `settings.gate: "review"` with their gate identity, are `own` with no legacy source, and opt in to model starts so the audit's review call can start them. `@dsh-studio/plugin-openspec` contributes `change-intake` (active, own, `settings.gate: "intake"`, with its `spec-review` step owned by the review executor on the shared whole-spec review identity) when the engine's registry service is available.
 
 ### Definition registry
 

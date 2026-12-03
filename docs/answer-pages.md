@@ -6,7 +6,7 @@ model writes only the content; the CLI owns layout, diagrams, colours, and dark 
 4,893 -> 612 output tokens on the same nine pages, because a page does not spend tokens on SVG
 coordinates, CSS, or tags ([benchmark](https://github.com/QingYunA/answer-me-with-html/blob/main/bench/README.md)).
 
-`@dsh-setup/plugin-answer-page` packages that skill and renderer for DeepSeek Harness. The upstream
+`@dsh-studio/plugin-answer-page` packages that skill and renderer for DeepSeek Harness. The upstream
 project is MIT licensed, copyright (c) 2026 Answer me with HTML contributors, maintained by QingYunA.
 
 ## What the plugin ships
@@ -107,12 +107,12 @@ listed by the lock still fails `pnpm validate:repo`.
 
 ## Install, remove, and override
 
-The plugin is part of the full setup bundle, so `install.ps1` or installing `@dsh-setup/setup` from
+The plugin is part of the full setup bundle, so `install.ps1` or installing `@dsh-studio/setup` from
 Discover enables it. To install only this plugin, use its own Discover entry or a commit-pinned git
 specification with the application fully quit:
 
 ```sh
-dsh plugin --profile desktop add "git+https://github.com/sergey-akhalkov/dsh-setup.git#<commit>&path:/packages/plugin-answer-page"
+dsh plugin --profile desktop add "git+https://github.com/sergey-akhalkov/dsh-studio.git#<commit>&path:/packages/plugin-answer-page"
 ```
 
 Use either the full setup or the individual plugin for this package, never both: installing both

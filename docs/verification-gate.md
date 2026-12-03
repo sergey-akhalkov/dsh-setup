@@ -1,6 +1,6 @@
 # Verification gate
 
-`@dsh-setup/plugin-verification-gate` (row `dsh-studio-verification-gate`) is a Host-only turn-close
+`@dsh-studio/plugin-verification-gate` (row `dsh-studio-verification-gate`) is a Host-only turn-close
 gate. A turn that changed source files cannot close until one configured check command has succeeded
 _after_ the last edit. It observes tool results and the stop boundary; it never runs, rewrites, or
 cancels a tool call, calls a model, or writes a review record.
@@ -160,5 +160,5 @@ confused.
 - Uninstall the bundle. Disabling or removing the row stops every steer; there is no in-session
   bypass and no tool that clears the gate.
 
-The bundle is installable on its own and needs no other `@dsh-setup` bundle. Installing both the
+The bundle is installable on its own and needs no other `@dsh-studio` bundle. Installing both the
 setup and the individual plugin mounts the same row twice; choose one.

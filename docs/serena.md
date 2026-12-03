@@ -1,10 +1,10 @@
 # Serena code guidance
 
-`@dsh-setup/plugin-serena` ships one row: the guidance row. It contributes a short always-on trigger
+`@dsh-studio/plugin-serena` ships one row: the guidance row. It contributes a short always-on trigger
 and the on-demand `serena-discipline` skill. The server itself is the setup's lazy `serena` entry, so a
 session reaches Serena through `mcp_tools`/`mcp_call` and never through static `mcp__serena__*` tools.
 A standalone install of this package provides the guidance only: configure the server with
-[`@dsh-setup/plugin-mcp-lazy`](lazy-mcp.md), or add a static adapter row yourself (the lazy one-home
+[`@dsh-studio/plugin-mcp-lazy`](lazy-mcp.md), or add a static adapter row yourself (the lazy one-home
 rule applies to whichever home you choose).
 
 ## What the plugin ships

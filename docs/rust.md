@@ -1,6 +1,6 @@
 # Rust
 
-The `@dsh-setup/plugin-rust` bundle packages one on-demand skill for Rust work: MSRV-gated use of
+The `@dsh-studio/plugin-rust` bundle packages one on-demand skill for Rust work: MSRV-gated use of
 newer standard-library APIs, the narrowest sufficient `cargo check`, `test` or `clippy` command, and
 diagnosis of slow builds, slow tests and a growing target directory. It is first-party guidance for
 DeepSeek Harness rather than a vendored third-party prompt.
@@ -25,12 +25,12 @@ to turn off.
 
 ## Install
 
-The plugin is part of the full setup bundle, so `install.ps1` or installing `@dsh-setup/setup` from
+The plugin is part of the full setup bundle, so `install.ps1` or installing `@dsh-studio/setup` from
 Discover enables it. To install only this plugin, use its entry in the Discover tab, or install a
 commit-pinned git specification with the application fully quit:
 
 ```sh
-dsh plugin --profile desktop add "git+https://github.com/sergey-akhalkov/dsh-setup.git#<commit>&path:/packages/plugin-rust"
+dsh plugin --profile desktop add "git+https://github.com/sergey-akhalkov/dsh-studio.git#<commit>&path:/packages/plugin-rust"
 ```
 
 Use either the full setup or this plugin, never both: installing both mounts the same bundle twice.

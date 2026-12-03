@@ -7,7 +7,7 @@ local `hindsight-embed` daemon. No Hindsight Cloud account or Docker is used.
 
 ## What the setup ships
 
-- `@dsh-setup/plugin-hindsight` mounts the official `@vectorize-io/hindsight-coding-agents@0.8.2`
+- `@dsh-studio/plugin-hindsight` mounts the official `@vectorize-io/hindsight-coding-agents@0.8.2`
   DSH entry point, so the upstream plugin owns recall, injection, retention, the `hindsight_*`
   tools, and the companion skill.
 - The row `dsh-studio-hindsight` defaults to `serverMode: self-hosted` at
@@ -26,14 +26,14 @@ The documented one-command installer runs the Hindsight phase after it installs 
 profile:
 
 ```powershell
-irm https://raw.githubusercontent.com/sergey-akhalkov/dsh-setup/main/install.ps1 | iex
+irm https://raw.githubusercontent.com/sergey-akhalkov/dsh-studio/main/install.ps1 | iex
 ```
 
 The Hindsight-only entry point still works for repairs and is what `restore-hindsight.ps1` calls;
 `setup-hindsight.ps1` is a thin forwarder to `install.ps1 -HindsightOnly`:
 
 ```powershell
-irm https://raw.githubusercontent.com/sergey-akhalkov/dsh-setup/main/setup-hindsight.ps1 | iex
+irm https://raw.githubusercontent.com/sergey-akhalkov/dsh-studio/main/setup-hindsight.ps1 | iex
 ```
 
 Prerequisites on the PC:
@@ -116,7 +116,7 @@ options:
 
 ```powershell
 $installer = Join-Path $env:TEMP 'install.ps1'
-Invoke-WebRequest https://raw.githubusercontent.com/sergey-akhalkov/dsh-setup/main/install.ps1 -OutFile $installer
+Invoke-WebRequest https://raw.githubusercontent.com/sergey-akhalkov/dsh-studio/main/install.ps1 -OutFile $installer
 & $installer -HindsightOnly -DryRun
 ```
 
@@ -226,7 +226,7 @@ Every bank is exported as JSON into a private Git repository, on by default. The
 incident that emptied the Harness home and the local database is what this protects against: the
 repository lives outside both, and its Git history keeps every committed snapshot.
 
-The exporter is part of `@dsh-setup/plugin-hindsight` and deliberately small:
+The exporter is part of `@dsh-studio/plugin-hindsight` and deliberately small:
 
 - it runs every `export.intervalMinutes` minutes (default 5), after a session goes idle, and once
   best-effort when the Host disposes the plugin;

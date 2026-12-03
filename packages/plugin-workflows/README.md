@@ -1,4 +1,4 @@
-# @dsh-setup/plugin-workflows
+# @dsh-studio/plugin-workflows
 
 Read-only Workflows tab for the DSH conversation view: the shadow trigger
 catalog, the observed session events, projected runs, the Why-not rows, and

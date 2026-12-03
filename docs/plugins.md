@@ -171,9 +171,9 @@ state file is never copied between machines. The served group must contain only 
 bot, and the owner binds it with `/start`. The full security model, setup, limits, shared-token
 `409` backoff, migration, and the pending live transport spike are in [telegram.md](telegram.md).
 
-| Bundle                                                      | Row                   | Setup default | Guide                      |
-| ----------------------------------------------------------- | --------------------- | ------------- | -------------------------- |
-| [`@dsh-setup/plugin-telegram`](../packages/plugin-telegram) | `dsh-studio-telegram` | disabled      | [telegram.md](telegram.md) |
+| Bundle                                                       | Row                   | Setup default | Guide                      |
+| ------------------------------------------------------------ | --------------------- | ------------- | -------------------------- |
+| [`@dsh-studio/plugin-telegram`](../packages/plugin-telegram) | `dsh-studio-telegram` | disabled      | [telegram.md](telegram.md) |
 
 | Key              | Default  | Meaning                                                                                                                   |
 | ---------------- | -------- | ------------------------------------------------------------------------------------------------------------------------- |
@@ -443,7 +443,7 @@ beside Chat and Trajectory. It answers two kinds of question from the session ev
 writes: whether a rule fired and a plugin still works, and whether the **work itself** improved quality,
 token cost, speed, or autonomy. It adds no telemetry pipeline, no second log, and no file of its own.
 The Host reads through `ctx.sessionQuery`, aggregates in memory, and serves
-`GET /plugins/dsh-setup-observability/report?range=<range>&session=<id>` to the Client. A bounded
+`GET /plugins/dsh-studio-observability/report?range=<range>&session=<id>` to the Client. A bounded
 in-memory cache keyed by session id plus event count and newest event time makes a repeated request
 cheap, including the baseline read; a 10-second report cache per range answers a repeated view switch
 without recomputing, and the Client keeps the last report for 30 seconds to paint before the fresh one
@@ -863,7 +863,7 @@ absent.
 Typing it opens the native `popupSelect` shell with one row per unfinished change in the open
 session's workspace, labeled with the change name and its `completed/total` task progress. Completed
 changes are omitted, so a root whose changes are all closed shows the shell's empty state. The rows
-come from `GET /api/plugins/dsh-setup-openspec/changes?session=<id>`: a read-only, session-scoped Host
+come from `GET /api/plugins/dsh-studio-openspec/changes?session=<id>`: a read-only, session-scoped Host
 fetch route registered on the carrier-neutral `connection.fetch` registry, so the Web `/api` bridge
 and the desktop shell carrier both serve it. It runs the documented `openspec list --json` CLI in the
 session's workspace under a 60-second process-tree timeout. A workspace without its own `openspec/`
@@ -971,12 +971,12 @@ delta specs touched that capability. A history row opens its archived change tab
 read-only except for the `Archive` action: it never syncs, validates, ticks a task, edits a file, or
 archives a change that is not complete.
 
-The three read routes are `GET /api/plugins/dsh-setup-openspec/changes?session=<id>` (active
+The three read routes are `GET /api/plugins/dsh-studio-openspec/changes?session=<id>` (active
 `changes`, additive `archived`, and `counts`; an active row carries the optional `review` field when
 the workflows engine is installed),
-`GET /api/plugins/dsh-setup-openspec/change?session=<id>&name=<change>` (add `&archived=1` for the
-archive family), and `GET /api/plugins/dsh-setup-openspec/specs?session=<id>` (add `&id=<capability>`
-for one spec). The one write route is `POST /api/plugins/dsh-setup-openspec/archive` with
+`GET /api/plugins/dsh-studio-openspec/change?session=<id>&name=<change>` (add `&archived=1` for the
+archive family), and `GET /api/plugins/dsh-studio-openspec/specs?session=<id>` (add `&id=<capability>`
+for one spec). The one write route is `POST /api/plugins/dsh-studio-openspec/archive` with
 `{ session, name }`: it resolves the workspace from the live session, requires a CLI-reported active
 change whose tasks are all done, asks the engine gate when present, and runs the bounded
 `openspec archive <name> --yes` CLI (no shell built from the name) before returning the CLI-reported
@@ -1021,8 +1021,8 @@ action rather than an empty workspace.
 definition and the four OpenSpec shadow triggers (`openspec-tasks-checked`, `openspec-review-recorded`,
 `openspec-change-created`, `openspec-change-archived`) from its own read-only `assets/workflows/`. The
 engine dependency is optional: the host half waits for the `workflowsDefinitions` host service through
-`ctx.inject` and registers `{ source: '@dsh-setup/plugin-openspec', definitions, triggers }`; the
-design page lists them with the source `plugin:@dsh-setup/plugin-openspec`. There is no bundle or
+`ctx.inject` and registers `{ source: '@dsh-studio/plugin-openspec', definitions, triggers }`; the
+design page lists them with the source `plugin:@dsh-studio/plugin-openspec`. There is no bundle or
 package dependency on the workflows engine, and a profile without it registers nothing while the
 picker, panel and six skills keep working. The assets are read-only: editing the definition creates a
 workspace-local copy through the engine's editor and approval flow, the plugin asset stays unchanged,
@@ -1187,10 +1187,10 @@ The page is read-only against the repository and needs no network beyond its own
 is validated offline; see the refresh recipe and the range, coverage, and exclusion rules in
 [contributing.md](contributing.md#dependency-inventory).
 
-## DSH setup settings page
+## Setup settings page
 
 [`packages/plugin-settings`](../packages/plugin-settings) contributes one Settings section (id
-`dsh-setup`) that lists every `dsh-studio-*` row the settings mirror exposes, grouped as live settings
+`dsh-studio`) that lists every `dsh-studio-*` row the settings mirror exposes, grouped as live settings
 and profile-file rows. It is the setup's own surface: rows outside the id prefix are never listed,
 exported, or written, and a profile without the Harness settings stack never shows the section.
 
@@ -1292,7 +1292,7 @@ a child under a secret-declared parent can be displayed, exported, imported, or 
 non-secret field; and `SettingsForms.write` rebuilds every volatile object from the projected fields,
 so a sparse import can drop an unnamed sibling property of a volatile object. The page keeps every
 secret role the Host preserves and refuses nothing it cannot preserve. Both exceptions are tracked in
-[issue #29](https://github.com/sergey-akhalkov/dsh-setup/issues/29) and are removed when a supported
+[issue #29](https://github.com/sergey-akhalkov/dsh-studio/issues/29) and are removed when a supported
 Host preserves ancestor secret roles and untouched sibling properties respectively.
 
 Import validates the whole document (`version` exactly 1, a `settings` object) and then each named
@@ -1315,7 +1315,7 @@ configuration: they can change worktree cleanup, review retry budgets, and check
 treat the file as untrusted input.
 
 A setup installation already ships this bundle: update the setup bundle and do not also select
-`@dsh-setup/plugin-settings` for the same profile, because both mount the `dsh-studio-settings` row.
+`@dsh-studio/plugin-settings` for the same profile, because both mount the `dsh-studio-settings` row.
 Disabling the row or downgrading the set turns the page off while written values stay valid. The
 exact record shape, refusal matrix, and file semantics are in
 [packages/plugin-settings/docs/DETAIL.md](../packages/plugin-settings/docs/DETAIL.md).

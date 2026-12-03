@@ -10,7 +10,7 @@ contract.
 
 ## What the setup configures
 
-`@dsh-setup/plugin-question-timeout` (row `dsh-setup-question-timeout`) carries `timed` (default
+`@dsh-studio/plugin-question-timeout` (row `dsh-studio-question-timeout`) carries `timed` (default
 `true`) and `timeout` in seconds (default `300`), read from the profile-local settings file
 `.dsh-setup-question-timeout.json`. On activation and on every save of that file it reads every
 installed `preset-*` declaration, rewrites that declaration's `tool-ask-user` child row to

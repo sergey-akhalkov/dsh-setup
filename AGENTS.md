@@ -1,6 +1,6 @@
 # AGENTS.md
 
-Operating guide for coding agents in **dsh-setup**: a portable, installable DeepSeek Harness (DSH)
+Operating guide for coding agents in **dsh-studio**: a portable, installable DeepSeek Harness (DSH)
 setup. It is the source of truth for one setup bundle, the individual plugin bundles it contains, a
 static plugin-market index, and the one-command installer.
 
@@ -22,7 +22,7 @@ A DSH **profile** is `package.json` (with an ordered `dsh.profile.bundles` list)
 dependencies are never applied. A **bundle** is a package that declares `dsh.bundle.patch`;
 installing it means adding the package dependency **and** appending its name to
 `dsh.profile.bundles` (what `dsh plugin --profile <name> add <spec>` does). This repo ships
-`@dsh-setup/setup`: a generated meta-bundle whose patch inserts every plugin row and then applies
+`@dsh-studio/setup`: a generated meta-bundle whose patch inserts every plugin row and then applies
 owner defaults, and which vendors every plugin's publishable files under
 `packages/setup/node_modules` so one git install ships all code. `install.ps1` performs
 the shipped-bundle selections a third-party bundle cannot do and installs the setup last.
@@ -58,7 +58,7 @@ resume interrupted runs after any reload.
 - **Handwritten**: plugin sources and metadata, `scripts/**`, `docs/**`, `README.md`, `dsh.json`,
   `openspec/**`, and `install.ps1` (carefully).
 - **Generated, never hand-edited**: plugin `cordis.patch.yml` (`pnpm gen`), `lib/**` (`pnpm build`),
-  `packages/setup/{package.json,cordis.patch.yml,node_modules/@dsh-setup/**}` (`pnpm gen`),
+  `packages/setup/{package.json,cordis.patch.yml,node_modules/@dsh-studio/**}` (`pnpm gen`),
   `market/**` (CI release), vendored Ponytail/OpenSpec assets (their update scripts).
 - Generated output is committed: after a source change, run `pnpm gen` and/or `pnpm build`, then
   commit; CI rejects drift.
@@ -68,7 +68,7 @@ The full path-by-path table:
 
 ## 4. Create a new plugin package
 
-Name it `packages/plugin-<name>`, package name `@dsh-setup/plugin-<name>`. Start from the closest
+Name it `packages/plugin-<name>`, package name `@dsh-studio/plugin-<name>`. Start from the closest
 existing package shape (`packages/plugin-rust` is Host-only); a bundle that only connects an external
 MCP server can skip the TypeScript project. The full checklist — manifest, fragment, Host/Client
 halves, metadata, tsconfig reference, tests, regeneration, README row, definition of done — is
@@ -82,7 +82,7 @@ delta specs, and `tasks.md`, and is archived under `openspec/changes/archive/<da
 
 Flow: **propose** (proposal -> design -> delta specs -> tasks) -> **apply** (implement and tick
 tasks) -> **sync** deltas into main specs -> **archive**. Use the packaged OpenSpec skills (shipped by
-`@dsh-setup/plugin-openspec`) when available, otherwise follow the same flow manually. A behavior
+`@dsh-studio/plugin-openspec`) when available, otherwise follow the same flow manually. A behavior
 change that touches a documented requirement updates its delta spec and design rationale in the same
 change.
 

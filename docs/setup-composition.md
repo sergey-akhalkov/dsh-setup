@@ -14,12 +14,12 @@ plugin package, the owner defaults, and the supported DSH version range.
 
 ## Outputs
 
-| Output                                            | Generated content                                                                  |
-| ------------------------------------------------- | ---------------------------------------------------------------------------------- |
-| `packages/plugin-*/cordis.patch.yml`              | that plugin's bundle patch                                                         |
-| `packages/setup/cordis.patch.yml`                 | every plugin row, then every owner default                                         |
-| `packages/setup/package.json`                     | manifest with exact plugin dependencies, `bundleDependencies`, icon, and DSH range |
-| `packages/setup/node_modules/@dsh-setup/plugin-*` | vendored copy of each plugin package's publishable files                           |
+| Output                                             | Generated content                                                                  |
+| -------------------------------------------------- | ---------------------------------------------------------------------------------- |
+| `packages/plugin-*/cordis.patch.yml`               | that plugin's bundle patch                                                         |
+| `packages/setup/cordis.patch.yml`                  | every plugin row, then every owner default                                         |
+| `packages/setup/package.json`                      | manifest with exact plugin dependencies, `bundleDependencies`, icon, and DSH range |
+| `packages/setup/node_modules/@dsh-studio/plugin-*` | vendored copy of each plugin package's publishable files                           |
 
 All of it is committed. `pnpm gen` rewrites it; `pnpm gen:check` fails when the working tree does
 not match, and CI runs the check on every pull request.
@@ -71,12 +71,12 @@ preferences remain the user's.
 
 ## The setup settings page row
 
-`@dsh-setup/plugin-settings` is composed like every other plugin: its fragment inserts the single
+`@dsh-studio/plugin-settings` is composed like every other plugin: its fragment inserts the single
 row `dsh-studio-settings`, the generator vendors its publishable files under
 `packages/setup/node_modules`, and the aggregated setup patch inserts the row once. It carries no
 `defaults.yml` entry because it has no configuration; the page it registers reads the settings the
 other rows expose. A setup installation therefore updates the setup bundle only — never select the
-individual `@dsh-setup/plugin-settings` bundle for the same profile, because both mount the same row.
+individual `@dsh-studio/plugin-settings` bundle for the same profile, because both mount the same row.
 A profile patch can disable `dsh-studio-settings` like any setup row.
 
 ## Shipping a row disabled

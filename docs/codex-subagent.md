@@ -1,6 +1,6 @@
 # Codex subagent (bundled CLI)
 
-`@dsh-setup/plugin-codex-subagent` adds Codex as a DeepSeek Harness subagent
+`@dsh-studio/plugin-codex-subagent` adds Codex as a DeepSeek Harness subagent
 target backed by a **pinned bundled Codex CLI**: the npm dependency
 `@openai/codex` `0.170.0` and its platform binary. The repository commits no
 binary; the profile's package install fetches it. `codexPath` and `PATH` remain
@@ -282,7 +282,7 @@ The live acceptance has two paths, neither part of `pnpm test` or CI:
   authentication; abort and usage checks live in the package unit tests.
 - The host acceptance [`scripts/manual/accept-codex-route.mjs`](../scripts/manual/accept-codex-route.mjs),
   run with `node scripts/manual/accept-codex-route.mjs`. It creates a throwaway `DSH_HOME`, installs
-  the built `@dsh-setup/plugin-codex-subagent` package into a profile from the shipped `headless`
+  the built `@dsh-studio/plugin-codex-subagent` package into a profile from the shipped `headless`
   template, installs the scripted parent adapter
   [`scripts/manual/fixtures/codex-route-provider`](../scripts/manual/fixtures/codex-route-provider),
   and runs `dsh --profile probe --json` from a temp workspace; the scripted call gives the child its

@@ -1,6 +1,6 @@
 # Loop guard
 
-`@dsh-setup/plugin-loop-guard` (row `dsh-studio-loop-guard`) detects a repeated line in the model's
+`@dsh-studio/plugin-loop-guard` (row `dsh-studio-loop-guard`) detects a repeated line in the model's
 streamed output, ends that model response early, and steers the model back to a constructive step.
 It ships enabled by default with the setup bundle and needs no Client half, prompt section, or
 external runtime.
@@ -111,7 +111,7 @@ Do not install both the setup bundle and this plugin individually: the row id wo
 
 Run alone, the guard does not touch a goal: the recovery notice is ordinary steering, and the
 automatic turn reset is a cancellation that `dsh-goal-round-driver` would otherwise record as a paused
-goal round. The setup bundle ships [`@dsh-setup/plugin-goal-continuity`](goal-continuity.md) enabled by
+goal round. The setup bundle ships [`@dsh-studio/plugin-goal-continuity`](goal-continuity.md) enabled by
 default, and its reset handoff keeps the goal `active` (disarmed) across a `loop-guard:reset:`
 cancellation instead of pausing it. The guard's own follow-up turn runs with the goal still active; a
 resumable settlement of that follow-up re-arms the goal, and a follow-up that does not qualify leaves

@@ -1,4 +1,4 @@
-# Contributing to dsh-setup
+# Contributing to dsh-studio
 
 This page carries the repository detail that [AGENTS.md](../AGENTS.md) summarizes. The fast path is
 capped at 16,000 bytes by `scripts/lib/workspace.ts` and enforced by `pnpm validate:repo`;
@@ -23,7 +23,7 @@ existing page) rather than in `AGENTS.md`.
 | `packages/setup/defaults.yml`, `locale/en.json`, `icon.svg` | Owner defaults and setup card metadata                                                    | yes                                                     |
 | `packages/setup/package.json`                               | Generated setup manifest (plugin deps, hoisted plugin runtime deps, `bundleDependencies`) | **no** (`pnpm gen`; version only via `release:prepare`) |
 | `packages/setup/cordis.patch.yml`                           | Generated aggregated setup patch                                                          | **no** (`pnpm gen`)                                     |
-| `packages/setup/node_modules/@dsh-setup/**`                 | Generated vendored plugin copies; tracked despite `.gitignore`                            | **no** (`pnpm gen`)                                     |
+| `packages/setup/node_modules/@dsh-studio/**`                | Generated vendored plugin copies; tracked despite `.gitignore`                            | **no** (`pnpm gen`)                                     |
 | `scripts/**`                                                | Build, generation, market, validation, release helpers                                    | yes                                                     |
 | `install.ps1`                                               | Standalone installer (duplicates `dsh.json` metadata on purpose)                          | yes, carefully                                          |
 | `dsh.json`                                                  | Supported DSH versions, engines range, installer bundle lists, repository URL             | yes                                                     |
@@ -106,7 +106,7 @@ those figures are historical observations, not the budget basis.
 
 ## Create a new plugin package (the main task)
 
-Name it `packages/plugin-<name>`, package name `@dsh-setup/plugin-<name>`; start from the closest
+Name it `packages/plugin-<name>`, package name `@dsh-studio/plugin-<name>`; start from the closest
 existing package shape (`packages/plugin-rust` for a Host-only bundle) and rename it. A bundle that
 only connects an external MCP server can skip the TypeScript project entirely: keep `package.json`,
 `cordis.fragment.yml`, `locale/en.json`, and `icon.svg`, and skip `main`/`types`/`dsh.client`, `src/`,
@@ -166,7 +166,7 @@ Checklist:
    export const inject = ['slots']
    export function apply(ctx: Context): void {
      ctx.slots.inject('conversation.composer.dock', () =>
-       ctx.slots.register({ name: 'conversation.composer.dock', id: 'dsh-setup-<slug>', order: 50 }, Component),
+       ctx.slots.register({ name: 'conversation.composer.dock', id: 'dsh-studio-<slug>', order: 50 }, Component),
      )
    }
    ```
@@ -230,7 +230,7 @@ plugin mode, 2.31 s setup mode), and a Host edit applies in place through a prof
 (3.67 s, 5.90 s in setup mode) with the session alive. The restart path is only the fallback when the
 trigger cannot be written.
 
-**Applying a change to the live profile.** Check the profile's `dependencies."@dsh-setup/setup"` in
+**Applying a change to the live profile.** Check the profile's `dependencies."@dsh-studio/setup"` in
 the Harness home (`profiles/<name>/package.json`). A `link:` spec means the app reads this checkout:
 run `pnpm gen` for assets/manifests (or `pnpm build` for Host/Client code), then fully quit and
 relaunch. A page reload or new chat is not enough: the Host registers the rules at startup, the
@@ -247,7 +247,7 @@ checkout is loaded by that relaunch. Verify afterwards from the new session.
 Manual install of a released bundle (app fully quit):
 
 ```sh
-dsh plugin --profile desktop add "git+https://github.com/sergey-akhalkov/dsh-setup.git#<commit>&path:/packages/setup"
+dsh plugin --profile desktop add "git+https://github.com/sergey-akhalkov/dsh-studio.git#<commit>&path:/packages/setup"
 ```
 
 Use either the full setup bundle or an individual plugin for the same plugin, never both (duplicate
@@ -466,7 +466,7 @@ checks the tag, builds, fetches the previously published index with
 `node scripts/generate-market.ts --previous .tmp/previous-index.json`, uploads `market/`, and deploys
 Pages **last**. Older versions are preserved by merging the previous published document; a missing
 document means first release, while an unreadable/invalid one fails publication. The market URL is
-`https://sergey-akhalkov.github.io/dsh-setup/index.json`; it must answer a direct HTTP 200 without
+`https://sergey-akhalkov.github.io/dsh-studio/index.json`; it must answer a direct HTTP 200 without
 redirects.
 
 Do not hand-edit anything under `market/`: it is a gitignored artifact generated in CI. A local
@@ -671,7 +671,7 @@ or unauthenticated, say so once and continue the task.
 | `gen:check` reports `missing`/`changed`/`unexpected`           | Run `pnpm gen` and commit the regenerated files; `unexpected` means a stale vendored file or a plugin removed without regenerating                                                                                                                                                                                                                                                                                                 |
 | `git diff --exit-code` after `pnpm build` shows changes        | Committed `lib/**`/`lib/client.js` is stale; build and commit it                                                                                                                                                                                                                                                                                                                                                                   |
 | A new plugin emits nothing                                     | Add it to root `tsconfig.json` `references`; confirm it has `dsh.bundle` and a `cordis.fragment.yml`                                                                                                                                                                                                                                                                                                                               |
-| A rule/plugin change is not visible after restart              | Check the profile's `dependencies."@dsh-setup/setup"`. `link:` reads this checkout: run `pnpm gen`/`pnpm build`, then fully quit and relaunch; a page reload/new chat does not rebuild the Host prompt, and the current session keeps its old prompt. A `git+...`/version spec needs a reinstall or release. See [install.md](install.md#apply-local-changes-from-a-linked-checkout).                                              |
+| A rule/plugin change is not visible after restart              | Check the profile's `dependencies."@dsh-studio/setup"`. `link:` reads this checkout: run `pnpm gen`/`pnpm build`, then fully quit and relaunch; a page reload/new chat does not rebuild the Host prompt, and the current session keeps its old prompt. A `git+...`/version spec needs a reinstall or release. See [install.md](install.md#apply-local-changes-from-a-linked-checkout).                                             |
 | `validate:repo`: machine path or secret                        | Remove the absolute path/credential from the tracked file; tests build such fixtures at runtime                                                                                                                                                                                                                                                                                                                                    |
 | `validate:repo`: `AGENTS.md` over the 16,000-byte budget       | Move detail into this page or another `docs/` page and link it from `AGENTS.md`; the message names the measured size                                                                                                                                                                                                                                                                                                               |
 | `validate:composition` fails on network/DSH CLI                | It defaults to `pnpm dlx @deepseek-ai/dsh@<dsh.json.runtime>`; set `DSH_CLI` to an installed CLI                                                                                                                                                                                                                                                                                                                                   |

@@ -1,6 +1,6 @@
 # Lazy MCP
 
-`@dsh-setup/plugin-mcp-lazy` (row `dsh-studio-mcp-lazy`) keeps stdio MCP servers configured but
+`@dsh-studio/plugin-mcp-lazy` (row `dsh-studio-mcp-lazy`) keeps stdio MCP servers configured but
 dormant. A session reaches them through two fixed proxy tools, so the model-facing tool set stays at
 two entries no matter how many servers the profile carries. The plugin's own fragment ships an empty
 list; the setup bundle configures `nuphus-mcp` and `serena` and mounts no static adapter row

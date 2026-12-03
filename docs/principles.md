@@ -1,6 +1,6 @@
 # Working principles
 
-`@dsh-setup/plugin-working-principles` contributes the working contract this setup follows on top of
+`@dsh-studio/plugin-working-principles` contributes the working contract this setup follows on top of
 the Harness's own prompt and the packaged lazy-dev ruleset. Unlike [Ponytail](ponytail.md), the text
 is not vendored from another project: it is authored and edited here, and the adaptations are recorded
 instead of pinned.
@@ -76,12 +76,12 @@ keeps surfacing what stands between the agent and done instead of waiting for th
 
 ## Install
 
-The plugin is part of the full setup bundle, so `install.ps1` or installing `@dsh-setup/setup` from
+The plugin is part of the full setup bundle, so `install.ps1` or installing `@dsh-studio/setup` from
 Discover enables it. To install only this plugin, use its own entry in the Discover tab, or install a
 commit-pinned git specification with the application fully quit:
 
 ```sh
-dsh plugin --profile desktop add "git+https://github.com/sergey-akhalkov/dsh-setup.git#<commit>&path:/packages/plugin-working-principles"
+dsh plugin --profile desktop add "git+https://github.com/sergey-akhalkov/dsh-studio.git#<commit>&path:/packages/plugin-working-principles"
 ```
 
 Use either the full setup or the individual plugin for this package, never both: installing both mounts

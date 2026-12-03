@@ -6,7 +6,7 @@ when the local checks pass. The release below is the whole procedure for that as
 Each release publishes one artifact: the static plugin market directory (`index.json` plus icons)
 that the Discover tab reads. GitHub Pages serves it from the tagged commit, and every listed version
 is pinned to that commit. The release also publishes the one-command installer at
-`https://raw.githubusercontent.com/sergey-akhalkov/dsh-setup/main/install.ps1`.
+`https://raw.githubusercontent.com/sergey-akhalkov/dsh-studio/main/install.ps1`.
 
 ## Prerequisites
 
@@ -83,7 +83,7 @@ replace. Run the test gate in a quiet window (or single-worker) when the host is
    the plugin bundles, and retains the previous versions:
 
    ```sh
-   curl -sS -o index.json -w '%{http_code}\n' https://sergey-akhalkov.github.io/dsh-setup/index.json
+   curl -sS -o index.json -w '%{http_code}\n' https://sergey-akhalkov.github.io/dsh-studio/index.json
    ```
 
    Then add the URL in Discover and confirm the entries and their source commits.

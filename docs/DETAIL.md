@@ -1,6 +1,6 @@
 # Worktree cleanup details
 
-The reference for `@dsh-setup/plugin-worktrees`. The short version is in
+The reference for `@dsh-studio/plugin-worktrees`. The short version is in
 [plugins.md](plugins.md#worktrees-panel); this page holds the exact configuration, the protection
 matrix, the size and review limits, the report format, and the delete contract.
 
@@ -168,16 +168,16 @@ decision.
 
 ## Routes
 
-| Route                                       | Method | Purpose                                               |
-| ------------------------------------------- | ------ | ----------------------------------------------------- |
-| `/api/plugins/dsh-setup-worktrees/list`     | GET    | Inventory and plan for the session workspace          |
-| `/api/plugins/dsh-setup-worktrees/detail`   | GET    | Commits, files, and confirmation for one row          |
-| `/api/plugins/dsh-setup-worktrees/overview` | GET    | Every retained workspace with cached sizes and counts |
-| `/api/plugins/dsh-setup-worktrees/sizes`    | POST   | Measure (or rescan) one workspace's checkouts         |
-| `/api/plugins/dsh-setup-worktrees/diff`     | GET    | Bounded read-only commits and working-tree review     |
-| `/api/plugins/dsh-setup-worktrees/reports`  | GET    | Stored sweeps and the latest write failure            |
-| `/api/plugins/dsh-setup-worktrees/sweep`    | POST   | Run one sweep (`Sweep now`)                           |
-| `/api/plugins/dsh-setup-worktrees/remove`   | POST   | Safe or confirmed delete                              |
+| Route                                        | Method | Purpose                                               |
+| -------------------------------------------- | ------ | ----------------------------------------------------- |
+| `/api/plugins/dsh-studio-worktrees/list`     | GET    | Inventory and plan for the session workspace          |
+| `/api/plugins/dsh-studio-worktrees/detail`   | GET    | Commits, files, and confirmation for one row          |
+| `/api/plugins/dsh-studio-worktrees/overview` | GET    | Every retained workspace with cached sizes and counts |
+| `/api/plugins/dsh-studio-worktrees/sizes`    | POST   | Measure (or rescan) one workspace's checkouts         |
+| `/api/plugins/dsh-studio-worktrees/diff`     | GET    | Bounded read-only commits and working-tree review     |
+| `/api/plugins/dsh-studio-worktrees/reports`  | GET    | Stored sweeps and the latest write failure            |
+| `/api/plugins/dsh-studio-worktrees/sweep`    | POST   | Run one sweep (`Sweep now`)                           |
+| `/api/plugins/dsh-studio-worktrees/remove`   | POST   | Safe or confirmed delete                              |
 
 Every route accepts the current live session id; `detail`, `diff`, `reports`, `sweep`, `remove`, and
 the three new routes also accept a Host-issued workspace identifier for a retained workspace. A path

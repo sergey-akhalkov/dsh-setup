@@ -5,7 +5,7 @@ behave like a "lazy senior dev": the smallest change that fully solves the task,
 abstractions, and a reply a busy human understands in one read. The upstream project is MIT
 licensed, copyright (c) 2026 Dietrich Gebert.
 
-The `@dsh-setup/plugin-ponytail` bundle packages that prompt for DeepSeek Harness. It is not a copy
+The `@dsh-studio/plugin-ponytail` bundle packages that prompt for DeepSeek Harness. It is not a copy
 of the upstream Claude Code plugin: only the two canonical prompt files are vendored, with no hooks,
 no status bar, no slash commands, and none of the twenty agent adapters.
 
@@ -33,12 +33,12 @@ worth it; the on-demand skill remains available.
 
 ## Install
 
-The plugin is part of the full setup bundle, so `install.ps1` or installing `@dsh-setup/setup` from
+The plugin is part of the full setup bundle, so `install.ps1` or installing `@dsh-studio/setup` from
 Discover enables it. To install only this plugin, use its own entry in the Discover tab, or install a
 commit-pinned git specification with the application fully quit:
 
 ```sh
-dsh plugin --profile desktop add "git+https://github.com/sergey-akhalkov/dsh-setup.git#<commit>&path:/packages/plugin-ponytail"
+dsh plugin --profile desktop add "git+https://github.com/sergey-akhalkov/dsh-studio.git#<commit>&path:/packages/plugin-ponytail"
 ```
 
 Use either the full setup or the individual plugin for this package, never both: installing both

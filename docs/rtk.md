@@ -1,6 +1,6 @@
 # RTK token workflow
 
-`@dsh-setup/plugin-rtk` makes every session in a profile with the row active route supported bulk-output
+`@dsh-studio/plugin-rtk` makes every session in a profile with the row active route supported bulk-output
 shell commands through the [RTK](https://github.com/rtk-ai/rtk) CLI. It is a guidance plugin, not a
 runtime adapter: it registers a short always-on rule and an on-demand `rtk` skill, and the model runs
 the CLI through the ordinary `pwsh` tool.
@@ -47,12 +47,12 @@ composes and starts; the guidance tells the agent to run the native command.
 
 ## Install the plugin
 
-The plugin is part of the full setup bundle, so `install.ps1` or installing `@dsh-setup/setup` from
+The plugin is part of the full setup bundle, so `install.ps1` or installing `@dsh-studio/setup` from
 Discover enables it. To install only this plugin, use its own entry in the Discover tab, or install a
 commit-pinned git specification with the application fully quit:
 
 ```sh
-dsh plugin --profile desktop add "git+https://github.com/sergey-akhalkov/dsh-setup.git#<commit>&path:/packages/plugin-rtk"
+dsh plugin --profile desktop add "git+https://github.com/sergey-akhalkov/dsh-studio.git#<commit>&path:/packages/plugin-rtk"
 ```
 
 Use either the full setup or the individual plugin for this package, never both: installing both mounts

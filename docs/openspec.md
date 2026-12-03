@@ -5,7 +5,7 @@ a change proposal carries its proposal, spec deltas, design, and tasks, and the 
 from proposal to implementation, spec sync, and archive. Upstream is MIT licensed, copyright (c) 2024
 OpenSpec Contributors.
 
-`@dsh-setup/plugin-openspec` packages the six core OpenSpec skills for DeepSeek Harness. It ships the
+`@dsh-studio/plugin-openspec` packages the six core OpenSpec skills for DeepSeek Harness. It ships the
 skills only: the `openspec` CLI is a machine prerequisite, and the setup never installs, pins, or
 vendors it.
 
@@ -77,12 +77,12 @@ per-project state.
 
 ## Install
 
-The plugin is part of the full setup bundle, so `install.ps1` or installing `@dsh-setup/setup` from
+The plugin is part of the full setup bundle, so `install.ps1` or installing `@dsh-studio/setup` from
 Discover enables it. To install only this plugin, use its own entry in Discover, or install a
 commit-pinned git specification with the application fully quit:
 
 ```sh
-dsh plugin --profile desktop add "git+https://github.com/sergey-akhalkov/dsh-setup.git#<commit>&path:/packages/plugin-openspec"
+dsh plugin --profile desktop add "git+https://github.com/sergey-akhalkov/dsh-studio.git#<commit>&path:/packages/plugin-openspec"
 ```
 
 Use either the full setup or the individual plugin for this package, never both: installing both
