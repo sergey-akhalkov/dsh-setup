@@ -1,0 +1,16 @@
+{
+  "rule": "task-review",
+  "change": "add-codex-native-subagent",
+  "scope": "task",
+  "taskId": "2e73b954b1792b82",
+  "digest": "3ffa2ce41d3651c0073b91df228b90560abe5d5bb210e772c7eff9c9b15d13d6",
+  "worktreeDigest": "369b3c5c10c9c25abb46f87c62fb33f515fac685922bc09cdba4fb60b08a5a14",
+  "verdict": "PASS",
+  "findings": [],
+  "target": {
+    "provider": "codex-subagent",
+    "model": "gpt-6.2-astra",
+    "reasoningEffort": "xhigh"
+  },
+  "time": "2026-12-03T19:09:10.495Z"
+}
