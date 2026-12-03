@@ -123,3 +123,4 @@ P1 lane merged (lane-telegram-p1, 5bc1a64): terminal partial prefix, topic-loss 
 Review round: the section-13 task and spec reviews run on the merged tree; the outcome decides the finalization step.
 Gate evidence: on the merged tree gen:check matches 844 files and the Telegram suite is 475/475; a lane run of the full check was red only on load flakes (nine tests, each green in isolation, with Zone-allocation and fork failures).
 Review fixes: the pre-first-part suspension now refuses the whole delivery with a warning and no turn-end replay, and a whitespace-only retained completion is consumed instead of blocking the next turn (13c604b, suite 478/478).
+Remaining P1s: a held second-slot regression, streamed turn-end/recovery tests for both second-part failures, the parent cancelled-notice ordering, and the two documentation units.
