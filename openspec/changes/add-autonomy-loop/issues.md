@@ -115,3 +115,5 @@ Latest section-2 round: the same seventeen findings at digest d2a26af7, byte-ide
 Post-alignment note: the delta retry scenarios now match the published policy (retry ladder, then a refused retry blocks). The remaining code-level findings in sections 2 and 4 stay in the design-pass backlog.
 
 Round-close note: the two latest section rounds reproduce the same P0 set; the change stays parked for the design pass, and the deltas are aligned with the published retry policy.
+
+Status note: while this change waits for the design pass, the campaign finalized nine other changes and continued add-telegram-assistant-stream section 13; the parked backlog stays authoritative.
