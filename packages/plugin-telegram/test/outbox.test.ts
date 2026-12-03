@@ -468,6 +468,30 @@ describe('outbound queue', () => {
     expect(oldAcknowledged).toBe(0)
   })
 
+  it('refuses the send when delivery suspends during a missing-thread repair', async () => {
+    let epoch = 0
+    const clock = new FakeClock()
+    const telegram = new FakeTelegram()
+    telegram.now = clock.now
+    const outbox = new Outbox({
+      client: telegram,
+      chatId: -100,
+      minIntervalMs: 0,
+      now: clock.now,
+      sleep: clock.sleep,
+      deliveryEpoch: () => epoch,
+      onThreadMissing: async () => {
+        epoch += 1
+        return 9
+      },
+    })
+    telegram.sendErrors.push(threadMissingError())
+    await expect(outbox.sendResolved(() => 7, 'alpha', { maxChars: 20 })).rejects.toMatchObject({
+      code: 'suspended',
+    })
+    expect(telegram.sent).toHaveLength(0)
+  })
+
   it('refuses the whole delivery when the epoch changes before the first part', async () => {
     let epoch = 0
     const { outbox, telegram } = makeOutbox(0, undefined, () => (epoch += 1))

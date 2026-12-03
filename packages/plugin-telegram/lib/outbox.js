@@ -684,6 +684,11 @@ export class Outbox {
                     this.onThreadMissing !== undefined) {
                     replaced = true;
                     const replacement = await this.onThreadMissing(threadId);
+                    // Delivery may have closed and reopened while the repair waited: that
+                    // suspension still refuses the stream before any part is accepted.
+                    if (epoch !== undefined && this.deliveryEpoch?.() !== epoch) {
+                        throw new TelegramError('suspended', 'delivery was suspended during the repair; the send was refused');
+                    }
                     if (replacement !== undefined) {
                         // Persist the repaired destination before the redirected send leaves,
                         // so a reply from it is accepted even if this response is lost.

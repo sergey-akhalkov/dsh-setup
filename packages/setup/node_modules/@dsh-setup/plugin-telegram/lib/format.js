@@ -186,6 +186,13 @@ function protectSpans(text, protect, headings = true) {
                         opener = undefined;
                         continue;
                     }
+                    // A complete link with a rejected destination stays literal as one span,
+                    // so emphasis cannot rewrite its path.
+                    out.length = opener.piece;
+                    out.push(protect(escapeHtml(text.slice(opener.index, end + 1))));
+                    index = end + 1;
+                    opener = undefined;
+                    continue;
                 }
             }
             // This bracket closed without a destination: its opener is spent.

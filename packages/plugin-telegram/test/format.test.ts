@@ -235,6 +235,10 @@ describe('Telegram assistant formatting', () => {
   it('keeps a malformed link literal and validates the destination', () => {
     expect(formatTelegramHtml('[label](https://exa mple)')).toBe('[label](https://exa mple)')
     expect(formatTelegramHtml('[label](javascript:alert(1))')).toBe('[label](javascript:alert(1))')
+    // A rejected complete link stays literal, including underscores in its path.
+    expect(formatTelegramHtml('[report](file:///tmp/_draft_/notes.txt)')).toBe(
+      '[report](file:///tmp/_draft_/notes.txt)',
+    )
   })
 
   it('spends an opener whose bracket closes without a destination', () => {
