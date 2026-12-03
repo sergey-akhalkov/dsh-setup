@@ -502,8 +502,10 @@ be consumed once.
 ### Requirement: Rate-limited delivery
 
 Every send and edit SHALL share a group-wide budget that respects Telegram's group limit of about
-twenty messages per minute and its short-term per-chat spacing, honoring `retry_after`. Text over
-the configured cap MUST be trimmed and marked.
+twenty messages per minute and its short-term per-chat spacing, honoring `retry_after`. One
+assistant identity over the configured cap SHALL be delivered as one or more ordered messages, one
+rate-budget slot per part, and ordinary text MUST NOT carry the trim marker; only a single-message
+edit, approval, question, or notice that cannot be split keeps the bounded trim behavior.
 
 #### Scenario: Sustained burst stays within the group limit
 
