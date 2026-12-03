@@ -126,3 +126,4 @@ Review fixes: the pre-first-part suspension now refuses the whole delivery with 
 Remaining P1s: a held second-slot regression, streamed turn-end/recovery tests for both second-part failures, the parent cancelled-notice ordering, and the two documentation units.
 P1 lane merged (lane-telegram-p1b, 583f5e2): held-slot regression, both streamed turn-end/recovery tests, retained cancelled notice, and the documentation units; the delivery-arrival epoch across topic creation is fixed too; suite 480/480.
 Review round: the final task and spec reviews run on the merged tree; their PASS closes 13.8.
+Final fixes: a repair-time suspension refuses the stream, a rejected complete link keeps its literal path, and the parent rate requirement stays single-message (8ae050b, suite 481/481).
