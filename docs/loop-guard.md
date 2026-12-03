@@ -1,6 +1,6 @@
 # Loop guard
 
-`@dsh-setup/plugin-loop-guard` (row `dsh-setup-loop-guard`) detects a repeated line in the model's
+`@dsh-setup/plugin-loop-guard` (row `dsh-studio-loop-guard`) detects a repeated line in the model's
 streamed output, ends that model response early, and steers the model back to a constructive step.
 It ships enabled by default with the setup bundle and needs no Client half, prompt section, or
 external runtime.
@@ -64,7 +64,7 @@ The bundle's composition fragment carries these defaults. A profile patch may ov
 patch replaces the whole `config` object, so restate every field the row needs.
 
 ```yaml
-- id: dsh-setup-loop-guard
+- id: dsh-studio-loop-guard
   config:
     reasoning: true
     text: false
@@ -101,7 +101,7 @@ back to defaults.
 To disable the guard, disable or remove the row in the profile patch:
 
 ```yaml
-- id: dsh-setup-loop-guard
+- id: dsh-studio-loop-guard
   disabled: true
 ```
 

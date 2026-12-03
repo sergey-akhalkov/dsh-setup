@@ -42,7 +42,7 @@ const PRIVATE_KEY_MARKER = /-----BEGIN (?:RSA |EC |DSA |OPENSSH )?PRIVATE KEY---
 const ANSWER_PAGE_PACKAGE_DIR = 'packages/plugin-answer-page'
 
 /** Directory of the generated setup copy of the answer-page assets. */
-const ANSWER_PAGE_VENDORED_DIR = 'packages/setup/node_modules/@dsh-setup/plugin-answer-page'
+const ANSWER_PAGE_VENDORED_DIR = 'packages/setup/node_modules/@dsh-studio/plugin-answer-page'
 
 const ANSWER_PAGE_LOCK_FILE = join(rootDir, ANSWER_PAGE_PACKAGE_DIR, 'answer-page.lock.json')
 

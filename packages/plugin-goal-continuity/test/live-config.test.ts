@@ -18,7 +18,7 @@ import {
   DEFAULT_CHECKPOINT_CONFIG,
   DEFAULT_CONFIG,
   resolveConfig,
-} from '@dsh-setup/plugin-goal-continuity'
+} from '@dsh-studio/plugin-goal-continuity'
 import { afterEach, describe, expect, it } from 'vitest'
 import { readPluginFiles } from '../../../scripts/lib/generate.ts'
 import type { WorkspacePackage } from '../../../scripts/lib/workspace.ts'
@@ -298,7 +298,7 @@ describe('standalone projection', () => {
   }
 
   /** Load the publishable package by name with only declared runtime deps. */
-  async function loadInstalled(): Promise<typeof import('@dsh-setup/plugin-goal-continuity')> {
+  async function loadInstalled(): Promise<typeof import('@dsh-studio/plugin-goal-continuity')> {
     const manifest = JSON.parse(
       readFileSync(join(packageDir, 'package.json'), 'utf8'),
     ) as WorkspacePackage['manifest']
@@ -330,7 +330,7 @@ describe('standalone projection', () => {
       writeFileSync(consumer, `export * from ${JSON.stringify(manifest.name)}\n`, 'utf8')
       return (await import(
         pathToFileURL(consumer).href
-      )) as typeof import('@dsh-setup/plugin-goal-continuity')
+      )) as typeof import('@dsh-studio/plugin-goal-continuity')
     } finally {
       rmSync(fixture, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 })
     }

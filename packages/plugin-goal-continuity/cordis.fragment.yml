@@ -1,15 +1,15 @@
-# Composition fragment for @dsh-setup/plugin-goal-continuity.
+# Composition fragment for @dsh-studio/plugin-goal-continuity.
 #
-# `dsh-setup/scripts/generate.ts` reads every package's fragment and generates
+# `dsh-studio/scripts/generate.ts` reads every package's fragment and generates
 # both this package's own bundle patch and the aggregated setup patch. Row ids
-# are global: they must start with `dsh-setup-` and stay unique across the
+# are global: they must start with `dsh-studio-` and stay unique across the
 # repository, so two bundles can never mount competing entries under one id.
 #
 # `preset-goal-reviewer` is the one approved Harness-provided row: a read-only
 # agent preset selected only by the block review. Its child plugin list is
 # configuration, not a setup dependency.
 rows:
-  - id: dsh-setup-goal-continuity
+  - id: dsh-studio-goal-continuity
     config:
       enabled: true
       resumeAfterRestart: unattended

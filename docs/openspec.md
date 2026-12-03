@@ -118,7 +118,7 @@ and sits outside the pinned set.
 Disable the row in the profile's own `cordis.patch.yml`:
 
 ```yaml
-- id: dsh-setup-openspec
+- id: dsh-studio-openspec
   disabled: true
 ```
 

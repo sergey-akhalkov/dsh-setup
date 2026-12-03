@@ -1,8 +1,8 @@
-# Composition fragment for @dsh-setup/plugin-serena.
+# Composition fragment for @dsh-studio/plugin-serena.
 #
 # One row: the guidance row mounts this package's own Host module, which
 # registers the always-on code-surface trigger and the `serena-discipline`
 # skill. The server itself is configured by the setup's lazy MCP entry
-# (`dsh-setup-mcp-lazy`), not by a static `@deepseek-ai/dsh-mcp-client` row.
+# (`dsh-studio-mcp-lazy`), not by a static `@deepseek-ai/dsh-mcp-client` row.
 rows:
-  - id: dsh-setup-serena-guidance
+  - id: dsh-studio-serena-guidance

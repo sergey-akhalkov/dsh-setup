@@ -1,5 +1,5 @@
 window.__ModuleLoader__.load({
-  id: "@dsh-setup/plugin-settings",
+  id: "@dsh-studio/plugin-settings",
   factory: (require) => {
     var module = { exports: {} };
     var exports = module.exports;

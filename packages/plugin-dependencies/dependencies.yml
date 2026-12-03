@@ -353,7 +353,7 @@ rows:
       package: serena-agent
     owner:
       document: packages/setup/defaults.yml
-      field: dsh-setup-mcp-lazy serena-agent pin
+      field: dsh-studio-mcp-lazy serena-agent pin
     update:
       class: edit
       command: "Edit the `serena-agent==` pin to {target} in `packages/setup/defaults.yml`"

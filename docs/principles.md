@@ -93,7 +93,7 @@ Keep all three skills but drop the system-prompt section by overriding the row i
 `cordis.patch.yml`:
 
 ```yaml
-- id: dsh-setup-working-principles
+- id: dsh-studio-working-principles
   config:
     alwaysOn: false
 ```
@@ -106,7 +106,7 @@ only has `alwaysOn`. Restart DeepSeek Harness after editing the profile patch.
 Disable the row in the profile patch:
 
 ```yaml
-- id: dsh-setup-working-principles
+- id: dsh-studio-working-principles
   disabled: true
 ```
 

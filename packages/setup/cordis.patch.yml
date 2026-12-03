@@ -6,18 +6,18 @@
 # rows they name; a setup-row disable is part of its inserted row. A profile
 # cordis.patch.yml still outranks this layer.
 - insert:
-    - id: dsh-setup-admin-indicator
-      name: "@dsh-setup/plugin-admin-indicator"
-    - id: dsh-setup-answer-page
-      name: "@dsh-setup/plugin-answer-page"
-    - id: dsh-setup-codex-subagent
-      name: "@dsh-setup/plugin-codex-subagent"
-    - id: dsh-setup-dependencies
-      name: "@dsh-setup/plugin-dependencies"
-    - id: dsh-setup-exploratory-testing
-      name: "@dsh-setup/plugin-exploratory-testing"
-    - id: dsh-setup-goal-continuity
-      name: "@dsh-setup/plugin-goal-continuity"
+    - id: dsh-studio-admin-indicator
+      name: "@dsh-studio/plugin-admin-indicator"
+    - id: dsh-studio-answer-page
+      name: "@dsh-studio/plugin-answer-page"
+    - id: dsh-studio-codex-subagent
+      name: "@dsh-studio/plugin-codex-subagent"
+    - id: dsh-studio-dependencies
+      name: "@dsh-studio/plugin-dependencies"
+    - id: dsh-studio-exploratory-testing
+      name: "@dsh-studio/plugin-exploratory-testing"
+    - id: dsh-studio-goal-continuity
+      name: "@dsh-studio/plugin-goal-continuity"
       config:
         enabled: true
         resumeAfterRestart: unattended
@@ -79,8 +79,8 @@
             name: "@deepseek-ai/dsh-tool-fs-search"
             config:
               sampleOverCapGlobResults: false
-    - id: dsh-setup-hindsight
-      name: "@dsh-setup/plugin-hindsight"
+    - id: dsh-studio-hindsight
+      name: "@dsh-studio/plugin-hindsight"
       config:
         serverMode: self-hosted
         apiUrl: http://127.0.0.1:8888
@@ -93,12 +93,12 @@
           includeHistory: false
           includeAttachments: false
           importOnEmpty: false
-    - id: dsh-setup-huashu-design
-      name: "@dsh-setup/plugin-huashu-design"
-    - id: dsh-setup-issue-triage
-      name: "@dsh-setup/plugin-issue-triage"
-    - id: dsh-setup-loop-guard
-      name: "@dsh-setup/plugin-loop-guard"
+    - id: dsh-studio-huashu-design
+      name: "@dsh-studio/plugin-huashu-design"
+    - id: dsh-studio-issue-triage
+      name: "@dsh-studio/plugin-issue-triage"
+    - id: dsh-studio-loop-guard
+      name: "@dsh-studio/plugin-loop-guard"
       config:
         reasoning: true
         text: false
@@ -111,43 +111,43 @@
         maxResetsPerSession: 2
         previewChars: 80
         finalFallback: stop
-    - id: dsh-setup-mcp-lazy
-      name: "@dsh-setup/plugin-mcp-lazy"
+    - id: dsh-studio-mcp-lazy
+      name: "@dsh-studio/plugin-mcp-lazy"
       config:
         servers: []
-    - id: dsh-setup-notifications
-      name: "@dsh-setup/plugin-notifications"
-    - id: dsh-setup-nuphus-guidance
-      name: "@dsh-setup/plugin-nuphus-mcp"
-    - id: dsh-setup-observability
-      name: "@dsh-setup/plugin-observability"
-    - id: dsh-setup-openspec
-      name: "@dsh-setup/plugin-openspec"
-    - id: dsh-setup-ponytail
-      name: "@dsh-setup/plugin-ponytail"
-    - id: dsh-setup-question-timeout
-      name: "@dsh-setup/plugin-question-timeout"
+    - id: dsh-studio-notifications
+      name: "@dsh-studio/plugin-notifications"
+    - id: dsh-studio-nuphus-guidance
+      name: "@dsh-studio/plugin-nuphus-mcp"
+    - id: dsh-studio-observability
+      name: "@dsh-studio/plugin-observability"
+    - id: dsh-studio-openspec
+      name: "@dsh-studio/plugin-openspec"
+    - id: dsh-studio-ponytail
+      name: "@dsh-studio/plugin-ponytail"
+    - id: dsh-studio-question-timeout
+      name: "@dsh-studio/plugin-question-timeout"
       config:
         timed: true
         timeout: 300
-    - id: dsh-setup-refactoring
-      name: "@dsh-setup/plugin-refactoring"
-    - id: dsh-setup-rtk
-      name: "@dsh-setup/plugin-rtk"
-    - id: dsh-setup-rust
-      name: "@dsh-setup/plugin-rust"
-    - id: dsh-setup-serena-guidance
-      name: "@dsh-setup/plugin-serena"
-    - id: dsh-setup-settings
-      name: "@dsh-setup/plugin-settings"
-    - id: dsh-setup-telegram
-      name: "@dsh-setup/plugin-telegram"
+    - id: dsh-studio-refactoring
+      name: "@dsh-studio/plugin-refactoring"
+    - id: dsh-studio-rtk
+      name: "@dsh-studio/plugin-rtk"
+    - id: dsh-studio-rust
+      name: "@dsh-studio/plugin-rust"
+    - id: dsh-studio-serena-guidance
+      name: "@dsh-studio/plugin-serena"
+    - id: dsh-studio-settings
+      name: "@dsh-studio/plugin-settings"
+    - id: dsh-studio-telegram
+      name: "@dsh-studio/plugin-telegram"
       disabled: true
-    - id: dsh-setup-verification-gate
-      name: "@dsh-setup/plugin-verification-gate"
+    - id: dsh-studio-verification-gate
+      name: "@dsh-studio/plugin-verification-gate"
       disabled: true
-    - id: dsh-setup-workflows
-      name: "@dsh-setup/plugin-workflows"
+    - id: dsh-studio-workflows
+      name: "@dsh-studio/plugin-workflows"
       config:
         checkpointApplicability:
           minToolCalls: 4
@@ -158,10 +158,10 @@
         verify:
           commands: []
           maxBlocks: 8
-    - id: dsh-setup-working-principles
-      name: "@dsh-setup/plugin-working-principles"
-    - id: dsh-setup-worktrees
-      name: "@dsh-setup/plugin-worktrees"
+    - id: dsh-studio-working-principles
+      name: "@dsh-studio/plugin-working-principles"
+    - id: dsh-studio-worktrees
+      name: "@dsh-studio/plugin-worktrees"
 - id: agent-default-model
   config:
     provider: deepseek-account
@@ -178,7 +178,7 @@
   config:
     default: standard
     selectedDefault: cordis
-- id: dsh-setup-mcp-lazy
+- id: dsh-studio-mcp-lazy
   config:
     servers:
       - serverName: nuphus-mcp
@@ -199,7 +199,7 @@
           - --enable-web-dashboard=false
           - --enable-gui-log-window=false
         toolCallTimeoutMs: 120000
-- id: dsh-setup-hindsight
+- id: dsh-studio-hindsight
   config:
     serverMode: self-hosted
     apiUrl: http://127.0.0.1:8888
@@ -212,7 +212,7 @@
       includeHistory: false
       includeAttachments: false
       importOnEmpty: false
-- id: dsh-setup-observability
+- id: dsh-studio-observability
   config:
     rows:
       - id: mcp-lazy
@@ -361,11 +361,11 @@
         window: week
         minSamples: 20
         guardrail: failure-rate
-- id: dsh-setup-question-timeout
+- id: dsh-studio-question-timeout
   config:
     timed: true
     timeout: 300
-- id: dsh-setup-workflows
+- id: dsh-studio-workflows
   config:
     checkpointApplicability:
       minToolCalls: 4
@@ -394,13 +394,13 @@
       maxDelayMs: 60000
     timeouts:
       review: 1800000
-- id: dsh-setup-worktrees
+- id: dsh-studio-worktrees
   config:
     staleDays: 7
     sweepAt: 04:00
     autoRemove: managed
     minIdleMinutes: 15
-- id: dsh-setup-goal-continuity
+- id: dsh-studio-goal-continuity
   config:
     enabled: true
     resumeAfterRestart: unattended

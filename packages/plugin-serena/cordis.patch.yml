@@ -1,5 +1,5 @@
 # Generated from cordis.fragment.yml by scripts/generate.ts; do not edit.
-# Bundle layer for @dsh-setup/plugin-serena.
+# Bundle layer for @dsh-studio/plugin-serena.
 - insert:
-    - id: dsh-setup-serena-guidance
-      name: "@dsh-setup/plugin-serena"
+    - id: dsh-studio-serena-guidance
+      name: "@dsh-studio/plugin-serena"

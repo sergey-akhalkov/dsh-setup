@@ -1,5 +1,5 @@
 window.__ModuleLoader__.load({
-  id: "@dsh-setup/plugin-observability",
+  id: "@dsh-studio/plugin-observability",
   factory: (require) => {
     var module = { exports: {} };
     var exports = module.exports;

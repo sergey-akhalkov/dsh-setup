@@ -41,7 +41,7 @@ describe('setup release composition', () => {
     const parsed = parse(await loadPatch()) as Array<{ insert?: PatchRow[] }> | PatchRow[]
     const rows = parsed.flatMap((entry) => ('insert' in entry ? (entry.insert ?? []) : []))
     expect(rows.find((row) => row.id === 'dsh-setup-delegation-rules')).toBeUndefined()
-    const workflows = await configFor('dsh-setup-workflows')
+    const workflows = await configFor('dsh-studio-workflows')
     expect(workflows.reviewers).toMatchObject({
       codex: {
         provider: 'codex-subagent',
@@ -60,9 +60,9 @@ describe('setup release composition', () => {
     expect(new Set(identities).size).toBe(identities.length)
   })
   it('composes the surviving gate settings', async () => {
-    const goal = await configFor('dsh-setup-goal-continuity')
+    const goal = await configFor('dsh-studio-goal-continuity')
     expect((goal.checkpoint as Record<string, unknown>).automation).toBe(false)
-    const workflows = await configFor('dsh-setup-workflows')
+    const workflows = await configFor('dsh-studio-workflows')
     expect((workflows.verify as Record<string, unknown>).commands).toEqual([])
     expect((workflows.timeouts as Record<string, unknown>).review).toBe(1_800_000)
     expect(workflows.reviewQueue).toMatchObject({ enabled: true, maxAttempts: 3 })
@@ -72,7 +72,7 @@ describe('setup release composition', () => {
     expect((workflows.reviewQueue as Record<string, unknown>).maxQueued).toBeUndefined()
     const parsed = parse(await loadPatch()) as Array<{ insert?: PatchRow[] }> | PatchRow[]
     const rows = parsed.flatMap((entry) => ('insert' in entry ? (entry.insert ?? []) : []))
-    expect(rows.find((row) => row.id === 'dsh-setup-verification-gate')?.disabled).toBe(true)
+    expect(rows.find((row) => row.id === 'dsh-studio-verification-gate')?.disabled).toBe(true)
   })
 
   it('loads the built setup tree in a fresh profile', async () => {
@@ -81,7 +81,7 @@ describe('setup release composition', () => {
       'packages',
       'setup',
       'node_modules',
-      '@dsh-setup',
+      '@dsh-studio',
       'plugin-workflows',
       'lib/index.js',
     )

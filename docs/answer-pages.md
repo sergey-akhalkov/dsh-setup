@@ -119,7 +119,7 @@ Use either the full setup or the individual plugin for this package, never both:
 mounts the same row twice. Disable the row in the profile's `cordis.patch.yml` to remove the skill:
 
 ```yaml
-- id: dsh-setup-answer-page
+- id: dsh-studio-answer-page
   disabled: true
 ```
 

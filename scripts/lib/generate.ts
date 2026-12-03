@@ -133,7 +133,7 @@ export function validateDefaultsTargets(
 ): string[] {
   const problems: string[] = []
   for (const entry of defaults) {
-    if (entry.id.startsWith('dsh-setup-') && !rowIds.has(entry.id)) {
+    if (entry.id.startsWith('dsh-studio-') && !rowIds.has(entry.id)) {
       problems.push(`"${entry.id}" does not match a plugin row id`)
     }
   }

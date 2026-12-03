@@ -10,7 +10,7 @@ import { assertGoalContinuityDefaults, rowBlock } from '../validate-composition.
  */
 
 const defaults = readFileSync(join(rootDir, 'packages', 'setup', 'defaults.yml'), 'utf8')
-const row = rowBlock(defaults, 'dsh-setup-goal-continuity')
+const row = rowBlock(defaults, 'dsh-studio-goal-continuity')
 
 describe('setup goal-continuity defaults', () => {
   it('ships the reversible policy and the bounded recovery default', () => {

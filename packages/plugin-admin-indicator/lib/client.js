@@ -1,5 +1,5 @@
 window.__ModuleLoader__.load({
-  id: "@dsh-setup/plugin-admin-indicator",
+  id: "@dsh-studio/plugin-admin-indicator",
   factory: (require) => {
     var module = { exports: {} };
     var exports = module.exports;

@@ -58,7 +58,7 @@ function workspacePackage(
   name: string,
   overrides: Partial<PackageManifest> = {},
 ): WorkspacePackage {
-  const slug = name.replace('@dsh-setup/', '')
+  const slug = name.replace('@dsh-studio/', '')
   return {
     dir: `packages/${slug}`,
     relativeDir: `packages/${slug}`,
@@ -72,7 +72,7 @@ function workspacePackage(
   }
 }
 
-const ADAPTER_ROWS = [{ id: 'dsh-setup-adapter', name: '@deepseek-ai/dsh-mcp-client' }]
+const ADAPTER_ROWS = [{ id: 'dsh-studio-adapter', name: '@deepseek-ai/dsh-mcp-client' }]
 
 describe('defaults', () => {
   it('parses id and complete config pairs', () => {
@@ -82,16 +82,16 @@ describe('defaults', () => {
   })
 
   it('accepts a setup-contributed row with no config and a disable override', () => {
-    expect(parseDefaults('- id: dsh-setup-mcp-lazy\n  disabled: true\n')).toEqual([
-      { id: 'dsh-setup-mcp-lazy', disabled: true },
+    expect(parseDefaults('- id: dsh-studio-mcp-lazy\n  disabled: true\n')).toEqual([
+      { id: 'dsh-studio-mcp-lazy', disabled: true },
     ])
     expect(
       parseDefaults(
-        '- id: dsh-setup-mcp-lazy\n  config:\n    servers: []\n- id: dsh-setup-adapter\n  disabled: true\n',
+        '- id: dsh-studio-mcp-lazy\n  config:\n    servers: []\n- id: dsh-studio-adapter\n  disabled: true\n',
       ),
     ).toEqual([
-      { id: 'dsh-setup-mcp-lazy', config: { servers: [] } },
-      { id: 'dsh-setup-adapter', disabled: true },
+      { id: 'dsh-studio-mcp-lazy', config: { servers: [] } },
+      { id: 'dsh-studio-adapter', disabled: true },
     ])
   })
 
@@ -112,20 +112,20 @@ describe('defaults', () => {
   })
 
   it('rejects a non-boolean disabled', () => {
-    expect(() => parseDefaults('- id: dsh-setup-example\n  disabled: yes\n')).toThrow(
+    expect(() => parseDefaults('- id: dsh-studio-example\n  disabled: yes\n')).toThrow(
       /disabled must be a boolean/,
     )
   })
 })
 
 describe('defaults targets', () => {
-  const rows = new Set(['dsh-setup-mcp-lazy'])
+  const rows = new Set(['dsh-studio-mcp-lazy'])
 
   it('accepts an existing setup row and a shipped-row default', () => {
     expect(
       validateDefaultsTargets(
         [
-          { id: 'dsh-setup-mcp-lazy', disabled: true },
+          { id: 'dsh-studio-mcp-lazy', disabled: true },
           { id: 'ui-theme', config: { preference: 'dark' } },
         ],
         rows,
@@ -134,23 +134,23 @@ describe('defaults targets', () => {
   })
 
   it('rejects an unknown setup row', () => {
-    expect(validateDefaultsTargets([{ id: 'dsh-setup-ghost', disabled: true }], rows)).toEqual([
-      '"dsh-setup-ghost" does not match a plugin row id',
+    expect(validateDefaultsTargets([{ id: 'dsh-studio-ghost', disabled: true }], rows)).toEqual([
+      '"dsh-studio-ghost" does not match a plugin row id',
     ])
   })
 })
 
 describe('patch rendering', () => {
   it('renders a plugin bundle patch that mounts the package row', () => {
-    const patch = renderBundlePatch([{ id: 'dsh-setup-a', name: '@dsh-setup/plugin-a' }])
+    const patch = renderBundlePatch([{ id: 'dsh-studio-a', name: '@dsh-studio/plugin-a' }])
     expect(patch).toContain('- insert:')
-    expect(patch).toContain('id: dsh-setup-a')
-    expect(patch).toContain('@dsh-setup/plugin-a')
+    expect(patch).toContain('id: dsh-studio-a')
+    expect(patch).toContain('@dsh-studio/plugin-a')
     expect(patch).toContain('do not edit')
   })
 
   it('renders a disabled row into both patches', () => {
-    const rows = [{ id: 'dsh-setup-a', name: '@dsh-setup/plugin-a', disabled: true }]
+    const rows = [{ id: 'dsh-studio-a', name: '@dsh-studio/plugin-a', disabled: true }]
     expect(renderBundlePatch(rows)).toContain('disabled: true')
     expect(renderSetupPatch(rows, DEFAULTS)).toContain('disabled: true')
   })
@@ -158,8 +158,8 @@ describe('patch rendering', () => {
   it('renders the setup patch with every row and complete defaults', () => {
     const patch = renderSetupPatch(
       [
-        { id: 'dsh-setup-a', name: '@dsh-setup/plugin-a' },
-        { id: 'dsh-setup-b', name: '@dsh-setup/plugin-b', config: { flag: true } },
+        { id: 'dsh-studio-a', name: '@dsh-studio/plugin-a' },
+        { id: 'dsh-studio-b', name: '@dsh-studio/plugin-b', config: { flag: true } },
       ],
       DEFAULTS,
     )
@@ -168,26 +168,26 @@ describe('patch rendering', () => {
     for (const field of ['provider', 'model', 'reasoningEffort', 'preference']) {
       expect(patch).toContain(field)
     }
-    for (const row of ['dsh-setup-a', 'dsh-setup-b', 'agent-default-model', 'ui-theme']) {
+    for (const row of ['dsh-studio-a', 'dsh-studio-b', 'agent-default-model', 'ui-theme']) {
       expect(patch).toContain(row)
     }
   })
 
   it('bakes a setup-row disable into its insert and omits the duplicate entry', () => {
     const patch = renderSetupPatch(
-      [{ id: 'dsh-setup-adapter', name: '@deepseek-ai/dsh-mcp-client' }],
-      [{ id: 'dsh-setup-adapter', disabled: true }],
+      [{ id: 'dsh-studio-adapter', name: '@deepseek-ai/dsh-mcp-client' }],
+      [{ id: 'dsh-studio-adapter', disabled: true }],
     )
-    expect(patch.match(/- id: dsh-setup-adapter/g)).toHaveLength(1)
+    expect(patch.match(/- id: dsh-studio-adapter/g)).toHaveLength(1)
     expect(patch).toContain('disabled: true')
   })
 
   it('keeps a setup-row configuration as a separate override', () => {
     const patch = renderSetupPatch(
-      [{ id: 'dsh-setup-mcp-lazy', name: '@dsh-setup/plugin-mcp-lazy' }],
-      [{ id: 'dsh-setup-mcp-lazy', config: { servers: [] } }],
+      [{ id: 'dsh-studio-mcp-lazy', name: '@dsh-studio/plugin-mcp-lazy' }],
+      [{ id: 'dsh-studio-mcp-lazy', config: { servers: [] } }],
     )
-    expect(patch.match(/- id: dsh-setup-mcp-lazy/g)).toHaveLength(2)
+    expect(patch.match(/- id: dsh-studio-mcp-lazy/g)).toHaveLength(2)
     expect(patch).toContain('servers: []')
   })
 })
@@ -195,7 +195,7 @@ describe('patch rendering', () => {
 describe('adapter rows', () => {
   it('generates an approved adapter row for a configuration-only package', () => {
     const files = computeGenerated(
-      [{ pkg: workspacePackage('@dsh-setup/plugin-a'), rows: ADAPTER_ROWS }],
+      [{ pkg: workspacePackage('@dsh-studio/plugin-a'), rows: ADAPTER_ROWS }],
       [],
       '0.1.0',
       VERSIONS,
@@ -211,8 +211,8 @@ describe('adapter rows', () => {
       computeGenerated(
         [
           {
-            pkg: workspacePackage('@dsh-setup/plugin-a'),
-            rows: [{ id: 'dsh-setup-a', name: '@deepseek-ai/dsh-tools' }],
+            pkg: workspacePackage('@dsh-studio/plugin-a'),
+            rows: [{ id: 'dsh-studio-a', name: '@deepseek-ai/dsh-tools' }],
           },
         ],
         [],
@@ -226,8 +226,8 @@ describe('adapter rows', () => {
     const files = computeGenerated(
       [
         {
-          pkg: workspacePackage('@dsh-setup/plugin-a', { main: 'lib/index.js' }),
-          rows: [{ id: 'dsh-setup-a', name: '@dsh-setup/plugin-a' }, ...ADAPTER_ROWS],
+          pkg: workspacePackage('@dsh-studio/plugin-a', { main: 'lib/index.js' }),
+          rows: [{ id: 'dsh-studio-a', name: '@dsh-studio/plugin-a' }, ...ADAPTER_ROWS],
         },
       ],
       [],
@@ -235,7 +235,7 @@ describe('adapter rows', () => {
       VERSIONS,
     )
     const patch = files.get(join('packages', 'plugin-a', 'cordis.patch.yml'))?.toString() ?? ''
-    expect(patch).toContain('@dsh-setup/plugin-a')
+    expect(patch).toContain('@dsh-studio/plugin-a')
     expect(patch).toContain('@deepseek-ai/dsh-mcp-client')
   })
 
@@ -243,7 +243,7 @@ describe('adapter rows', () => {
     const files = computeGenerated(
       [
         {
-          pkg: workspacePackage('@dsh-setup/plugin-a', {
+          pkg: workspacePackage('@dsh-studio/plugin-a', {
             dsh: {
               bundle: { patch: './cordis.patch.yml' },
               client: { platform: 'web' },
@@ -263,8 +263,8 @@ describe('adapter rows', () => {
     const files = computeGenerated(
       [
         {
-          pkg: workspacePackage('@dsh-setup/plugin-a', { main: 'lib/index.js' }),
-          rows: [{ id: 'dsh-setup-a', name: '@dsh-setup/plugin-a' }],
+          pkg: workspacePackage('@dsh-studio/plugin-a', { main: 'lib/index.js' }),
+          rows: [{ id: 'dsh-studio-a', name: '@dsh-studio/plugin-a' }],
         },
       ],
       [],
@@ -272,7 +272,7 @@ describe('adapter rows', () => {
       VERSIONS,
     )
     expect(files.get(join('packages', 'plugin-a', 'cordis.patch.yml'))?.toString()).toContain(
-      '@dsh-setup/plugin-a',
+      '@dsh-studio/plugin-a',
     )
   })
 })
@@ -288,7 +288,7 @@ describe('preset rows', () => {
       },
     }
     const files = computeGenerated(
-      [{ pkg: workspacePackage('@dsh-setup/plugin-a'), rows: [preset] }],
+      [{ pkg: workspacePackage('@dsh-studio/plugin-a'), rows: [preset] }],
       [],
       '0.1.0',
       VERSIONS,
@@ -308,42 +308,42 @@ describe('preset rows', () => {
 describe('setup manifest', () => {
   it('declares every plugin as an exact dependency and bundled dependency', () => {
     const manifest = buildSetupManifest(
-      [plugin('@dsh-setup/plugin-b', '0.2.0'), plugin('@dsh-setup/plugin-a')],
+      [plugin('@dsh-studio/plugin-b', '0.2.0'), plugin('@dsh-studio/plugin-a')],
       '0.1.0',
       VERSIONS,
     )
     expect(manifest.dependencies).toEqual({
-      '@dsh-setup/plugin-a': '0.1.0',
-      '@dsh-setup/plugin-b': '0.2.0',
+      '@dsh-studio/plugin-a': '0.1.0',
+      '@dsh-studio/plugin-b': '0.2.0',
     })
-    expect(manifest.bundleDependencies).toEqual(['@dsh-setup/plugin-a', '@dsh-setup/plugin-b'])
+    expect(manifest.bundleDependencies).toEqual(['@dsh-studio/plugin-a', '@dsh-studio/plugin-b'])
     expect(validatePackageManifest(manifest, VERSIONS.enginesDsh)).toEqual([])
     expect(
       validateSetupManifest(manifest, [
-        plugin('@dsh-setup/plugin-a'),
-        plugin('@dsh-setup/plugin-b', '0.2.0'),
+        plugin('@dsh-studio/plugin-a'),
+        plugin('@dsh-studio/plugin-b', '0.2.0'),
       ]),
     ).toEqual([])
   })
 
   it('hoists plugin runtime dependencies without bundling them', () => {
     const runtime = { '@deepseek-ai/dsh-brand': '0.2.1-rc.3', '@openai/codex': '0.164.0' }
-    const owners = [plugin('@dsh-setup/plugin-a', '0.1.0', runtime)]
+    const owners = [plugin('@dsh-studio/plugin-a', '0.1.0', runtime)]
     const manifest = buildSetupManifest(owners, '0.1.0', VERSIONS)
     expect(manifest.dependencies).toEqual({
-      '@dsh-setup/plugin-a': '0.1.0',
+      '@dsh-studio/plugin-a': '0.1.0',
       '@deepseek-ai/dsh-brand': '0.2.1-rc.3',
       '@openai/codex': '0.164.0',
     })
-    expect(manifest.bundleDependencies).toEqual(['@dsh-setup/plugin-a'])
+    expect(manifest.bundleDependencies).toEqual(['@dsh-studio/plugin-a'])
     expect(validatePackageManifest(manifest, VERSIONS.enginesDsh)).toEqual([])
     expect(validateSetupManifest(manifest, owners)).toEqual([])
   })
 
   it('reports a missing hoisted runtime dependency', () => {
-    const owners = [plugin('@dsh-setup/plugin-a', '0.1.0', { '@openai/codex': '0.164.0' })]
+    const owners = [plugin('@dsh-studio/plugin-a', '0.1.0', { '@openai/codex': '0.164.0' })]
     const manifest = buildSetupManifest(owners, '0.1.0', VERSIONS)
-    const stripped = { ...manifest, dependencies: { '@dsh-setup/plugin-a': '0.1.0' } }
+    const stripped = { ...manifest, dependencies: { '@dsh-studio/plugin-a': '0.1.0' } }
     expect(validateSetupManifest(stripped, owners)).toEqual([
       'missing runtime dependency @openai/codex',
     ])
@@ -353,10 +353,10 @@ describe('setup manifest', () => {
     const files = computeGenerated(
       [
         {
-          pkg: workspacePackage('@dsh-setup/plugin-hindsight', {
+          pkg: workspacePackage('@dsh-studio/plugin-hindsight', {
             dependencies: { [HINDSIGHT_PACKAGE]: '0.8.2' },
           }),
-          rows: [{ id: 'dsh-setup-hindsight', name: '@dsh-setup/plugin-hindsight' }],
+          rows: [{ id: 'dsh-studio-hindsight', name: '@dsh-studio/plugin-hindsight' }],
         },
       ],
       [],
@@ -375,9 +375,9 @@ describe('setup manifest', () => {
   })
 
   it('changes when the plugin set changes, so drift cannot go unnoticed', () => {
-    const single = buildSetupManifest([plugin('@dsh-setup/plugin-a')], '0.1.0', VERSIONS)
+    const single = buildSetupManifest([plugin('@dsh-studio/plugin-a')], '0.1.0', VERSIONS)
     const double = buildSetupManifest(
-      [plugin('@dsh-setup/plugin-a'), plugin('@dsh-setup/plugin-b')],
+      [plugin('@dsh-studio/plugin-a'), plugin('@dsh-studio/plugin-b')],
       '0.1.0',
       VERSIONS,
     )
@@ -385,22 +385,22 @@ describe('setup manifest', () => {
   })
 
   it('reports a dependency set that differs from the workspace plugins', () => {
-    const mismatched = buildSetupManifest([plugin('@dsh-setup/plugin-a')], '0.1.0', VERSIONS)
+    const mismatched = buildSetupManifest([plugin('@dsh-studio/plugin-a')], '0.1.0', VERSIONS)
     expect(
       validateSetupManifest(mismatched, [
-        plugin('@dsh-setup/plugin-a'),
-        plugin('@dsh-setup/plugin-b'),
+        plugin('@dsh-studio/plugin-a'),
+        plugin('@dsh-studio/plugin-b'),
       ]),
     ).toEqual([
-      'missing dependency @dsh-setup/plugin-b',
-      'missing bundleDependency @dsh-setup/plugin-b',
+      'missing dependency @dsh-studio/plugin-b',
+      'missing bundleDependency @dsh-studio/plugin-b',
     ])
   })
 })
 
 describe('generated-file drift', () => {
   it('reports missing, changed, and unexpected files', () => {
-    const dir = mkdtempSync(join(tmpdir(), 'dsh-setup-drift-'))
+    const dir = mkdtempSync(join(tmpdir(), 'dsh-studio-drift-'))
     try {
       const vendorRoot = join(dir, 'node_modules')
       mkdirSync(vendorRoot, { recursive: true })

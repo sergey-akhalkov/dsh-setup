@@ -10,7 +10,7 @@ local `hindsight-embed` daemon. No Hindsight Cloud account or Docker is used.
 - `@dsh-setup/plugin-hindsight` mounts the official `@vectorize-io/hindsight-coding-agents@0.8.2`
   DSH entry point, so the upstream plugin owns recall, injection, retention, the `hindsight_*`
   tools, and the companion skill.
-- The row `dsh-setup-hindsight` defaults to `serverMode: self-hosted` at
+- The row `dsh-studio-hindsight` defaults to `serverMode: self-hosted` at
   `http://127.0.0.1:8888`. A machine-local `%USERPROFILE%\.hindsight\coding-agent.json` still wins.
 - The same plugin exports every bank as JSON into a private Git repository (on by default), and the
   setup ships `restore-hindsight.ps1` for the way back; see
@@ -425,7 +425,7 @@ exporter rebuilds the archive from memory on its next cycle):
 The row configuration is a complete object, so a profile override restates every key it keeps:
 
 ```yaml
-- id: dsh-setup-hindsight
+- id: dsh-studio-hindsight
   config:
     serverMode: self-hosted
     apiUrl: http://127.0.0.1:8888
@@ -569,7 +569,7 @@ Turn it off in the profile patch (a row configuration replaces the whole object,
 three keys):
 
 ```yaml
-- id: dsh-setup-hindsight
+- id: dsh-studio-hindsight
   config:
     serverMode: self-hosted
     apiUrl: http://127.0.0.1:8888
@@ -603,7 +603,7 @@ The row configuration is a complete object; a profile override must restate ever
 example both `serverMode` and `apiUrl` (and the `export` block when the row sets one):
 
 ```yaml
-- id: dsh-setup-hindsight
+- id: dsh-studio-hindsight
   config:
     serverMode: self-hosted
     apiUrl: http://127.0.0.1:9999
@@ -616,7 +616,7 @@ Do not put a token or key in the profile patch or repository files.
 Disable the row in the profile's own `cordis.patch.yml`:
 
 ```yaml
-- id: dsh-setup-hindsight
+- id: dsh-studio-hindsight
   disabled: true
 ```
 

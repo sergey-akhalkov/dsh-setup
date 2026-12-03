@@ -1,6 +1,6 @@
 # Telegram bridge
 
-`@dsh-setup/plugin-telegram` (row `dsh-setup-telegram`) mirrors DeepSeek Harness sessions into one
+`@dsh-setup/plugin-telegram` (row `dsh-studio-telegram`) mirrors DeepSeek Harness sessions into one
 private Telegram forum group: one topic per root session, assistant text messages and error notices
 in it (a message over the cap is split into ordered parts), inline keyboards for questions and
 approvals, each direct GUI prompt echoed as a quoted message, `/new <idea>` starting a root session
@@ -41,7 +41,7 @@ token, owner id, group id, and machine-local `instanceId` and enables it.
    row:
 
    ```yaml
-   - id: dsh-setup-telegram
+   - id: dsh-studio-telegram
      disabled: false
      config:
        token: "<bot token from @BotFather>"
@@ -76,7 +76,7 @@ Each instance supplies all four machine-local values in its own profile override
 the whole `config` object, so restate every value:
 
 ```yaml
-- id: dsh-setup-telegram
+- id: dsh-studio-telegram
   disabled: false
   config:
     token: "<that machine's bot token>"

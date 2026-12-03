@@ -1,8 +1,8 @@
 # Generated from cordis.fragment.yml by scripts/generate.ts; do not edit.
-# Bundle layer for @dsh-setup/plugin-loop-guard.
+# Bundle layer for @dsh-studio/plugin-loop-guard.
 - insert:
-    - id: dsh-setup-loop-guard
-      name: "@dsh-setup/plugin-loop-guard"
+    - id: dsh-studio-loop-guard
+      name: "@dsh-studio/plugin-loop-guard"
       config:
         reasoning: true
         text: false

@@ -58,3 +58,5 @@ export const RETAINED_BASELINE: Readonly<Record<string, () => Promise<RetainedDe
   'retained-lane-below-threshold': async () => lane('below-threshold'),
   'retained-lane-assigned-worker': async () => lane('assigned-worker'),
 }
+
+// probe: no decision changed

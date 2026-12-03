@@ -1,6 +1,6 @@
 # Workflows
 
-`@dsh-setup/plugin-workflows` has two halves in one row (`dsh-setup-workflows`):
+`@dsh-setup/plugin-workflows` has two halves in one row (`dsh-studio-workflows`):
 
 - the read-only **observability** surface from `add-workflow-observability` — a per-session event journal, a shadow trigger catalog, a run projection, health, the read API, and the Workflows view;
 - the **obligation engine** from `add-workflow-obligations` — stored definitions, deterministic triggers, durable runs, evidence-verified steps, and the gates that refuse a turn close or an `openspec` creation/archive while a required step is open.

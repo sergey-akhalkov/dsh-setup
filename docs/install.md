@@ -175,13 +175,13 @@ In addition to the shipped DSH bundles above, the setup bundle mounts its own `@
 rows; the root `README.md` plugin table lists them all. The verification gate is inert until an owner
 configures it:
 
-- **Verification gate** — `@dsh-setup/plugin-verification-gate` (row `dsh-setup-verification-gate`).
+- **Verification gate** — `@dsh-setup/plugin-verification-gate` (row `dsh-studio-verification-gate`).
   It refuses to close a code-changing turn until one exact check command succeeds after the last
   edit. The shipped row has no `commands`, so every turn closes as before. To use it, name the check
   in the profile's `cordis.patch.yml` (a patch replaces the whole config, so restate it):
 
   ```yaml
-  - id: dsh-setup-verification-gate
+  - id: dsh-studio-verification-gate
     config:
       commands:
         - pnpm check
@@ -334,7 +334,7 @@ shell hosted by the running app.
 ## Serena MCP
 
 The setup configures Serena's symbol-level code tools as a lazy MCP server: `serena` is one of the two
-servers in the `dsh-setup-mcp-lazy` row, reached through `mcp_tools` and `mcp_call` (see
+servers in the `dsh-studio-mcp-lazy` row, reached through `mcp_tools` and `mcp_call` (see
 [lazy-mcp.md](lazy-mcp.md)). No static adapter row is mounted, so no `mcp__serena__*` tool schema is
 sent in each request. The `@dsh-setup/plugin-serena` bundle ships the always-on trigger and the
 `serena-discipline` skill that describe the lazy path; see [Serena code guidance](serena.md) for the
@@ -358,7 +358,7 @@ To stop the Serena server, override the lazy row without `serena`; a patch repla
 `servers` list, so restate the entries you keep:
 
 ```yaml
-- id: dsh-setup-mcp-lazy
+- id: dsh-studio-mcp-lazy
   config:
     servers:
       - serverName: nuphus-mcp
@@ -369,7 +369,7 @@ To stop the Serena server, override the lazy row without `serena`; a patch repla
 ```
 
 To keep the server but drop only the always-on trigger, set `alwaysOn: false` on the
-`dsh-setup-serena-guidance` row in the same file; the `serena-discipline` skill stays cataloged.
+`dsh-studio-serena-guidance` row in the same file; the `serena-discipline` skill stays cataloged.
 
 ## Nuphus MCP
 
@@ -410,7 +410,7 @@ a patch replaces the `config` object rather than merging it. Use the current `se
 [`dependencies.yml`](../packages/plugin-dependencies/dependencies.yml) for the `--from` argument:
 
 ```yaml
-- id: dsh-setup-mcp-lazy
+- id: dsh-studio-mcp-lazy
   config:
     servers:
       - serverName: nuphus-mcp
@@ -449,7 +449,7 @@ servers):
 
 ```yaml
 - insert:
-    - id: dsh-setup-nuphus-static
+    - id: dsh-studio-nuphus-static
       name: "@deepseek-ai/dsh-mcp-client"
       config:
         serverName: nuphus-mcp
@@ -464,7 +464,7 @@ To keep Nuphus off, remove its entry from the lazy list and restate the servers 
 entry, or an empty list:
 
 ```yaml
-- id: dsh-setup-mcp-lazy
+- id: dsh-studio-mcp-lazy
   config:
     servers: []
 ```
@@ -546,7 +546,7 @@ be combined with this row.
   does not run system installers. The installer's Hindsight phase starts the local daemon when `uv`
   and a key are available; a missing prerequisite warns and skips that phase.
 - Your profile's local overrides: these stay in the profile's own patch file.
-- A shipped preset copy: the setup's `dsh-setup-question-timeout` row derives the timed
+- A shipped preset copy: the setup's `dsh-studio-question-timeout` row derives the timed
   `ask_user_question` from the installed preset and its watched settings file tunes the wait; see
   [autonomy.md](autonomy.md).
 - Your own agent skills and instructions: they live in `~/.agents` and are consumed independently.

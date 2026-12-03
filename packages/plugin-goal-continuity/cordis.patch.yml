@@ -1,8 +1,8 @@
 # Generated from cordis.fragment.yml by scripts/generate.ts; do not edit.
-# Bundle layer for @dsh-setup/plugin-goal-continuity.
+# Bundle layer for @dsh-studio/plugin-goal-continuity.
 - insert:
-    - id: dsh-setup-goal-continuity
-      name: "@dsh-setup/plugin-goal-continuity"
+    - id: dsh-studio-goal-continuity
+      name: "@dsh-studio/plugin-goal-continuity"
       config:
         enabled: true
         resumeAfterRestart: unattended

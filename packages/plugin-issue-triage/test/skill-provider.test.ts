@@ -187,7 +187,7 @@ describe('issue-triage plugin', () => {
 
   it('ships the generated row enabled and registers one candidate when applied', async () => {
     const plugin = await loadPlugin()
-    const row = bundleRows.find((entry) => entry.id === 'dsh-setup-issue-triage')
+    const row = bundleRows.find((entry) => entry.id === 'dsh-studio-issue-triage')
     expect(row).toBeDefined()
     if (row === undefined) return
     expect(row.disabled).toBeUndefined()

@@ -13,7 +13,7 @@ describe('vendored setup imports', () => {
   it('resolves the lazy MCP bundle from the vendored tree', async () => {
     const entry = join(
       rootDir,
-      'packages/setup/node_modules/@dsh-setup/plugin-mcp-lazy/lib/index.js',
+      'packages/setup/node_modules/@dsh-studio/plugin-mcp-lazy/lib/index.js',
     )
     expect(readFileSync(entry, 'utf8')).toContain('@modelcontextprotocol/client')
     const module = (await import(pathToFileURL(entry).href)) as {
@@ -30,7 +30,7 @@ describe('vendored setup imports', () => {
   it('refuses a lazy call when an enabled static adapter row exists', async () => {
     const entry = join(
       rootDir,
-      'packages/setup/node_modules/@dsh-setup/plugin-mcp-lazy/lib/index.js',
+      'packages/setup/node_modules/@dsh-studio/plugin-mcp-lazy/lib/index.js',
     )
     const module = (await import(pathToFileURL(entry).href)) as {
       apply: (ctx: unknown, config: unknown, options?: unknown) => void
@@ -77,7 +77,7 @@ describe('vendored setup imports', () => {
   it('resolves the vendored OpenSpec host entry', async () => {
     const entry = join(
       rootDir,
-      'packages/setup/node_modules/@dsh-setup/plugin-openspec/lib/index.js',
+      'packages/setup/node_modules/@dsh-studio/plugin-openspec/lib/index.js',
     )
     const module = (await import(pathToFileURL(entry).href)) as {
       name: string
@@ -91,7 +91,7 @@ describe('vendored setup imports', () => {
     const skill = readFileSync(
       join(
         rootDir,
-        'packages/setup/node_modules/@dsh-setup/plugin-nuphus-mcp/assets/nuphus-discipline/SKILL.md',
+        'packages/setup/node_modules/@dsh-studio/plugin-nuphus-mcp/assets/nuphus-discipline/SKILL.md',
       ),
       'utf8',
     )

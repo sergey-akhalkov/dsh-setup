@@ -1,6 +1,6 @@
 # Verification gate
 
-`@dsh-setup/plugin-verification-gate` (row `dsh-setup-verification-gate`) is a Host-only turn-close
+`@dsh-setup/plugin-verification-gate` (row `dsh-studio-verification-gate`) is a Host-only turn-close
 gate. A turn that changed source files cannot close until one configured check command has succeeded
 _after_ the last edit. It observes tool results and the stop boundary; it never runs, rewrites, or
 cancels a tool call, calls a model, or writes a review record.
@@ -15,7 +15,7 @@ Set the row in the profile's `cordis.patch.yml` (or the market entry's configura
 DeepSeek Harness:
 
 ```yaml
-- id: dsh-setup-verification-gate
+- id: dsh-studio-verification-gate
   config:
     commands:
       - pnpm check
@@ -34,7 +34,7 @@ nothing until an owner names their check.
 The configuration is validated once, when the row loads. `commands` must be a list of non-empty
 strings (edge whitespace is trimmed), `maxBlocks` must be a positive integer, and unknown fields are
 rejected, so a typo cannot silently disable an intended gate. An invalid value fails `apply` with
-the row id (`dsh-setup-verification-gate`), the offending value, and the accepted shape.
+the row id (`dsh-studio-verification-gate`), the offending value, and the accepted shape.
 
 ## Exact command matching
 
@@ -153,7 +153,7 @@ confused.
 - Disable the row in the profile patch:
 
   ```yaml
-  - id: dsh-setup-verification-gate
+  - id: dsh-studio-verification-gate
     disabled: true
   ```
 

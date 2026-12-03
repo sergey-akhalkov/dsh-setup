@@ -1,5 +1,5 @@
 # Generated from cordis.fragment.yml by scripts/generate.ts; do not edit.
-# Bundle layer for @dsh-setup/plugin-refactoring.
+# Bundle layer for @dsh-studio/plugin-refactoring.
 - insert:
-    - id: dsh-setup-refactoring
-      name: "@dsh-setup/plugin-refactoring"
+    - id: dsh-studio-refactoring
+      name: "@dsh-studio/plugin-refactoring"

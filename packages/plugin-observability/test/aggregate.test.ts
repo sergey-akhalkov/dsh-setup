@@ -16,9 +16,9 @@ function shippedRows() {
   const document: unknown = parse(readFileSync(join(root, 'packages/setup/defaults.yml'), 'utf8'))
   if (!Array.isArray(document)) throw new Error('defaults.yml must be an array')
   const entry = (document as Array<{ id: string; config?: Record<string, unknown> }>).find(
-    (value) => value.id === 'dsh-setup-observability',
+    (value) => value.id === 'dsh-studio-observability',
   )
-  if (entry === undefined) throw new Error('defaults.yml has no dsh-setup-observability entry')
+  if (entry === undefined) throw new Error('defaults.yml has no dsh-studio-observability entry')
   return parseConfig(entry.config).rows
 }
 

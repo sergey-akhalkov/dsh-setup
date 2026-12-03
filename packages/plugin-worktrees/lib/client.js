@@ -1,5 +1,5 @@
 window.__ModuleLoader__.load({
-  id: "@dsh-setup/plugin-worktrees",
+  id: "@dsh-studio/plugin-worktrees",
   factory: (require) => {
     var module = { exports: {} };
     var exports = module.exports;

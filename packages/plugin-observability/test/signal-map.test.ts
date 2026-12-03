@@ -17,9 +17,9 @@ function shippedConfig() {
   const document: unknown = parse(readFileSync(defaultsFile, 'utf8'))
   if (!Array.isArray(document)) throw new Error('defaults.yml must be an array')
   const entry = (document as DefaultsEntry[]).find(
-    (value) => value.id === 'dsh-setup-observability',
+    (value) => value.id === 'dsh-studio-observability',
   )
-  if (entry === undefined) throw new Error('defaults.yml has no dsh-setup-observability entry')
+  if (entry === undefined) throw new Error('defaults.yml has no dsh-studio-observability entry')
   return parseConfig(entry.config)
 }
 
@@ -175,7 +175,7 @@ describe('shipped observability signal map', () => {
       const manifest = JSON.parse(
         readFileSync(join(pluginDir(row.id), 'package.json'), 'utf8'),
       ) as { name: string }
-      expect(manifest.name).toBe(`@dsh-setup/plugin-${row.id}`)
+      expect(manifest.name).toBe(`@dsh-studio/plugin-${row.id}`)
     }
   })
 
@@ -337,7 +337,7 @@ describe('shipped observability signal map', () => {
     const document: unknown = parse(example[1])
     if (!Array.isArray(document)) throw new Error('the documented example must be an array')
     const entry = (document as DefaultsEntry[]).find(
-      (value) => value.id === 'dsh-setup-observability',
+      (value) => value.id === 'dsh-studio-observability',
     )
     if (entry === undefined) throw new Error('the documented example has no observability entry')
     const config = parseConfig(entry.config)

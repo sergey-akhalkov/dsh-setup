@@ -133,7 +133,7 @@ export function packageJsonFile(pkg: WorkspacePackage): string {
 }
 
 /** Name of the generated setup bundle package. */
-export const SETUP_PACKAGE_NAME = '@dsh-setup/setup'
+export const SETUP_PACKAGE_NAME = '@dsh-studio/setup'
 
 /** Directory of the setup bundle package. */
 export const setupDir = join(rootDir, 'packages', 'setup')

@@ -54,7 +54,7 @@ describe('scanSecrets', () => {
 describe('answer-page machine-path exception', () => {
   const vendoredSkill = 'packages/plugin-answer-page/assets/answer-me-with-html/SKILL.md'
   const vendoredSetupSkill =
-    'packages/setup/node_modules/@dsh-setup/plugin-answer-page/assets/answer-me-with-html/SKILL.md'
+    'packages/setup/node_modules/@dsh-studio/plugin-answer-page/assets/answer-me-with-html/SKILL.md'
   const upstreamExample = [
     'C',
     ':',

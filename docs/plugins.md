@@ -56,20 +56,20 @@ foreign name, so a fragment cannot mount arbitrary package code.
 
 ```yaml
 rows:
-  - id: dsh-setup-<name>
+  - id: dsh-studio-<name>
 ```
 
 An adapter row names the approved package instead of the owning one:
 
 ```yaml
 rows:
-  - id: dsh-setup-<name>
+  - id: dsh-studio-<name>
     name: "@deepseek-ai/dsh-mcp-client"
 ```
 
 Rules:
 
-- Row ids start with `dsh-setup-` and are globally unique across the repository.
+- Row ids start with `dsh-studio-` and are globally unique across the repository.
 - Unknown fragment or row fields are errors, not warnings.
 - Optional `name` is allowed only with the approved adapter target; omit it for a row that mounts
   the package itself.
@@ -109,7 +109,7 @@ module that contributes guidance while the server itself is configured elsewhere
 of [`packages/plugin-serena`](../packages/plugin-serena) and
 [`packages/plugin-nuphus-mcp`](../packages/plugin-nuphus-mcp): one guidance row mounting their own
 module, the `serena-discipline` / `nuphus-discipline` skill (and, for Serena, the always-on trigger),
-and no adapter row. The setup's `dsh-setup-mcp-lazy` row carries the servers; a standalone user adds
+and no adapter row. The setup's `dsh-studio-mcp-lazy` row carries the servers; a standalone user adds
 a lazy entry or a static adapter row. A bundle that owns its server may still combine the two row
 shapes: the adapter row mounts the approved package and the guidance row mounts its own module, and
 the rows stay independent.
@@ -127,7 +127,7 @@ To change the configuration or turn an adapter row off, override its row in the 
 Disabling it takes only the row id:
 
 ```yaml
-- id: dsh-setup-my-adapter
+- id: dsh-studio-my-adapter
   disabled: true
 ```
 
@@ -161,7 +161,7 @@ with one General recovery notice on an ambiguous create. It long-polls the Bot A
 opens no inbound listener. Its `apply` registers the session observer, the `session/event`,
 `agent/error`, and `workspace/session-archived` listeners, and both answerer waterfalls with
 `{ prepend: true }`; no Client half or prompt section ships. The setup bundle mounts
-`dsh-setup-telegram` with `disabled: true`, and a profile patch enables it with the machine-local
+`dsh-studio-telegram` with `disabled: true`, and a profile patch enables it with the machine-local
 token, owner id, group id, and `instanceId`. One instance is one bot and one private group: never
 share a token between machines, and two distinct bots in one group fail the owner-and-bot-only
 audience check. A pre-instance state file is adopted only when its stored bot, owner, and group ids
@@ -173,7 +173,7 @@ bot, and the owner binds it with `/start`. The full security model, setup, limit
 
 | Bundle                                                      | Row                  | Setup default | Guide                      |
 | ----------------------------------------------------------- | -------------------- | ------------- | -------------------------- |
-| [`@dsh-setup/plugin-telegram`](../packages/plugin-telegram) | `dsh-setup-telegram` | disabled      | [telegram.md](telegram.md) |
+| [`@dsh-setup/plugin-telegram`](../packages/plugin-telegram) | `dsh-studio-telegram` | disabled      | [telegram.md](telegram.md) |
 
 | Key              | Default  | Meaning                                                                                                                   |
 | ---------------- | -------- | ------------------------------------------------------------------------------------------------------------------------- |
@@ -206,7 +206,7 @@ attribution are in [answer-pages.md](answer-pages.md).
 Host module registers the `refactoring` skill (bundled rank 600, model- and user-invocable) with
 `assets/refactoring/` as the resource base, and the method body loads only when the skill is invoked.
 It ships no always-on section, no tool, no Client half, and no configuration, so disabling the
-`dsh-setup-refactoring` row removes it from the catalog and costs nothing per step.
+`dsh-studio-refactoring` row removes it from the catalog and costs nothing per step.
 
 The method is a cycle, not a single change: a read-only `audit-*` change records the project brief,
 the baseline evidence, and a nine-factor ROI register; the user approves one path (gate 1); the
@@ -226,7 +226,7 @@ approval. Acceptance evidence: [refactoring-method-acceptance.md](refactoring-me
 one Host module registers the `issue-triage` skill (bundled rank 600, model- and user-invocable) with
 `assets/issue-triage/` as the resource base, and the method body loads only when the skill is
 invoked. It ships no always-on section, no tool, no Client half, and no configuration, so disabling
-the `dsh-setup-issue-triage` row removes it from the catalog and costs nothing per step.
+the `dsh-studio-issue-triage` row removes it from the catalog and costs nothing per step.
 
 One run turns the open GitHub issues into one verdict each — `tracked`, `shipped`, `fixed`,
 `duplicate`, `invalid`, `needs-info`, `deferred`, or `needs-change` — and every verdict carries the
@@ -337,7 +337,7 @@ The same row makes one bounded, read-only review call and delivers the work-chec
   close never sees it.
 
 How long a question may hold the turn is a preset setting, not the review's: the setup's
-`dsh-setup-question-timeout` row derives the timed `ask_user_question` of every preset, its watched
+`dsh-studio-question-timeout` row derives the timed `ask_user_question` of every preset, its watched
 settings file is the supported knob, and the policy for a pending result is in
 [autonomy.md](autonomy.md).
 
@@ -365,7 +365,7 @@ review, or checkpoint.
 
 The checkpoint was added by the `replace-rare-triggers-with-work-checkpoints` change, which removed
 the earlier goal-round speed review; a leftover `speedReview` object in a profile is accepted, warns
-once, and runs nothing. The row `dsh-setup-goal-continuity` and the accepted requirements in the
+once, and runs nothing. The row `dsh-studio-goal-continuity` and the accepted requirements in the
 `goal-continuity` and `work-checkpoints` specs describe the behavior. The shipped observability map
 attributes the checkpoint request through the `goal-continuity` source kind and the tool call through
 a `tool: work_checkpoint` match.
@@ -373,7 +373,7 @@ a `tool: work_checkpoint` match.
 ## Session notifications
 
 [`packages/plugin-notifications`](../packages/plugin-notifications) is a client-only bundle mounted as
-row `dsh-setup-notifications`; it adds no Host service, no network call, and no stored session text.
+row `dsh-studio-notifications`; it adds no Host service, no network call, and no stored session text.
 It reads the client `uiSession` status that already drives the sidebar state dot (the `sessions.list`
 catalog is the fallback for a finished turn) and delivers on both the Web GUI and the Desktop app.
 
@@ -656,7 +656,7 @@ fields (`idleGapMinutes`, `minEpisodes`, `hypotheses`, and the optional `interve
 shipped map in `packages/setup/defaults.yml`:
 
 ```yaml
-- id: dsh-setup-observability
+- id: dsh-studio-observability
   config:
     rows:
       - id: my-tool
@@ -767,7 +767,7 @@ re-read follows the pages already loaded and resolves the open run by id, and on
 miss says the run is no longer recorded. The plugin is inert when the conversation, resources, locale or
 filesystem services are absent; without the right-sidebar services it registers the session view alone
 and attempts no design page. It writes only under `.dsh/workflows/`, never steers a turn and never
-changes `openspec/`; disabling the `dsh-setup-workflows` row removes both surfaces and the recorder
+changes `openspec/`; disabling the `dsh-studio-workflows` row removes both surfaces and the recorder
 together.
 
 ## Workflow engine
@@ -813,7 +813,7 @@ because one plugin row cannot read another's config — plus `reviewers` (the sh
 model/effort), `reviewQueue` (admission retry and the off switch; `concurrency`, `maxQueued`, and
 `waitTimeoutMs` are retired and ignored), and `timeouts.review` (plugin default 600000 ms; the setup default row
 raises it to 1800000 ms). Reviews are admitted immediately and due lane reviews start in parallel;
-the provider's active-child limit is the only remaining bound. The setup default row is `- id: dsh-setup-workflows`. The full definition schema, evidence contract, gates, and
+the provider's active-child limit is the only remaining bound. The setup default row is `- id: dsh-studio-workflows`. The full definition schema, evidence contract, gates, and
 intake/adoption flow are documented in [workflows](workflows.md).
 
 ### Editor and Workflow design page
@@ -1189,7 +1189,7 @@ is validated offline; see the refresh recipe and the range, coverage, and exclus
 ## DSH setup settings page
 
 [`packages/plugin-settings`](../packages/plugin-settings) contributes one Settings section (id
-`dsh-setup`) that lists every `dsh-setup-*` row the settings mirror exposes, grouped as live settings
+`dsh-setup`) that lists every `dsh-studio-*` row the settings mirror exposes, grouped as live settings
 and profile-file rows. It is the setup's own surface: rows outside the id prefix are never listed,
 exported, or written, and a profile without the Harness settings stack never shows the section.
 
@@ -1314,7 +1314,7 @@ configuration: they can change worktree cleanup, review retry budgets, and check
 treat the file as untrusted input.
 
 A setup installation already ships this bundle: update the setup bundle and do not also select
-`@dsh-setup/plugin-settings` for the same profile, because both mount the `dsh-setup-settings` row.
+`@dsh-setup/plugin-settings` for the same profile, because both mount the `dsh-studio-settings` row.
 Disabling the row or downgrading the set turns the page off while written values stay valid. The
 exact record shape, refusal matrix, and file semantics are in
 [packages/plugin-settings/docs/DETAIL.md](../packages/plugin-settings/docs/DETAIL.md).

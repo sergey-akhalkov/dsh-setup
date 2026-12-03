@@ -100,7 +100,7 @@ Keep the skill but drop the system-prompt section by overriding the row in the p
 `cordis.patch.yml`:
 
 ```yaml
-- id: dsh-setup-rtk
+- id: dsh-studio-rtk
   config:
     alwaysOn: false
 ```
@@ -119,7 +119,7 @@ names no slash command because the Harness does not provide one.
 Disable the row in the profile patch:
 
 ```yaml
-- id: dsh-setup-rtk
+- id: dsh-studio-rtk
   disabled: true
 ```
 
