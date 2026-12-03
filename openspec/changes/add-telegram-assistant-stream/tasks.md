@@ -115,3 +115,5 @@ state field, so no shared contract is serialized before the lane starts.
 - [ ] 13.8 Run the Telegram suite, typecheck/build/gen:check, and fresh task/spec reviews for this section before the archive gate.
   - Status: the suite (468/468), typecheck, build, and gen:check are green on the section tip; the task and spec reviews are the remaining step.
   - Review round: the section task review is live; the spec review starts after it settles.
+
+Section-13 review follow-up: the heading escaping P0 and the suspension-epoch P0 are fixed with regressions (009c9b7); the remaining findings are P1 hardening for the next round.
