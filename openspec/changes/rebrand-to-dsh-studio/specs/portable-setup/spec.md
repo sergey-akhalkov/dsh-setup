@@ -36,18 +36,18 @@ defaults SHALL name the same repository.
 
 ### Requirement: First release under the new identity
 
-The first release published under the `dsh-studio` identity MUST be `1.0.0`, tagged `v1.0.0`, and
-the index at the documented Pages URL MUST list `@dsh-studio/setup` `1.0.0` with its commit pin.
-Later releases MUST keep the existing `v<version>` tag rule and are not pinned to `1.0.0`.
+The first release published under the `dsh-studio` identity MUST be `2.0.0`, tagged `v2.0.0`, and
+the index at the documented Pages URL MUST list `@dsh-studio/setup` `2.0.0` with its commit pin.
+Later releases MUST keep the existing `v<version>` tag rule and are not pinned to `2.0.0`.
 
 #### Scenario: First release under the identity
 
 - **WHEN** the first release under the `dsh-studio` identity is tagged and published
-- **THEN** it is version `1.0.0`, the tag is `v1.0.0`, and the index lists `@dsh-studio/setup` `1.0.0` with its commit pin
+- **THEN** it is version `2.0.0`, the tag is `v2.0.0`, and the index lists `@dsh-studio/setup` `2.0.0` with its commit pin
 
 #### Scenario: Later release under the identity
 
-- **WHEN** a version after `1.0.0` is released under `dsh-studio`
+- **WHEN** a version after `2.0.0` is released under `dsh-studio`
 - **THEN** it is tagged `v<version>` under the existing release rule and this requirement imposes no further version
 
 ### Requirement: Legacy setup migration
@@ -152,7 +152,7 @@ adapter row.
 ### Requirement: Resolved setup source
 
 Before changing the target profile, the installer SHALL verify that the index entry names
-`@dsh-studio/setup`, that an explicit version or tag fallback is at or above `1.0.0`, that the
+`@dsh-studio/setup`, that an explicit version or tag fallback is at or above `2.0.0`, that the
 package manifest at the resolved commit and subdirectory declares `@dsh-studio/setup` with the
 resolved version, and that a local checkout's manifest does the same. Any mismatch MUST be refused
 before a target-profile write, including in a dry run, and the same commit or directory is
@@ -165,7 +165,7 @@ installed.
 
 #### Scenario: Legacy-tag fallback refused
 
-- **WHEN** the index offers no `@dsh-studio/setup` entry and every release tag predates `1.0.0`
+- **WHEN** the index offers no `@dsh-studio/setup` entry and every release tag predates `2.0.0`
 - **THEN** the tag fallback is refused before any profile write and names the new identity
 
 #### Scenario: Correctly named entry with a legacy manifest refused
@@ -185,7 +185,7 @@ installed.
 
 #### Scenario: New identity resolved
 
-- **WHEN** the index, an explicit version, the tag fallback, or a local checkout resolves `@dsh-studio/setup` at or above `1.0.0` with a matching manifest
+- **WHEN** the index, an explicit version, the tag fallback, or a local checkout resolves `@dsh-studio/setup` at or above `2.0.0` with a matching manifest
 - **THEN** the install proceeds with its normal verification
 
 #### Scenario: Verified source installed
