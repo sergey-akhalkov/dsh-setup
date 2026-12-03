@@ -207,6 +207,13 @@ function writeStubCli(home: string): string {
       '  $packageDir = Join-Path (Join-Path $profileDir "node_modules") "@dsh-studio/setup"',
       '  New-Item -ItemType Directory -Force -Path $packageDir | Out-Null',
       '  [pscustomobject]@{ name = "@dsh-studio/setup"; version = $env:STUB_INSTALLED_VERSION } | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $packageDir "package.json")',
+      '  if ($env:STUB_PROFILE_LOCKFILE -eq "1") {',
+      '    Push-Location $profileDir',
+      '    $null = & pnpm install --lockfile-only --ignore-scripts 2>&1',
+      '    $lockCode = $LASTEXITCODE',
+      '    Pop-Location',
+      '    if ($lockCode -ne 0) { [Console]::Error.WriteLine("stub: could not write the profile lockfile"); exit 1 }',
+      '  }',
       '  exit 0',
       '}',
       'exit 1',
@@ -323,14 +330,15 @@ function sha256(path: string): string {
 }
 
 /**
- * Reinstall a saved packed installation in a clean fixture profile holding only
- * the saved manifest, lockfile, and retained archive, with its own fresh store.
- * Returns the installed package manifest.
+ * Reinstall a saved packed installation in a clean fixture profile outside the
+ * repository workspace holding only the saved manifest, lockfile, and retained
+ * archive, with its own fresh package store. Returns the installed package
+ * manifest.
  */
 function reinstallRetainedArchive(options: {
   manifest: ProfileManifest
+  lockfile: string
   archive: string
-  tmpRoot: string
   env: NodeJS.ProcessEnv
 }): { name?: string; version?: string; marker?: string } {
   const relativeArchive =
@@ -338,29 +346,13 @@ function reinstallRetainedArchive(options: {
   if (!relativeArchive.startsWith('.dsh-studio-archives/')) {
     throw new Error(`the saved manifest has no retained archive spec: ${relativeArchive}`)
   }
-  const lockFixture = mkdtempSync(join(options.tmpRoot, 'installer-lock-'))
-  const installFixture = mkdtempSync(join(options.tmpRoot, 'installer-reinstall-'))
-  const lockStore = mkdtempSync(join(options.tmpRoot, 'installer-store-lock-'))
-  const installStore = mkdtempSync(join(options.tmpRoot, 'installer-store-install-'))
-  const prepare = (directory: string): void => {
-    mkdirSync(join(directory, '.dsh-studio-archives'), { recursive: true })
-    copyFileSync(options.archive, join(directory, relativeArchive))
-    writeFileSync(join(directory, 'package.json'), JSON.stringify(options.manifest))
-    writeFileSync(join(directory, 'pnpm-workspace.yaml'), 'packages:\n  - .\n')
-  }
+  const installFixture = mkdtempSync(join(tmpdir(), 'installer-reinstall-'))
+  const installStore = mkdtempSync(join(tmpdir(), 'installer-store-install-'))
   try {
-    prepare(lockFixture)
-    const lock = shell(
-      'pnpm',
-      ['install', '--lockfile-only', '--ignore-scripts', '--store-dir', lockStore],
-      options.env,
-      300_000,
-      lockFixture,
-    )
-    if (lock.status !== 0) throw fail(lock)
-    prepare(installFixture)
-    copyFileSync(join(lockFixture, 'pnpm-lock.yaml'), join(installFixture, 'pnpm-lock.yaml'))
-    rmSync(join(installFixture, 'node_modules'), { recursive: true, force: true })
+    mkdirSync(join(installFixture, '.dsh-studio-archives'), { recursive: true })
+    copyFileSync(options.archive, join(installFixture, relativeArchive))
+    writeFileSync(join(installFixture, 'package.json'), JSON.stringify(options.manifest))
+    writeFileSync(join(installFixture, 'pnpm-lock.yaml'), options.lockfile)
     const install = shell(
       'pnpm',
       ['install', '--frozen-lockfile', '--ignore-scripts', '--store-dir', installStore],
@@ -379,7 +371,7 @@ function reinstallRetainedArchive(options: {
       marker: existsSync(index) ? readFileSync(index, 'utf8') : undefined,
     }
   } finally {
-    for (const directory of [lockFixture, installFixture, lockStore, installStore]) {
+    for (const directory of [installFixture, installStore]) {
       rmSync(directory, { recursive: true, force: true })
     }
   }
@@ -625,45 +617,52 @@ function main(): number {
 
     // A shell run by the running Harness must never let the installer close the
     // app that hosts it; the refusal has to happen before the profile is read or
-    // changed. The fake desktop profile makes the guard the only possible reason
-    // for the non-zero exit.
+    // changed. A packed source would otherwise be retained inside the profile
+    // before the guard, so the whole profile tree is compared, not just the
+    // manifest. The fake desktop profile makes the guard the only possible
+    // reason for the non-zero exit.
     step('the installer refuses to restart the Harness hosting it', () => {
-      const desktopDir = join(home, 'profiles', 'desktop')
-      mkdirSync(desktopDir, { recursive: true })
-      cpSync(manifestPath, join(desktopDir, 'package.json'))
-      if (existsSync(patchPath)) cpSync(patchPath, join(desktopDir, 'cordis.patch.yml'))
-      const desktopManifest = join(desktopDir, 'package.json')
-      const manifestBefore = hashFile(desktopManifest)
-      const guardArgs = [
-        '-NoProfile',
-        '-File',
-        join(rootDir, 'install.ps1'),
-        '-Profile',
-        'desktop',
-        '-DshHome',
-        home,
-        '-NoStopApp',
-        '-NoRestart',
-        '-SetupSpec',
-        setupSpec,
-      ]
-      if (cli !== undefined) guardArgs.push('-DshCli', cli)
-      const guardEnv: NodeJS.ProcessEnv = {
-        ...env,
-        DSH_SESSION_ID: 'session-installer-guard-check',
-      }
-      const guarded = shell(pwsh, guardArgs, guardEnv, 120_000)
-      if (guarded.status === 0) {
-        throw new Error('the installer accepted a desktop install from a shell hosted by the app')
-      }
-      const output = `${guarded.stdout}\n${guarded.stderr}`
-      if (!output.includes('would terminate this session')) {
-        throw new Error(
-          `the refusal lacks the hosted-shell explanation\n${output.trim().split('\n').slice(-20).join('\n')}`,
-        )
-      }
-      if (hashFile(desktopManifest) !== manifestBefore) {
-        throw new Error('the guard changed the profile before refusing')
+      const packed = packSetupArchive({ version: '2.0.0', marker: 'guard' })
+      try {
+        const desktopDir = join(home, 'profiles', 'desktop')
+        mkdirSync(desktopDir, { recursive: true })
+        cpSync(manifestPath, join(desktopDir, 'package.json'))
+        if (existsSync(patchPath)) cpSync(patchPath, join(desktopDir, 'cordis.patch.yml'))
+        const before = hashTree(desktopDir)
+        const guardArgs = [
+          '-NoProfile',
+          '-File',
+          join(rootDir, 'install.ps1'),
+          '-Profile',
+          'desktop',
+          '-DshHome',
+          home,
+          '-NoStopApp',
+          '-NoRestart',
+          '-SetupSpec',
+          packed.archive,
+        ]
+        if (cli !== undefined) guardArgs.push('-DshCli', cli)
+        const guardEnv: NodeJS.ProcessEnv = {
+          ...env,
+          DSH_SESSION_ID: 'session-installer-guard-check',
+        }
+        const guarded = shell(pwsh, guardArgs, guardEnv, 120_000)
+        if (guarded.status === 0) {
+          throw new Error('the installer accepted a desktop install from a shell hosted by the app')
+        }
+        const output = `${guarded.stdout}\n${guarded.stderr}`
+        if (!output.includes('would terminate this session')) {
+          throw new Error(
+            `the refusal lacks the hosted-shell explanation\n${output.trim().split('\n').slice(-20).join('\n')}`,
+          )
+        }
+        assertRefusalLeftProfileAlone(home, desktopDir, before, 'hosted desktop guard')
+        if (existsSync(join(desktopDir, '.dsh-studio-archives'))) {
+          throw new Error('the guard retained the packed archive before refusing')
+        }
+      } finally {
+        packed.cleanup()
       }
     })
 
@@ -1129,6 +1128,31 @@ function main(): number {
           },
           fragments: ['@dsh-setup/plugin-ponytail', 'remove', '@dsh-studio/plugin-*'],
         },
+        {
+          label: 'legacy dependency only',
+          manifest: {
+            dependencies: { '@dsh-setup/setup': 'stub' },
+            dsh: { profile: { bundles: ['@deepseek-ai/dsh-base'] } },
+          },
+          nodeModules: {
+            '@dsh-setup/setup/package.json': '{"name":"@dsh-setup/setup","version":"1.1.0"}',
+            'keep.txt': 'keep',
+          },
+          fragments: ['@dsh-setup/setup', 'remove', 'install.ps1'],
+        },
+        {
+          label: 'legacy selection only',
+          manifest: {
+            dependencies: {},
+            dsh: { profile: { bundles: ['@deepseek-ai/dsh-base', '@dsh-setup/plugin-rtk'] } },
+          },
+          nodeModules: {
+            '@dsh-setup/plugin-rtk/package.json':
+              '{"name":"@dsh-setup/plugin-rtk","version":"1.1.0"}',
+            'keep.txt': 'keep',
+          },
+          fragments: ['@dsh-setup/plugin-rtk', 'remove', '@dsh-studio/plugin-*'],
+        },
       ]
       for (const legacyCase of cases) {
         const fixture = makeCaseProfile('installer-legacy-', 'ci', legacyCase.manifest, {
@@ -1235,51 +1259,71 @@ function main(): number {
       }
     })
 
-    // A checkout beside the script is read directly; a legacy manifest is
-    // refused before the profile is touched.
-    step('a legacy local checkout is refused before the profile is read for install', () => {
+    // A checkout beside the script is read directly; a legacy or below-floor
+    // manifest is refused before the profile is touched, in both modes.
+    step('a legacy or below-floor local checkout is refused in normal and dry-run mode', () => {
       const checkout = mkdtempSync(join(tmpRoot, 'installer-checkout-'))
-      const fixture = makeCaseProfile('installer-local-legacy-', 'ci', {
-        dependencies: {},
-        dsh: { profile: { bundles: [] } },
-      })
       try {
         cpSync(join(rootDir, 'install.ps1'), join(checkout, 'install.ps1'))
         mkdirSync(join(checkout, 'packages', 'setup'), { recursive: true })
-        writeFileSync(
-          join(checkout, 'packages', 'setup', 'package.json'),
-          JSON.stringify({ name: '@dsh-setup/setup', version: '1.1.0' }),
-        )
-        const before = hashTree(fixture.caseProfile)
-        const result = shell(
-          pwsh,
-          [
-            '-NoProfile',
-            '-File',
-            join(checkout, 'install.ps1'),
-            '-Profile',
-            'ci',
-            '-DshHome',
-            fixture.caseHome,
-            '-DshCli',
-            fixture.stub,
-            '-NoStopApp',
-            '-NoRestart',
-            '-NoDesktopShortcut',
-            '-NoHindsight',
-          ],
-          { ...env, DSH_HOME: fixture.caseHome, STUB_DSH_VERSION: dshVersion },
-          240_000,
-        )
-        expectRefused(result, ['@dsh-setup/setup', '@dsh-studio/setup'], 'legacy checkout')
-        assertRefusalLeftProfileAlone(
-          fixture.caseHome,
-          fixture.caseProfile,
-          before,
-          'legacy checkout',
-        )
+        for (const checkoutCase of [
+          {
+            label: 'legacy checkout',
+            manifest: { name: '@dsh-setup/setup', version: '1.1.0' },
+            fragments: ['@dsh-setup/setup', '@dsh-studio/setup'],
+          },
+          {
+            label: 'below-floor checkout',
+            manifest: { name: '@dsh-studio/setup', version: '1.1.0' },
+            fragments: ['1.1.0', '2.0.0', '@dsh-studio/setup'],
+          },
+        ]) {
+          writeFileSync(
+            join(checkout, 'packages', 'setup', 'package.json'),
+            JSON.stringify(checkoutCase.manifest),
+          )
+          const fixture = makeCaseProfile('installer-local-refused-', 'ci', {
+            dependencies: {},
+            dsh: { profile: { bundles: [] } },
+          })
+          try {
+            const before = hashTree(fixture.caseProfile)
+            for (const mode of ['normal', 'dry run'] as const) {
+              const extra = ['-NoStopApp', '-NoRestart', '-NoDesktopShortcut', '-NoHindsight']
+              if (mode === 'dry run') extra.push('-DryRun')
+              const result = shell(
+                pwsh,
+                [
+                  '-NoProfile',
+                  '-File',
+                  join(checkout, 'install.ps1'),
+                  '-Profile',
+                  'ci',
+                  '-DshHome',
+                  fixture.caseHome,
+                  '-DshCli',
+                  fixture.stub,
+                  ...extra,
+                ],
+                { ...env, DSH_HOME: fixture.caseHome, STUB_DSH_VERSION: dshVersion },
+                240_000,
+              )
+              expectRefused(result, checkoutCase.fragments, `${checkoutCase.label} ${mode}`)
+              assertRefusalLeftProfileAlone(
+                fixture.caseHome,
+                fixture.caseProfile,
+                before,
+                `${checkoutCase.label} ${mode}`,
+              )
+              if (existsSync(join(fixture.caseProfile, '.dsh-studio-archives'))) {
+                throw new Error(`${checkoutCase.label} ${mode}: retained a refused archive`)
+              }
+            }
+          } finally {
+            cleanup(fixture.caseHome)
+          }
+        }
       } finally {
-        cleanup(fixture.caseHome)
         cleanup(checkout)
       }
     })
@@ -1475,26 +1519,41 @@ function main(): number {
       }
     })
 
-    // A Git override is resolved and staged at its commit; the profile records
-    // that commit, not the branch the user passed.
-    step('a Git override installs from its verified staged commit', () => {
+    // A Git override is resolved and staged at its commit; a non-default branch
+    // exists only as a fetched origin ref in a fresh clone, and the profile
+    // records that commit, not the branch the user passed.
+    step('a Git override on a non-default branch installs from its verified staged commit', () => {
       const repository = initFixtureRepo()
       const fixture = makeCaseProfile('installer-git-override-', 'ci', {
         dependencies: {},
         dsh: { profile: { bundles: [] } },
       })
       try {
-        const commit = commitSetupManifest(repository, {
-          name: '@dsh-studio/setup',
-          version: '2.0.0',
-        })
+        commitSetupManifest(
+          repository,
+          {
+            name: '@dsh-studio/setup',
+            version: '2.0.0',
+          },
+          'main',
+        )
+        runGit(repository.directory, ['checkout', '-q', '-b', 'feature-install'])
+        const commit = commitSetupManifest(
+          repository,
+          {
+            name: '@dsh-studio/setup',
+            version: '2.0.0',
+          },
+          'feature',
+        )
+        runGit(repository.directory, ['checkout', '-q', 'main'])
         const result = runInstaller(
           fixture.caseHome,
           'ci',
           fixture.stub,
           [
             '-SetupSpec',
-            `git+${repository.url}#main`,
+            `git+${repository.url}#feature-install`,
             '-NoStopApp',
             '-NoRestart',
             '-NoDesktopShortcut',
@@ -1510,7 +1569,7 @@ function main(): number {
             throw new Error(`the installed Git spec lacks "${fragment}": ${dependency}`)
           }
         }
-        if (dependency.includes('#main')) {
+        if (dependency.includes('#feature-install')) {
           throw new Error(`the installed Git spec kept the branch: ${dependency}`)
         }
         if (!result.stdout.includes(`git+${repository.url}#${commit}`)) {
@@ -1562,7 +1621,7 @@ function main(): number {
             '-NoDesktopShortcut',
             '-NoHindsight',
           ],
-          { STUB_INSTALLED_VERSION: '2.0.0' },
+          { STUB_INSTALLED_VERSION: '2.0.0', STUB_PROFILE_LOCKFILE: '1' },
         )
         if (resultA.status !== 0) throw fail(resultA)
         const digestA = sha256(archiveA.archive)
@@ -1578,6 +1637,7 @@ function main(): number {
           throw new Error('the retained archive bytes differ from the served archive')
         }
         const manifestA = readJson<ProfileManifest>(join(fixture.caseProfile, 'package.json'))
+        const lockfileA = readFileSync(join(fixture.caseProfile, 'pnpm-lock.yaml'), 'utf8')
         const specA = manifestA.dependencies?.['@dsh-studio/setup'] ?? ''
         if (specA !== `file:.dsh-studio-archives/setup-2.0.0-${digestA}.tgz`) {
           throw new Error(`the profile records the wrong retained spec: ${specA}`)
@@ -1603,6 +1663,7 @@ function main(): number {
           ],
           {
             STUB_INSTALLED_VERSION: '2.0.0',
+            STUB_PROFILE_LOCKFILE: '1',
             npm_config_registry: `${server.base}/registry/`,
           },
         )
@@ -1624,6 +1685,7 @@ function main(): number {
           throw new Error('the second packed run removed the first retained archive')
         }
         const manifestB = readJson<ProfileManifest>(join(fixture.caseProfile, 'package.json'))
+        const lockfileB = readFileSync(join(fixture.caseProfile, 'pnpm-lock.yaml'), 'utf8')
         const specB = manifestB.dependencies?.['@dsh-studio/setup'] ?? ''
         if (specB !== `file:.dsh-studio-archives/setup-2.0.0-${digestB}.tgz`) {
           throw new Error(`the profile records the wrong registry spec: ${specB}`)
@@ -1631,8 +1693,8 @@ function main(): number {
 
         const reinstalledA = reinstallRetainedArchive({
           manifest: manifestA,
-          archive: archiveA.archive,
-          tmpRoot,
+          lockfile: lockfileA,
+          archive: retainedA,
           env,
         })
         if (
@@ -1646,8 +1708,8 @@ function main(): number {
         }
         const reinstalledB = reinstallRetainedArchive({
           manifest: manifestB,
-          archive: archiveB.archive,
-          tmpRoot,
+          lockfile: lockfileB,
+          archive: retainedB,
           env,
         })
         if (
@@ -1667,14 +1729,15 @@ function main(): number {
       }
     })
 
-    // A packed source with a legacy name or a version other than the resolved
-    // one is refused before the profile changes.
-    step('a legacy or version-mismatched packed archive is refused', () => {
+    // A packed source with a legacy name, a below-floor version, or a version
+    // other than the resolved one is refused before the profile changes.
+    step('a legacy, below-floor, or version-mismatched packed archive is refused', () => {
       const legacy = packSetupArchive({
         name: '@dsh-setup/setup',
         version: '2.0.0',
         marker: 'legacy',
       })
+      const belowFloor = packSetupArchive({ version: '1.1.0', marker: 'below-floor' })
       const mismatched = packSetupArchive({ version: '2.0.1', marker: 'mismatch' })
       try {
         for (const packedCase of [
@@ -1683,6 +1746,12 @@ function main(): number {
             archive: legacy.archive,
             extra: [] as string[],
             fragments: ['@dsh-setup/setup', '@dsh-studio/setup'],
+          },
+          {
+            label: 'below-floor archive',
+            archive: belowFloor.archive,
+            extra: [] as string[],
+            fragments: ['1.1.0', '2.0.0', '@dsh-studio/setup'],
           },
           {
             label: 'mismatched archive',
@@ -1697,24 +1766,27 @@ function main(): number {
           })
           try {
             const before = hashTree(fixture.caseProfile)
-            const result = runInstaller(fixture.caseHome, 'ci', fixture.stub, [
-              '-SetupSpec',
-              packedCase.archive,
-              ...packedCase.extra,
-              '-NoStopApp',
-              '-NoRestart',
-              '-NoDesktopShortcut',
-              '-NoHindsight',
-            ])
-            expectRefused(result, packedCase.fragments, packedCase.label)
-            assertRefusalLeftProfileAlone(
-              fixture.caseHome,
-              fixture.caseProfile,
-              before,
-              packedCase.label,
-            )
-            if (existsSync(join(fixture.caseProfile, '.dsh-studio-archives'))) {
-              throw new Error(`${packedCase.label}: retained a refused archive`)
+            for (const mode of ['normal', 'dry run'] as const) {
+              const extra = [...packedCase.extra, '-NoHindsight']
+              if (mode === 'dry run') extra.push('-DryRun')
+              const result = runInstaller(fixture.caseHome, 'ci', fixture.stub, [
+                '-SetupSpec',
+                packedCase.archive,
+                ...extra,
+                '-NoStopApp',
+                '-NoRestart',
+                '-NoDesktopShortcut',
+              ])
+              expectRefused(result, packedCase.fragments, `${packedCase.label} ${mode}`)
+              assertRefusalLeftProfileAlone(
+                fixture.caseHome,
+                fixture.caseProfile,
+                before,
+                `${packedCase.label} ${mode}`,
+              )
+              if (existsSync(join(fixture.caseProfile, '.dsh-studio-archives'))) {
+                throw new Error(`${packedCase.label} ${mode}: retained a refused archive`)
+              }
             }
           } finally {
             cleanup(fixture.caseHome)
@@ -1722,7 +1794,133 @@ function main(): number {
         }
       } finally {
         legacy.cleanup()
+        belowFloor.cleanup()
         mismatched.cleanup()
+      }
+    })
+
+    // An existing retained archive is an input on reruns: a digest mismatch is
+    // refused in both modes, and a dry run still creates no archive directory.
+    step('a damaged retained archive is refused in normal and dry-run mode', () => {
+      const archive = packSetupArchive({ version: '2.0.0', marker: 'damaged' })
+      const digest = sha256(archive.archive)
+      const fixture = makeCaseProfile('installer-retained-damaged-', 'ci', {
+        dependencies: { '@dsh-studio/setup': 'local' },
+        dsh: { profile: { bundles: ['@dsh-studio/setup'] } },
+      })
+      try {
+        const retained = join(
+          fixture.caseProfile,
+          '.dsh-studio-archives',
+          `setup-2.0.0-${digest}.tgz`,
+        )
+        mkdirSync(dirname(retained), { recursive: true })
+        writeFileSync(retained, 'damaged bytes')
+        const before = hashTree(fixture.caseProfile)
+        for (const mode of ['normal', 'dry run'] as const) {
+          const extra = ['-NoHindsight']
+          if (mode === 'dry run') extra.push('-DryRun')
+          const result = runInstaller(fixture.caseHome, 'ci', fixture.stub, [
+            '-SetupSpec',
+            archive.archive,
+            ...extra,
+            '-NoStopApp',
+            '-NoRestart',
+            '-NoDesktopShortcut',
+          ])
+          expectRefused(
+            result,
+            ['no longer matches its digest', `setup-2.0.0-${digest}.tgz`],
+            `damaged retained archive ${mode}`,
+          )
+          assertRefusalLeftProfileAlone(
+            fixture.caseHome,
+            fixture.caseProfile,
+            before,
+            `damaged retained archive ${mode}`,
+          )
+        }
+      } finally {
+        cleanup(fixture.caseHome)
+        archive.cleanup()
+      }
+    })
+
+    // A registry spec must resolve the exact version an explicit -SetupVersion
+    // requested; the check runs before the tarball is retained.
+    step('an explicit -SetupVersion pin must match the registry-resolved version', () => {
+      const archive = packSetupArchive({ version: '2.0.1', marker: 'registry-pin' })
+      const fixture = makeCaseProfile('installer-registry-pin-', 'ci', {
+        dependencies: { '@dsh-studio/setup': 'local' },
+        dsh: { profile: { bundles: ['@dsh-studio/setup'] } },
+      })
+      const server = serveFixtures(fixture.caseHome, {
+        index: { plugins: [] },
+        archives: { '/archives/pin.tgz': archive.archive },
+        registry: {
+          '/registry/@dsh-studio/setup': {
+            'dist-tags': { latest: '2.0.1' },
+            versions: {
+              '2.0.0': { dist: { tarball: '__BASE__/archives/pin.tgz' } },
+              '2.0.1': { dist: { tarball: '__BASE__/archives/pin.tgz' } },
+            },
+          },
+        },
+      })
+      try {
+        const before = hashTree(fixture.caseProfile)
+        const registryEnv = { npm_config_registry: `${server.base}/registry/` }
+        for (const spec of ['@dsh-studio/setup', '@dsh-studio/setup@2.0.1']) {
+          for (const mode of ['normal', 'dry run'] as const) {
+            const extra = [
+              '-SetupSpec',
+              spec,
+              '-SetupVersion',
+              '2.0.0',
+              '-NoHindsight',
+              '-NoStopApp',
+              '-NoRestart',
+              '-NoDesktopShortcut',
+            ]
+            if (mode === 'dry run') extra.push('-DryRun')
+            const result = runInstaller(fixture.caseHome, 'ci', fixture.stub, extra, registryEnv)
+            expectRefused(
+              result,
+              ['2.0.1', '-SetupVersion 2.0.0'],
+              `registry pin mismatch ${spec} ${mode}`,
+            )
+            assertRefusalLeftProfileAlone(
+              fixture.caseHome,
+              fixture.caseProfile,
+              before,
+              `registry pin mismatch ${spec} ${mode}`,
+            )
+            if (existsSync(join(fixture.caseProfile, '.dsh-studio-archives'))) {
+              throw new Error(`registry pin mismatch ${spec} ${mode}: retained a refused archive`)
+            }
+          }
+        }
+
+        const matching = runInstaller(
+          fixture.caseHome,
+          'ci',
+          fixture.stub,
+          ['-SetupSpec', '@dsh-studio/setup', '-SetupVersion', '2.0.1', '-DryRun', '-NoHindsight'],
+          registryEnv,
+        )
+        if (matching.status !== 0) throw fail(matching)
+        if (!matching.stdout.includes('version: 2.0.1')) {
+          throw new Error(
+            `the matching registry pin does not plan 2.0.1\n${matching.stdout.trim()}`,
+          )
+        }
+        if (existsSync(join(fixture.caseProfile, '.dsh-studio-archives'))) {
+          throw new Error('the matching dry run retained an archive')
+        }
+      } finally {
+        server.stop()
+        cleanup(fixture.caseHome)
+        archive.cleanup()
       }
     })
 

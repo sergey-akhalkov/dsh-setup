@@ -1,4 +1,14 @@
-import { readFileSync } from 'node:fs'
+import { spawnSync } from 'node:child_process'
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import {
@@ -15,6 +25,14 @@ import {
   retainedArchivePaths,
 } from '../lib/dogfood.ts'
 import { rootDir } from '../lib/workspace.ts'
+
+function profileSnapshot(directory: string): Record<string, string> {
+  return Object.fromEntries(
+    readdirSync(directory)
+      .sort()
+      .map((name) => [name, readFileSync(join(directory, name)).toString('hex')]),
+  )
+}
 
 const DUMP = `# == @deepseek-ai/dsh-base
 - id: ui-theme
@@ -42,6 +60,63 @@ describe('dogfood installer arguments', () => {
     const end = source.indexOf(']', start)
     expect(source.slice(start, end)).toContain("'-NoHindsight'")
   })
+})
+
+describe.skipIf(process.platform !== 'win32')('dogfood legacy refusal', () => {
+  it('refuses a throwaway legacy profile before invoking the CLI', () => {
+    const home = mkdtempSync(join(tmpdir(), 'dogfood-legacy-'))
+    try {
+      const profile = join(home, 'profiles', 'legacy-copy')
+      mkdirSync(profile, { recursive: true })
+      writeFileSync(
+        join(profile, 'package.json'),
+        `${JSON.stringify(
+          {
+            dependencies: {
+              '@dsh-setup/setup': 'stub',
+              '@dsh-setup/plugin-ponytail': 'stub',
+            },
+            dsh: {
+              profile: {
+                bundles: ['@dsh-setup/setup', '@dsh-setup/plugin-ponytail'],
+              },
+            },
+          },
+          null,
+          2,
+        )}\n`,
+      )
+      writeFileSync(
+        join(profile, 'cordis.patch.yml'),
+        '- id: owner-row\n  config:\n    keep: true\n',
+      )
+      const before = profileSnapshot(profile)
+      const marker = join(home, 'cli-invoked.txt')
+      const stub = join(home, 'dsh-stub.cmd')
+      writeFileSync(stub, `@echo invoked> "${marker}"\r\n@exit /b 0\r\n`)
+      const result = spawnSync(process.execPath, [join(rootDir, 'scripts', 'dogfood.ts')], {
+        cwd: rootDir,
+        env: {
+          ...process.env,
+          DSH_HOME: home,
+          DSH_PROFILE: 'legacy-copy',
+          DSH_CLI: stub,
+        },
+        encoding: 'utf8',
+        timeout: 120_000,
+      })
+      const output = `${result.stdout}\n${result.stderr}`
+      expect(result.status).toBe(1)
+      expect(output).toContain('@dsh-setup/setup')
+      expect(output).toContain('@dsh-setup/plugin-ponytail')
+      expect(output).toContain('Rehearse the copy-only migration in docs/install.md')
+      expect(output).toContain('left unchanged')
+      expect(existsSync(marker)).toBe(false)
+      expect(profileSnapshot(profile)).toEqual(before)
+    } finally {
+      rmSync(home, { recursive: true, force: true })
+    }
+  }, 120_000)
 })
 
 describe('patchRowIds', () => {

@@ -365,24 +365,33 @@ Harness for every profile-writing step and run the installer from an external Po
    `@dsh-studio/setup` is refused the same way: legacy detection takes precedence.
 
 3. **Rehearse on a throwaway copy.** Keep this work in one PowerShell window so the earlier variables
-   stay in scope. Copy the same profile into a temporary Harness home, point `DSH_HOME` at it, and
-   perform the removals, patch retargeting, and install there first. `-NoHindsight` and
-   `-NoDesktopShortcut` keep the rehearsal away from the machine's Hindsight runtime and Desktop, and
-   `-NoStopApp -NoRestart` keep the live app out of it:
+   stay in scope. Copy the same profile into a temporary Harness home as a profile named
+   `migration-rehearsal` — not `desktop`, because the CLI cannot dump the Electron-owned Desktop
+   profile — point `DSH_HOME` at it, and perform the removals, patch retargeting, and replacement
+   install there first. Carry the replacement choice from step 5 into the rehearsal: the installer
+   installs the full setup, so a standalone choice installs only the matching `@dsh-studio/plugin-*`
+   bundles with `dsh plugin add` instead. `-NoHindsight` and `-NoDesktopShortcut` keep the rehearsal
+   away from the machine's Hindsight runtime and Desktop, and `-NoStopApp -NoRestart` keep the live app
+   out of it:
 
    ```powershell
    $rehearsal = Join-Path $env:TEMP 'dsh-studio-migration'
    New-Item -ItemType Directory (Join-Path $rehearsal 'profiles') -Force | Out-Null
-   Copy-Item (Join-Path $snapshot 'desktop') (Join-Path $rehearsal 'profiles\desktop') -Recurse
+   Copy-Item (Join-Path $snapshot 'desktop') (Join-Path $rehearsal 'profiles\migration-rehearsal') -Recurse
    $env:DSH_HOME = $rehearsal
    ```
 
    The rehearsal copy still carries the legacy bundles, so remove them there as step 4 describes
    (with `DSH_HOME` pointing at the copy) and retarget its patch as described under
-   [Retarget profile-patch overrides](#retarget-profile-patch-overrides). Then run
-   `& $installer -DshHome $rehearsal -Profile desktop -NoHindsight -NoDesktopShortcut -NoStopApp -NoRestart`
-   and run the verification below against the copy before switching back. Restore `DSH_HOME` to its
-   previous value (or `Remove-Item Env:DSH_HOME` if it was unset) when moving to the live profile.
+   [Retarget profile-patch overrides](#retarget-profile-patch-overrides). For the full setup, run
+   `& $installer -DshHome $rehearsal -Profile migration-rehearsal -NoHindsight -NoDesktopShortcut -NoStopApp -NoRestart`.
+   For a standalone choice, add only the matching `@dsh-studio/plugin-*` bundles to that profile
+   instead, for example
+   `dsh plugin --profile migration-rehearsal add "git+https://github.com/sergey-akhalkov/dsh-studio.git#<commit>&path:/packages/plugin-<name>"`
+   (the market path works the same way); the installer always installs the full setup. Then run
+   `dsh --profile migration-rehearsal --dump-config` and check the rehearsal result against it before
+   switching back. Restore `DSH_HOME` to its previous value (or `Remove-Item Env:DSH_HOME` if it was
+   unset) when moving to the live profile.
    `pnpm dogfood` is not this rehearsal: against a copied legacy Desktop profile it refuses before
    composing or installing, names the bundles, leaves the copied and live files unchanged, and points
    to this copy-only rehearsal.
@@ -493,16 +502,16 @@ The renamed **dsh-studio** market lists the current setup and plugin entries. Th
 
 ### Verify the migration
 
-With the app closed again (the installer may have restarted it), verify the migrated profile on a
-throwaway copy, because the CLI cannot dump the Electron-owned Desktop profile: copy
-`profiles/desktop` into a temporary `DSH_HOME` and run `dsh --profile desktop --dump-config` there (the
-same copy-only rehearsal as step 2).
+With the app closed again (the installer may have restarted it), verify the migrated live profile from
+the app: start DeepSeek Harness, check that each retargeted override shows its expected effective value
+on the affected plugin's page or setting, and open **Observability** to confirm every copied section
+reports `mounted`. In `profiles/desktop/package.json`, confirm no `@dsh-setup/` dependency or selection
+remains.
 
-The installer verifies the setup selection, order, version, and patch preservation; the dump is where a
-retargeted override and the four renamed sections are proven. In `profiles/desktop/package.json`,
-confirm no `@dsh-setup/` dependency or selection remains. In the dump, check exactly one `dsh-studio-*`
-row set, no `dsh-setup-*` rows, every retargeted override at its expected effective value, and every
-copied observability section reporting mounted. Start the app again afterwards.
+The rehearsal dump from step 3 is where the composed tree is proven: exactly one `dsh-studio-*` row
+set, no `dsh-setup-*` rows, every retargeted override at its expected effective value, and every
+copied observability section reporting mounted. The installer separately verifies the setup selection,
+order, version, and patch preservation.
 
 After the new setup is installed, later releases follow the ordinary [Update](#update) path; the
 one-time migration above is not repeated.
@@ -518,25 +527,30 @@ the retargeted copy is the safe way to restore the values. Keep the original exp
 
 ### Rollback
 
-The snapshot from step 1 is the rollback. Quit the app, restore the snapshot's `package.json` and
-`cordis.patch.yml` into `profiles/desktop`, then reinstall the pinned legacy commit from the renamed
-repository with the app still closed, using the package directories the snapshot selected: the setup
-directory for a former full-setup installation, or each selected `packages/plugin-<name>` for a
-standalone profile:
+The snapshot from step 1 is the rollback. Quit the app and restore the snapshot's `package.json` and
+`cordis.patch.yml` into `profiles/desktop`; the restored manifest carries the original
+`dsh.profile.bundles` selection. Then reinstall only the legacy packages that selection contained,
+from the pinned legacy commit, with the app still closed. For a former full-setup installation:
 
 ```powershell
 dsh plugin --profile desktop add "git+https://github.com/sergey-akhalkov/dsh-studio.git#ea463392807ae91f1326de53f1c085521e322e24&path:/packages/setup"
 ```
 
-A standalone snapshot uses its own plugin directories in place of `path:/packages/setup`; never add the
-full setup to a standalone rollback, because both would mount the same row.
+For a standalone profile, add only each selected `@dsh-setup/plugin-*` package from its own directory;
+never add the full setup to a standalone rollback, because both would mount the same row:
+
+```powershell
+dsh plugin --profile desktop add "git+https://github.com/sergey-akhalkov/dsh-studio.git#ea463392807ae91f1326de53f1c085521e322e24&path:/packages/plugin-<name>"
+```
+
+Substitute one `<name>` per legacy plugin the restored selection contains.
 
 That commit is the `v1.1.0` release, the last `@dsh-setup/setup`; its own `enginesDsh` range still
 applies. The current installer refuses a legacy source by design, so the direct `dsh plugin add` is
-the rollback path. If the commit is not
-reachable from the renamed repository, keep your own clone of the last 1.x commit and add its
-`packages/setup` directory through the same `dsh plugin add` command. Rehearse the rollback on the
-throwaway copy. The old market index is not a rollback source; the pinned commit is the recovery.
+the rollback path. If the commit is not reachable from the renamed repository, keep your own clone of
+the last 1.x commit and add the matching `packages/setup` or `packages/plugin-<name>` directory
+through the same `dsh plugin add` command. Rehearse the rollback on the throwaway copy from step 3.
+The old market index is not a rollback source; the pinned commit is the recovery.
 
 ## Apply local changes from a linked checkout
 
