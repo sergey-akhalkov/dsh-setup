@@ -914,7 +914,7 @@ function taskUnitSettlementOf(workspace, definition, step) {
  * unit with the live review covering it, and a ready start steer for a unit
  * that has none. A whole-scope review is its own unit.
  */
-async function reviewCloseStatus(workspace, change, definition, step, run, openRuns, liveReview, liveDigest, liveScopeDigest, expectedDigest, dispatchFailure, siblingLiveRunId, timeoutMs = DEFAULT_REVIEW_TIMEOUT_MS) {
+async function reviewCloseStatus(workspace, change, definition, step, run, openRuns, liveReview, liveDigest, liveScopeDigest, expectedDigest, dispatchFailure, siblingLiveRunId, siblingLiveDigest, siblingScopeDigest, timeoutMs = DEFAULT_REVIEW_TIMEOUT_MS) {
     // The review gate applies once the pipeline reached its review step. An
     // earlier open step keeps the ordinary steering path (still uncapped).
     const index = definition.steps.indexOf(step);
@@ -1023,8 +1023,16 @@ async function reviewCloseStatus(workspace, change, definition, step, run, openR
                 liveScopeDigest === expectedDigest)) {
             return { uncovered: [], live: [run.id] };
         }
-        if (siblingLiveRunId !== undefined)
-            return { uncovered: [], live: [siblingLiveRunId] };
+        if (siblingLiveRunId !== undefined) {
+            // A sibling run covers the unit only at its bound digest, the same rule the
+            // unit's own run follows.
+            const siblingCovers = expectedDigest === undefined ||
+                (siblingLiveDigest === undefined && siblingScopeDigest === undefined) ||
+                siblingLiveDigest === expectedDigest ||
+                siblingScopeDigest === expectedDigest;
+            if (siblingCovers)
+                return { uncovered: [], live: [siblingLiveRunId] };
+        }
         // A parked review step with no verdict and no live reviewer is an obligation,
         // not a live review: the close names the explicit start the owner runs.
         if (step.executor === 'review') {
@@ -6651,7 +6659,19 @@ export function apply(ctx, config = {}) {
                 (resumedHere === run.id && run.session === input.session)));
         const sameUnit = (run) => reviewKeyOfContext(input.step, run.context) === input.reviewKey;
         if (input.step.review?.scope !== 'task') {
-            const complete = live.find((run) => sameUnit(run));
+            // A whole-scope admission reuses a live run only when it is bound to the
+            // digest the current inputs produce; an older-digest run is not coverage.
+            const requestedDigest = await currentWholeScopeDigest(input.workspace, input.step, input.change, reviewTimeoutMs()).catch(() => undefined);
+            const digestCovers = (run) => {
+                if (requestedDigest === undefined)
+                    return true;
+                const ordinary = reviewScheduler?.digestFor(run.id);
+                const scoped = reviewScheduler?.scopeDigestFor(run.id);
+                return ((ordinary === undefined && scoped === undefined) ||
+                    ordinary === requestedDigest ||
+                    scoped === requestedDigest);
+            };
+            const complete = live.find((run) => sameUnit(run) && digestCovers(run));
             return complete === undefined ? {} : { complete };
         }
         const wanted = [...input.ids];
@@ -9079,7 +9099,9 @@ export function apply(ctx, config = {}) {
                 const closeLiveDigest = reviewScheduler?.digestFor(current.id);
                 const closeLiveScopeDigest = reviewScheduler?.scopeDigestFor(current.id);
                 const review = reviewOwned && reviewStep !== undefined && typeof current.context.name === 'string'
-                    ? await reviewCloseStatus(workspace, current.context.name, definition, reviewStep, current, reviewOpenRuns, reviewScheduler?.liveRunById(current.id) !== undefined, closeLiveDigest, closeLiveScopeDigest, closeExpectedDigest, dispatchFailure, siblingUnitRunId, reviewTimeoutMs())
+                    ? await reviewCloseStatus(workspace, current.context.name, definition, reviewStep, current, reviewOpenRuns, reviewScheduler?.liveRunById(current.id) !== undefined, closeLiveDigest, closeLiveScopeDigest, closeExpectedDigest, dispatchFailure, siblingUnitRunId, siblingUnitRunId === undefined ? undefined : reviewScheduler?.digestFor(siblingUnitRunId), siblingUnitRunId === undefined
+                        ? undefined
+                        : reviewScheduler?.scopeDigestFor(siblingUnitRunId), reviewTimeoutMs())
                     : undefined;
                 // A whole-scope unit with no live review is due with no run: report it
                 // with the explicit start, the same remedy the gate refusal names.

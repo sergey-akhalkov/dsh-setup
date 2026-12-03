@@ -1398,6 +1398,8 @@ async function reviewCloseStatus(
   expectedDigest: string | undefined,
   dispatchFailure?: string,
   siblingLiveRunId?: string,
+  siblingLiveDigest?: string,
+  siblingScopeDigest?: string,
   timeoutMs = DEFAULT_REVIEW_TIMEOUT_MS,
 ): Promise<ReviewCloseInput | undefined> {
   // The review gate applies once the pipeline reached its review step. An
@@ -1506,7 +1508,16 @@ async function reviewCloseStatus(
     ) {
       return { uncovered: [], live: [run.id] }
     }
-    if (siblingLiveRunId !== undefined) return { uncovered: [], live: [siblingLiveRunId] }
+    if (siblingLiveRunId !== undefined) {
+      // A sibling run covers the unit only at its bound digest, the same rule the
+      // unit's own run follows.
+      const siblingCovers =
+        expectedDigest === undefined ||
+        (siblingLiveDigest === undefined && siblingScopeDigest === undefined) ||
+        siblingLiveDigest === expectedDigest ||
+        siblingScopeDigest === expectedDigest
+      if (siblingCovers) return { uncovered: [], live: [siblingLiveRunId] }
+    }
     // A parked review step with no verdict and no live reviewer is an obligation,
     // not a live review: the close names the explicit start the owner runs.
     if (step.executor === 'review') {
@@ -8035,7 +8046,25 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
     const sameUnit = (run: WorkflowRun): boolean =>
       reviewKeyOfContext(input.step, run.context) === input.reviewKey
     if (input.step.review?.scope !== 'task') {
-      const complete = live.find((run) => sameUnit(run))
+      // A whole-scope admission reuses a live run only when it is bound to the
+      // digest the current inputs produce; an older-digest run is not coverage.
+      const requestedDigest = await currentWholeScopeDigest(
+        input.workspace,
+        input.step,
+        input.change,
+        reviewTimeoutMs(),
+      ).catch(() => undefined)
+      const digestCovers = (run: WorkflowRun): boolean => {
+        if (requestedDigest === undefined) return true
+        const ordinary = reviewScheduler?.digestFor(run.id)
+        const scoped = reviewScheduler?.scopeDigestFor(run.id)
+        return (
+          (ordinary === undefined && scoped === undefined) ||
+          ordinary === requestedDigest ||
+          scoped === requestedDigest
+        )
+      }
+      const complete = live.find((run) => sameUnit(run) && digestCovers(run))
       return complete === undefined ? {} : { complete }
     }
     const wanted = [...input.ids]
@@ -10814,6 +10843,10 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
                   closeExpectedDigest,
                   dispatchFailure,
                   siblingUnitRunId,
+                  siblingUnitRunId === undefined ? undefined : reviewScheduler?.digestFor(siblingUnitRunId),
+                  siblingUnitRunId === undefined
+                    ? undefined
+                    : reviewScheduler?.scopeDigestFor(siblingUnitRunId),
                   reviewTimeoutMs(),
                 )
               : undefined
