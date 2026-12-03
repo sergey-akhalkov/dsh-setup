@@ -255,6 +255,7 @@ describe('live review through the built bundles (manual)', () => {
         commands: { register: () => () => undefined },
         systemPrompt: { context: () => () => undefined },
         subagents,
+        llm: { registerAdapter: () => () => undefined },
       }
       const ctx = {
         ...services,

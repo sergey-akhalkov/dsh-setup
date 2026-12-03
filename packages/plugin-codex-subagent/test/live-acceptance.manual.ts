@@ -148,6 +148,11 @@ function createContext() {
         return () => {}
       },
     },
+    llm: {
+      registerAdapter() {
+        return () => {}
+      },
+    },
     logger: { warn: () => {} },
   }
   return { ctx, providers }

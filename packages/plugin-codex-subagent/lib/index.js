@@ -4,11 +4,13 @@
 * Codex from `codexPath`, then the pinned bundled `@openai/codex` platform
 * binary, then `codex` on `PATH`, validate it with `codex --version`, map the
 * target model/reasoning effort onto the app-server, spawn Windows shims through
-* ComSpec, register read-only and workspace-write providers, and expose
-* `codex_subagent_status` plus the visible `codex_subagent` tool. The app-server
-* protocol adapter, lifecycle, cancellation, and teardown code are retained
-* from upstream. See NOTICE and README.md in this package.
+* ComSpec, register read-only and workspace-write providers, expose
+* `codex_subagent_status` plus the visible `codex_subagent` tool, and register
+* the hidden internal `codex-cli` LLM adapter. The app-server protocol adapter,
+* lifecycle, cancellation, and teardown code are retained from upstream. See
+* NOTICE and README.md in this package.
 */
+import { LlmAdapter, resolveRetryPolicy } from "@deepseek-ai/dsh-llm";
 import z from "@deepseek-ai/schemastery";
 import { MAX_TIMER_DELAY_MS } from "@deepseek-ai/dsh-timeout";
 import { NO_START_CAPABILITIES, assertPositiveFinite, assertUsableCwd, settleRunResult, subprocessRunHandle } from "@deepseek-ai/dsh-subagent";
@@ -1534,7 +1536,7 @@ async function startCodexRun(request, spec) {
 * @module @dsh-setup/plugin-codex-subagent
 */
 const name = "@dsh-setup/plugin-codex-subagent";
-const inject = ["subagents", "subprocess", "tools"];
+const inject = ["llm", "subagents", "subprocess", "tools"];
 /** Read-only provider instance for review/answer rules. */
 const READ_ONLY_PROVIDER_NAME = "codex-subagent";
 /** Workspace-write provider instance for isolated patch rules. */
@@ -1651,6 +1653,87 @@ var CodexProvider = class {
 		});
 	}
 };
+//#region codex-cli LLM adapter
+/** Hidden internal LLM route backing the visible native child. */
+const LLM_PROVIDER_NAME = "codex-cli";
+/** Documented sentinel selecting the user's Codex configuration default model. */
+const CODEX_DEFAULT_MODEL = "codex-default";
+/**
+ * Reasoning efforts accepted by the bundled Codex 0.170.0 model catalog. Codex
+ * validates the subset for the concrete model; the adapter advertises the exact
+ * route set so DSH rejects any other effort before a process starts.
+ */
+const CODEX_REASONING_EFFORTS = Object.freeze([
+	{
+		id: "low",
+		name: "low"
+	},
+	{
+		id: "medium",
+		name: "medium"
+	},
+	{
+		id: "high",
+		name: "high"
+	},
+	{
+		id: "xhigh",
+		name: "xhigh"
+	},
+	{
+		id: "max",
+		name: "max"
+	},
+	{
+		id: "ultra",
+		name: "ultra"
+	}
+]);
+/** One DSH model request maps to at most one Codex turn. */
+const CODEX_ZERO_RETRY_POLICY = resolveRetryPolicy({
+	mode: "normal",
+	maxRetries: 0,
+	retryableCodes: ["EMPTY_RESPONSE"]
+}, "codex-cli retryPolicy");
+/**
+ * Internal LLM route backed by the Codex CLI. It advertises no public model, so
+ * the root Session picker and `/model` stay unchanged; the visible child pins
+ * the exact `codex-cli` provider/model route itself.
+ */
+var CodexCliLlmAdapter = class extends LlmAdapter {
+	ctx;
+	config;
+	constructor(ctx, config) {
+		super();
+		this.ctx = ctx;
+		this.config = config;
+	}
+	providerInfo(provider) {
+		return {
+			id: provider,
+			name: "Codex CLI"
+		};
+	}
+	providerRetryPolicy(_provider) {
+		return CODEX_ZERO_RETRY_POLICY;
+	}
+	listModels(_provider) {
+		return Promise.resolve([]);
+	}
+	async resolveModel(provider, model, _signal) {
+		if (typeof model !== "string" || model.length === 0) throw new Error(`${CODEX_ERROR_PREFIX}model must be a non-empty Codex model id`);
+		return {
+			provider,
+			id: model,
+			name: model === CODEX_DEFAULT_MODEL ? "Codex default" : model,
+			reasoning: { efforts: CODEX_REASONING_EFFORTS }
+		};
+	}
+	async *stream(_options) {
+		throw new Error(`${CODEX_ERROR_PREFIX}the codex-cli model stream is not implemented yet`);
+	}
+};
+//#endregion
 /**
 * Build the read-only status tool. It resolves the same CLI as a run and
 * reports source, bundled version, login command, and a
@@ -1762,8 +1845,9 @@ function codexSubagentTool(ctx) {
 	});
 }
 /**
-* Register both Codex provider instances, the status tool, and the visible-subagent tool.
-* @param ctx - context carrying shared subagent, subprocess, and tools services.
+* Register both Codex provider instances, the hidden `codex-cli` LLM adapter,
+* the status tool, and the visible-subagent tool.
+* @param ctx - context carrying shared LLM, subagent, subprocess, and tools services.
 * @param config - optional CLI path, model, reasoning effort, child environment, and disposal grace.
 */
 function apply(ctx, config = {}) {
@@ -1772,6 +1856,7 @@ function apply(ctx, config = {}) {
 	if (resolved.disposeGraceMs > MAX_TIMER_DELAY_MS) throw new Error(`subagent-codex: disposeGraceMs must be no greater than ${MAX_TIMER_DELAY_MS}`);
 	ctx.subagents.registerProvider(new CodexProvider(READ_ONLY_PROVIDER_NAME, ctx, resolved, READ_ONLY_SANDBOX));
 	ctx.subagents.registerProvider(new CodexProvider(WRITE_PROVIDER_NAME, ctx, resolved, WORKSPACE_WRITE_SANDBOX));
+	ctx.llm.registerAdapter([LLM_PROVIDER_NAME], new CodexCliLlmAdapter(ctx, resolved));
 	ctx.tools.register(codexStatusTool(ctx, resolved));
 	ctx.tools.register(codexSubagentTool(ctx));
 }

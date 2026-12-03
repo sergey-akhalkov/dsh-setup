@@ -461,10 +461,39 @@ interface FakeTool {
   execute: (args: unknown, exec: { signal?: AbortSignal; agent?: unknown }) => Promise<unknown>
 }
 
+interface FakeLlmAdapter {
+  providerInfo: (provider: string) => { id: string; name: string }
+  providerRetryPolicy: (provider: string) => FakeRetryPolicy | undefined
+  listModels: (provider: string) => Promise<readonly unknown[]>
+  resolveModel: (
+    provider: string,
+    model: string,
+    signal?: AbortSignal,
+  ) => Promise<{
+    provider: string
+    id: string
+    name: string
+    reasoning?: { efforts: readonly { id: string; name: string }[] }
+  }>
+  stream: (options: unknown) => AsyncIterable<unknown>
+}
+
+interface FakeRetryPolicy {
+  mode: string
+  maxRetries?: number
+  retryableCodes?: readonly string[]
+}
+
+interface FakeLlmRegistration {
+  providers: string[]
+  adapter: FakeLlmAdapter
+}
+
 interface FakeContext {
   providers: Map<string, FakeProvider>
   tools: FakeTool[]
   activations: Record<string, unknown>[]
+  llmRegistrations: FakeLlmRegistration[]
   ctx: {
     subagents: {
       registerProvider: (provider: FakeProvider) => () => void
@@ -477,6 +506,9 @@ interface FakeContext {
     }
     subprocess: { spawn: (spec: SpawnSpec) => FakeHandle }
     tools: { register: (tool: FakeTool) => () => void }
+    llm: {
+      registerAdapter: (providers: string[], adapter: FakeLlmAdapter) => () => void
+    }
     logger: { warn: () => void }
   }
 }
@@ -485,6 +517,7 @@ function createContext(spawn: (spec: SpawnSpec) => FakeHandle): FakeContext {
   const providers = new Map<string, FakeProvider>()
   const tools: FakeTool[] = []
   const activations: Record<string, unknown>[] = []
+  const llmRegistrations: FakeLlmRegistration[] = []
   const ctx = {
     subagents: {
       registerProvider(provider: FakeProvider): () => void {
@@ -516,9 +549,15 @@ function createContext(spawn: (spec: SpawnSpec) => FakeHandle): FakeContext {
         return () => {}
       },
     },
+    llm: {
+      registerAdapter(providers: string[], adapter: FakeLlmAdapter): () => void {
+        llmRegistrations.push({ providers, adapter })
+        return () => {}
+      },
+    },
     logger: { warn: () => {} },
   }
-  return { providers, tools, activations, ctx }
+  return { providers, tools, activations, llmRegistrations, ctx }
 }
 
 function writeExecutable(directory: string, name: string): string {
@@ -1066,6 +1105,94 @@ describe('provider registration', () => {
     const { providers, ctx } = createContext(spawn.spawn)
     expect(() => plugin.apply(ctx, { disposeGraceMs: 0 })).toThrow(/disposeGraceMs/u)
     expect(providers.size).toBe(0)
+  })
+})
+
+/**
+ * Fixture for the hidden internal LLM route the visible native child pins. It
+ * is not part of the public model catalog and never appears in the root picker.
+ */
+const CODEX_CLI_CONTRACT = {
+  provider: 'codex-cli',
+  name: 'Codex CLI',
+  models: [] as readonly unknown[],
+  defaultModel: 'codex-default',
+  reasoningEfforts: ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'],
+  retryPolicy: { mode: 'normal', maxRetries: 0 },
+} as const
+
+describe('codex-cli LLM adapter contract', () => {
+  it('registers the exact provider with metadata and an empty public catalog', async () => {
+    const plugin = await loadPlugin()
+    const spawn = createSpawn({})
+    const { ctx, llmRegistrations } = createContext(spawn.spawn)
+    plugin.apply(ctx)
+
+    expect(plugin.inject).toContain('llm')
+    expect(llmRegistrations).toHaveLength(1)
+    const registration = llmRegistrations[0]
+    if (registration === undefined) throw new Error('codex-cli adapter was not registered')
+    expect(registration.providers).toEqual([CODEX_CLI_CONTRACT.provider])
+    expect(registration.adapter.providerInfo(CODEX_CLI_CONTRACT.provider)).toEqual({
+      id: CODEX_CLI_CONTRACT.provider,
+      name: CODEX_CLI_CONTRACT.name,
+    })
+    await expect(registration.adapter.listModels(CODEX_CLI_CONTRACT.provider)).resolves.toEqual(
+      CODEX_CLI_CONTRACT.models,
+    )
+  })
+
+  it('resolves an exact Codex model id and advertises the accepted effort set', async () => {
+    const plugin = await loadPlugin()
+    const spawn = createSpawn({})
+    const { ctx, llmRegistrations } = createContext(spawn.spawn)
+    plugin.apply(ctx)
+    const registration = llmRegistrations[0]
+    if (registration === undefined) throw new Error('codex-cli adapter was not registered')
+
+    const resolved = await registration.adapter.resolveModel(
+      CODEX_CLI_CONTRACT.provider,
+      'gpt-6.2-astra',
+    )
+    expect(resolved).toMatchObject({
+      provider: CODEX_CLI_CONTRACT.provider,
+      id: 'gpt-6.2-astra',
+      name: 'gpt-6.2-astra',
+    })
+    expect(resolved.reasoning?.efforts.map((effort) => effort.id)).toEqual(
+      CODEX_CLI_CONTRACT.reasoningEfforts,
+    )
+  })
+
+  it('resolves the codex-default sentinel without replacing it with a model id', async () => {
+    const plugin = await loadPlugin()
+    const spawn = createSpawn({})
+    const { ctx, llmRegistrations } = createContext(spawn.spawn)
+    plugin.apply(ctx)
+    const registration = llmRegistrations[0]
+    if (registration === undefined) throw new Error('codex-cli adapter was not registered')
+
+    const resolved = await registration.adapter.resolveModel(
+      CODEX_CLI_CONTRACT.provider,
+      CODEX_CLI_CONTRACT.defaultModel,
+    )
+    expect(resolved).toMatchObject({
+      provider: CODEX_CLI_CONTRACT.provider,
+      id: CODEX_CLI_CONTRACT.defaultModel,
+    })
+  })
+
+  it('declares a zero-retry policy for the provider route', async () => {
+    const plugin = await loadPlugin()
+    const spawn = createSpawn({})
+    const { ctx, llmRegistrations } = createContext(spawn.spawn)
+    plugin.apply(ctx)
+    const registration = llmRegistrations[0]
+    if (registration === undefined) throw new Error('codex-cli adapter was not registered')
+
+    expect(registration.adapter.providerRetryPolicy(CODEX_CLI_CONTRACT.provider)).toMatchObject(
+      CODEX_CLI_CONTRACT.retryPolicy,
+    )
   })
 })
 
