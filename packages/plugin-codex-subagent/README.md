@@ -1,4 +1,4 @@
-# @dsh-setup/plugin-codex-subagent
+# @dsh-studio/plugin-codex-subagent
 
 A DeepSeek Harness Host bundle that adds a Codex subagent target running a
 **bundled, pinned Codex CLI**: `@openai/codex` `0.170.0`. It is an
@@ -104,7 +104,7 @@ replaces the whole row config, so a `codexPath`-only override is enough for this
 row:
 
 ```yaml
-- id: dsh-setup-codex-subagent
+- id: dsh-studio-codex-subagent
   config:
     codexPath: <absolute path to a codex executable>
 ```
@@ -170,7 +170,7 @@ Row config fields:
 Example with explicit defaults:
 
 ```yaml
-- id: dsh-setup-codex-subagent
+- id: dsh-studio-codex-subagent
   config:
     model: gpt-6.2-astra
     reasoningEffort: xhigh

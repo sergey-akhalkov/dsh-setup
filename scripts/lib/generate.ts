@@ -133,7 +133,7 @@ export function validateDefaultsTargets(
 ): string[] {
   const problems: string[] = []
   for (const entry of defaults) {
-    if (entry.id.startsWith('dsh-setup-') && !rowIds.has(entry.id)) {
+    if (entry.id.startsWith('dsh-studio-') && !rowIds.has(entry.id)) {
       problems.push(`"${entry.id}" does not match a plugin row id`)
     }
   }
@@ -173,7 +173,7 @@ export function buildSetupManifest(
     version,
     license: 'MIT',
     description:
-      'The full portable DeepSeek Harness setup: every plugin bundle plus owner defaults, installed as one bundle',
+      'The full portable DeepSeek Harness studio: every plugin bundle plus owner defaults, installed as one bundle',
     icon: './icon.svg',
     files: ['cordis.patch.yml', 'defaults.yml', 'icon.svg', 'locale/*.json'],
     engines: { dsh: versions.enginesDsh },

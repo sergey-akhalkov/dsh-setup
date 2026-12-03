@@ -16,12 +16,12 @@ import { createDependenciesStore, type SnapshotRequest } from './store.ts'
 export const inject = ['slots', 'locale']
 
 /** The section key, matching the generated row id's suffix. */
-export const SECTION_ID = 'dsh-setup-dependencies'
+export const SECTION_ID = 'dsh-studio-dependencies'
 
 /** Document-relative list route; relative so the Web and desktop shells agree. */
-const LIST_PATH = 'api/plugins/dsh-setup-dependencies/list'
+const LIST_PATH = 'api/plugins/dsh-studio-dependencies/list'
 
-const NS = 'dsh-setup-dependencies'
+const NS = 'dsh-studio-dependencies'
 
 const EN: Record<string, string> = {
   title: 'Dependencies',

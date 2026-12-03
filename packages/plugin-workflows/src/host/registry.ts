@@ -17,7 +17,7 @@ import { loadCatalog, type Trigger, validateCatalog } from './triggers.js'
 export type DefinitionSource = 'shipped' | 'plugin'
 
 /** The engine's own source label for the definitions it ships. */
-export const SHIPPED_SOURCE = '@dsh-setup/plugin-workflows'
+export const SHIPPED_SOURCE = '@dsh-studio/plugin-workflows'
 
 export interface InstalledDefinition {
   readonly definition: Definition

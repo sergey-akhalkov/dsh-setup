@@ -42,28 +42,28 @@ import type { SweepOutcome, SweepTrigger } from './sweep.js'
  */
 
 /** The list route: the session workspace's worktree inventory and plan. */
-export const WORKTREES_ROUTE = '/api/plugins/dsh-setup-worktrees/list'
+export const WORKTREES_ROUTE = '/api/plugins/dsh-studio-worktrees/list'
 
 /** The detail route: one worktree's commits outside the base and uncommitted files. */
-export const WORKTREE_DETAIL_ROUTE = '/api/plugins/dsh-setup-worktrees/detail'
+export const WORKTREE_DETAIL_ROUTE = '/api/plugins/dsh-studio-worktrees/detail'
 
 /** The reports route: the stored sweeps and the latest in-memory write failure. */
-export const WORKTREE_REPORTS_ROUTE = '/api/plugins/dsh-setup-worktrees/reports'
+export const WORKTREE_REPORTS_ROUTE = '/api/plugins/dsh-studio-worktrees/reports'
 
 /** The sweep route: `Sweep now`. */
-export const WORKTREE_SWEEP_ROUTE = '/api/plugins/dsh-setup-worktrees/sweep'
+export const WORKTREE_SWEEP_ROUTE = '/api/plugins/dsh-studio-worktrees/sweep'
 
 /** The remove route: a safe delete or a fingerprint-bound confirmed delete. */
-export const WORKTREE_REMOVE_ROUTE = '/api/plugins/dsh-setup-worktrees/remove'
+export const WORKTREE_REMOVE_ROUTE = '/api/plugins/dsh-studio-worktrees/remove'
 
 /** The overview route: every workspace known to the Host. */
-export const WORKTREE_OVERVIEW_ROUTE = '/api/plugins/dsh-setup-worktrees/overview'
+export const WORKTREE_OVERVIEW_ROUTE = '/api/plugins/dsh-studio-worktrees/overview'
 
 /** The sizes route: measure (or rescan) one workspace's linked checkouts. */
-export const WORKTREE_SIZES_ROUTE = '/api/plugins/dsh-setup-worktrees/sizes'
+export const WORKTREE_SIZES_ROUTE = '/api/plugins/dsh-studio-worktrees/sizes'
 
 /** The diff route: the bounded read-only review of one worktree. */
-export const WORKTREE_DIFF_ROUTE = '/api/plugins/dsh-setup-worktrees/diff'
+export const WORKTREE_DIFF_ROUTE = '/api/plugins/dsh-studio-worktrees/diff'
 
 /** One exact Fetch route of the Host Connection service. */
 export interface FetchRoute {

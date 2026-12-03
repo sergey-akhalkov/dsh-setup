@@ -29,7 +29,7 @@
 # `@deepseek-ai/dsh-mcp-client` row and empties the lazy `servers` list (see
 # docs/install.md and docs/lazy-mcp.md). A profile override replaces this whole
 # list, so restate every server it needs.
-- id: dsh-setup-mcp-lazy
+- id: dsh-studio-mcp-lazy
   config:
     servers:
       - serverName: nuphus-mcp
@@ -54,7 +54,7 @@
 # private Git repository. A configuration patch replaces the whole object, so
 # the connection keys are restated with it. The directory and remote are
 # machine-local (`~/.dsh/hindsight-export.json`) and never live here.
-- id: dsh-setup-hindsight
+- id: dsh-studio-hindsight
   config:
     serverMode: self-hosted
     apiUrl: http://127.0.0.1:8888
@@ -71,13 +71,13 @@
 # and commands to the shipped plugin that produces them. Rows are declarative
 # data, never code. A plugin rename or removal fails the map's test instead of
 # silently blanking a row, and a row id is the plugin's short name
-# (`<id>` in `@dsh-setup/plugin-<id>`). Every row carries a `trigger` sentence
+# (`<id>` in `@dsh-studio/plugin-<id>`). Every row carries a `trigger` sentence
 # shown while it is silent, and every guidance row declares the prompt section
 # and/or skill its plugin must contribute (`mounted`), so a broken delivery is
 # distinguishable from a plugin that simply never fired. A configuration patch
 # replaces the whole object, so a profile override must restate every row it
 # needs.
-- id: dsh-setup-observability
+- id: dsh-studio-observability
   config:
     rows:
       - id: mcp-lazy
@@ -150,7 +150,7 @@
         trigger: the always-on ruleset is assembled or the ponytail skill is loaded
         goal: the smallest change that fully solves the task
         mounted:
-          section: "dsh-setup:ponytail"
+          section: "dsh-studio:ponytail"
           skill: ponytail
       - id: working-principles
         label: Working principles
@@ -158,7 +158,7 @@
         trigger: the working contract is assembled or one of its skills is loaded
         goal: scope, evidence, and handoff rules are followed
         mounted:
-          section: "dsh-setup:working-principles"
+          section: "dsh-studio:working-principles"
           skill: working-principles
       - id: rtk
         label: RTK
@@ -166,7 +166,7 @@
         trigger: the RTK rules are assembled or the rtk skill is loaded
         goal: bulky command output stays bounded and readable
         mounted:
-          section: "dsh-setup:rtk"
+          section: "dsh-studio:rtk"
           skill: rtk
       - id: serena
         label: Serena
@@ -174,7 +174,7 @@
         trigger: the Serena rules are assembled or the serena-discipline skill is loaded
         goal: symbol-level edits name their exact callers
         mounted:
-          section: "dsh-setup:serena"
+          section: "dsh-studio:serena"
           skill: serena-discipline
       - id: nuphus-mcp
         label: Nuphus MCP
@@ -231,7 +231,7 @@
 # configurable here, on the row's settings page, and a preset that already has its
 # own profile override keeps it (local precedence). A profile without the config
 # editor leaves the presets untouched and the bundle logs one warning.
-- id: dsh-setup-question-timeout
+- id: dsh-studio-question-timeout
   config:
     timed: true
     timeout: 300
@@ -239,13 +239,13 @@
 # private forum group id, and instance id in the profile patch. The setup mounts
 # the row disabled; the profile override sets `disabled: false` and those four
 # values.
-- id: dsh-setup-telegram
+- id: dsh-studio-telegram
   disabled: true
 # The workflows engine owns the checkpoint, review, work-progress, lane and
 # verification closes in this release; the verification-gate row stays installed
 # but disabled for one release. The verify definition has no shipped commands,
 # matching the inert legacy row, until a profile configures them.
-- id: dsh-setup-workflows
+- id: dsh-studio-workflows
   config:
     checkpointApplicability:
       minToolCalls: 4
@@ -276,12 +276,12 @@
       maxDelayMs: 60000
     timeouts:
       review: 1800000
-- id: dsh-setup-verification-gate
+- id: dsh-studio-verification-gate
   disabled: true
 
 # Worktree cleanup: a safe daily sweep over merged and clean lane worktrees.
 # A configuration patch replaces the whole object, so every key is restated.
-- id: dsh-setup-worktrees
+- id: dsh-studio-worktrees
   config:
     staleDays: 7
     sweepAt: "04:00"
@@ -291,7 +291,7 @@
 # The retired gates are switched off only for the setup bundle; standalone
 # plugin installs keep their legacy enforcement. The notice-only `periodic`
 # switch keeps the bounded mid-turn request under the workflows close gate.
-- id: dsh-setup-goal-continuity
+- id: dsh-studio-goal-continuity
   config:
     enabled: true
     resumeAfterRestart: unattended

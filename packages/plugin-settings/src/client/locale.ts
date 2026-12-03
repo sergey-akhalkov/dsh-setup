@@ -1,7 +1,7 @@
 /** The settings page's Client locale dictionary. */
 
 /** The dictionary namespace this plugin owns. */
-export const NS = 'dsh-setup-settings'
+export const NS = 'dsh-studio-settings'
 
 /** Translate one key of this page's dictionary. */
 export type Translate = (key: string, params?: Record<string, unknown>) => string

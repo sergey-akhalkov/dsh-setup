@@ -67,7 +67,7 @@ const collapse = (text: string): string => text.split(/\s+/).filter(Boolean).joi
 describe('nuphus guidance half', () => {
   it('exports the package identity and the injected service', async () => {
     const plugin = await loadPlugin()
-    expect(plugin.name).toBe('@dsh-setup/plugin-nuphus-mcp')
+    expect(plugin.name).toBe('@dsh-studio/plugin-nuphus-mcp')
     expect(plugin.inject).toEqual(['skills'])
   })
 
@@ -78,11 +78,11 @@ describe('nuphus guidance half', () => {
 
     expect(providers).toHaveLength(1)
     const provider = providers[0]
-    expect(provider?.name).toBe('dsh-setup-nuphus')
+    expect(provider?.name).toBe('dsh-studio-nuphus')
     const candidate = (await provider?.list())?.[0]
     expect(candidate).toMatchObject({
       name: 'nuphus-discipline',
-      provider: 'dsh-setup-nuphus',
+      provider: 'dsh-studio-nuphus',
       source: 'bundled',
       rank: 600,
       resourceBase: { kind: 'directory' },

@@ -50,7 +50,7 @@ Keep the on-demand skill but drop the system-prompt section by overriding the ro
 `cordis.patch.yml`:
 
 ```yaml
-- id: dsh-setup-ponytail
+- id: dsh-studio-ponytail
   config:
     alwaysOn: false
 ```
@@ -63,7 +63,7 @@ row only has `alwaysOn`. Restart DeepSeek Harness after editing the profile patc
 Disable the row in the profile patch:
 
 ```yaml
-- id: dsh-setup-ponytail
+- id: dsh-studio-ponytail
   disabled: true
 ```
 

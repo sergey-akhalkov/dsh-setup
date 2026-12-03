@@ -17,7 +17,7 @@ const repoRoot = fileURLToPath(new URL('../..', import.meta.url))
 const VERSIONS: DshVersions = {
   runtime: '0.2.1-rc.3',
   enginesDsh: '>=0.2.1-rc.3 <0.3.0',
-  repository: 'https://github.com/example/dsh-setup',
+  repository: 'https://github.com/example/dsh-studio',
   installBundles: { shipped: [], registry: [], git: [] },
 }
 
@@ -27,8 +27,8 @@ interface Fixture {
 }
 
 const FIXTURES: Fixture[] = [
-  { slug: 'plugin-serena', guidanceRowId: 'dsh-setup-serena-guidance' },
-  { slug: 'plugin-nuphus-mcp', guidanceRowId: 'dsh-setup-nuphus-guidance' },
+  { slug: 'plugin-serena', guidanceRowId: 'dsh-studio-serena-guidance' },
+  { slug: 'plugin-nuphus-mcp', guidanceRowId: 'dsh-studio-nuphus-guidance' },
 ]
 
 function readManifest(slug: string): PackageManifest {
@@ -76,7 +76,7 @@ describe('setup lazy MCP configuration', () => {
   )
 
   it('configures both servers in the lazy row and retires both adapter rows', () => {
-    const lazy = defaults.find((entry) => entry.id === 'dsh-setup-mcp-lazy')
+    const lazy = defaults.find((entry) => entry.id === 'dsh-studio-mcp-lazy')
     const servers = lazy?.config?.servers as Array<Record<string, unknown>> | undefined
     expect(servers?.map((server) => server.serverName)).toEqual(['nuphus-mcp', 'serena'])
     expect(servers?.[0]).toMatchObject({
@@ -108,7 +108,7 @@ describe('setup lazy MCP configuration', () => {
     for (const { guidanceRowId } of FIXTURES) expect(patch).toContain(guidanceRowId)
     expect(patch).not.toContain('@deepseek-ai/dsh-mcp-client')
     // The verification gate and the telegram bridge ship disabled in this release.
-    expect(patch).toContain('- id: dsh-setup-verification-gate')
+    expect(patch).toContain('- id: dsh-studio-verification-gate')
     expect(patch.match(/disabled:/g)?.length).toBe(2)
     expect(patch).toContain('serverName: nuphus-mcp')
     expect(patch).toContain('serverName: serena')

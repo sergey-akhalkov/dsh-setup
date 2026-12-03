@@ -192,8 +192,14 @@ export function describePlan(plan: readonly PlannedIssue[]): string[] {
   })
 }
 
+/** The one comment marker a closeout writes; the legacy spelling is still recognized on rerun. */
 function commentMarker(tag: string): string {
-  return `<!-- dsh-setup:closed-by=${tag} -->`
+  return `<!-- dsh-studio:closed-by=${tag} -->`
+}
+
+/** Both spellings a persisted closeout comment may carry. */
+function commentMarkers(tag: string): string[] {
+  return [commentMarker(tag), `<!-- dsh-setup:closed-by=${tag} -->`]
 }
 
 /** The one comment a closed issue receives: the tag, its Release and the archived change. */
@@ -242,7 +248,7 @@ export function applyPlan(
   command: Command,
   out: (line: string) => void,
 ): void {
-  const marker = commentMarker(tag)
+  const markers = commentMarkers(tag)
   for (const entry of plan) {
     const snapshot = readIssue(entry.issue, command)
     if (snapshot.state !== 'OPEN') {
@@ -255,7 +261,7 @@ export function applyPlan(
       continue
     }
     const repoUrl = snapshot.url.replace(ISSUE_URL, '')
-    if (!snapshot.comments.some((comment) => comment.includes(marker))) {
+    if (!snapshot.comments.some((comment) => markers.some((marker) => comment.includes(marker)))) {
       const posted = command('gh', [
         'issue',
         'comment',

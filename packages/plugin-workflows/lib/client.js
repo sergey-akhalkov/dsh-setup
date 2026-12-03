@@ -1,5 +1,5 @@
 window.__ModuleLoader__.load({
-  id: "@dsh-setup/plugin-workflows",
+  id: "@dsh-studio/plugin-workflows",
   factory: (require) => {
     var module = { exports: {} };
     var exports = module.exports;
@@ -17030,10 +17030,10 @@ window.__ModuleLoader__.load({
     var import_jsx_runtime18 = require("react/jsx-runtime");
     var ENTRY_LIMITATION = "The host exposes no command that opens a conversation view; the Workflows tab is the entry.";
     var inject = ["slots", "locale", "resources"];
-    var DESIGN_ID = "@dsh-setup/plugin-workflows/design";
+    var DESIGN_ID = "@dsh-studio/plugin-workflows/design";
     var DESIGN_KIND = "workflows-design";
     var DESIGN_SERVICES = ["sidebarRight", "sidebarRightTabs", "slots", "locale", "resources"];
-    var NS = "dsh-setup-workflows";
+    var NS = "dsh-studio-workflows";
     function apply(ctx) {
       try {
         if (ctx.slots === void 0 || ctx.locale === void 0 || ctx.get?.("resources") === void 0) {
@@ -17064,7 +17064,7 @@ window.__ModuleLoader__.load({
             () => slots.register(
               {
                 name: "sidebar.session.row.leading",
-                id: "dsh-setup-workflows-review",
+                id: "dsh-studio-workflows-review",
                 order: 40,
                 locale: NS
               },
@@ -17078,7 +17078,7 @@ window.__ModuleLoader__.load({
             () => slots.register(
               {
                 name: "conversation.session.header.actions",
-                id: "dsh-setup-workflows-reviews",
+                id: "dsh-studio-workflows-reviews",
                 order: 15,
                 locale: NS
               },

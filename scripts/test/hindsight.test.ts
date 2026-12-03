@@ -117,7 +117,7 @@ describe('export configuration boundary', () => {
     const fragment = parse(
       readFileSync(join(rootDir, 'packages/plugin-hindsight/cordis.fragment.yml'), 'utf8'),
     ) as { rows: Array<{ id: string; config?: unknown }> }
-    const row = fragment.rows.find((entry) => entry.id === 'dsh-setup-hindsight')
+    const row = fragment.rows.find((entry) => entry.id === 'dsh-studio-hindsight')
     expect(row).toBeDefined()
     expect(
       validateExportConfig(row?.config, 'packages/plugin-hindsight/cordis.fragment.yml'),
@@ -133,7 +133,7 @@ describe('export configuration boundary', () => {
       id: string
       config?: unknown
     }>
-    const setupRow = defaults.find((entry) => entry.id === 'dsh-setup-hindsight')
+    const setupRow = defaults.find((entry) => entry.id === 'dsh-studio-hindsight')
     expect(setupRow).toBeDefined()
     expect(validateExportConfig(setupRow?.config, 'packages/setup/defaults.yml')).toEqual([])
     expect(
@@ -148,7 +148,7 @@ describe('export configuration boundary', () => {
       readFileSync(join(rootDir, 'packages/setup/cordis.patch.yml'), 'utf8'),
     ) as Array<{ insert?: Array<{ id: string; config?: unknown }>; id?: string; config?: unknown }>
     const inserted = patch.find((entry) => Array.isArray(entry.insert))
-    const generatedRow = inserted?.insert?.find((entry) => entry.id === 'dsh-setup-hindsight')
+    const generatedRow = inserted?.insert?.find((entry) => entry.id === 'dsh-studio-hindsight')
     expect(generatedRow).toBeDefined()
     expect(validateExportConfig(generatedRow?.config, 'packages/setup/cordis.patch.yml')).toEqual(
       [],
@@ -159,7 +159,7 @@ describe('export configuration boundary', () => {
         'packages/setup/cordis.patch.yml',
       ),
     ).toEqual([])
-    const generatedDefaults = patch.find((entry) => entry.id === 'dsh-setup-hindsight')
+    const generatedDefaults = patch.find((entry) => entry.id === 'dsh-studio-hindsight')
     expect(generatedDefaults).toBeDefined()
     expect(
       validateExportConfig(generatedDefaults?.config, 'packages/setup/cordis.patch.yml'),
@@ -169,7 +169,7 @@ describe('export configuration boundary', () => {
   it('takes the directory and remote only from the machine-local file', async () => {
     const entry = join(
       rootDir,
-      'packages/setup/node_modules/@dsh-setup/plugin-hindsight/lib/index.js',
+      'packages/setup/node_modules/@dsh-studio/plugin-hindsight/lib/index.js',
     )
     const module = (await import(pathToFileURL(entry).href)) as {
       resolveExportConfig: (

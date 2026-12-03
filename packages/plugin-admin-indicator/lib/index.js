@@ -2,13 +2,13 @@ import { createStatusCache, detectElevation, isDesktopExecutable, isDesktopHost,
 import { restartAsAdministrator } from './restart.js';
 import { createDesktopShortcut, isAuthorizedStatusRequest, SHORTCUT_NAME } from './shortcut.js';
 /** Windows administrator indicator for the Desktop app. */
-export const name = '@dsh-setup/plugin-admin-indicator';
+export const name = '@dsh-studio/plugin-admin-indicator';
 /** The status route is served by the Web host; the shortcut is an authenticated POST. */
 export const inject = ['webServer', 'commands', 'connection'];
 /** Read-only elevation status used by the composer indicator. */
-export const STATUS_PATH = '/plugins/dsh-setup-admin-indicator/status';
+export const STATUS_PATH = '/plugins/dsh-studio-admin-indicator/status';
 /** Authenticated shortcut action used by the composer menu. */
-export const SHORTCUT_PATH = '/plugins/dsh-setup-admin-indicator/shortcut';
+export const SHORTCUT_PATH = '/plugins/dsh-studio-admin-indicator/shortcut';
 /** Authenticated session command that creates the administrator shortcut. */
 export const SHORTCUT_COMMAND = 'admin-shortcut';
 /** Authenticated session command that restarts DSH elevated. */
@@ -136,14 +136,14 @@ export function apply(ctx, rawConfig) {
         },
     }));
     ctx.effect(() => ctx.commands.register({
-        definitionId: '@dsh-setup/plugin-admin-indicator/shortcut',
+        definitionId: '@dsh-studio/plugin-admin-indicator/shortcut',
         name: SHORTCUT_COMMAND,
         description: 'Create the DeepSeek Harness (Administrator) desktop shortcut',
         handler: async () => createShortcut(),
     }));
     if (config.restart) {
         ctx.effect(() => ctx.commands.register({
-            definitionId: '@dsh-setup/plugin-admin-indicator/restart',
+            definitionId: '@dsh-studio/plugin-admin-indicator/restart',
             name: RESTART_COMMAND,
             description: 'Restart DeepSeek Harness as administrator',
             input: { hint: 'confirm' },

@@ -122,7 +122,8 @@ describe('issue-triage skill content', () => {
   it('makes every GitHub write lead-only, marked, and idempotent', () => {
     expect(prose).toContain('Only the lead writes to GitHub')
     expect(prose).toContain('a rerun must not post a second triage comment')
-    expect(skill).toContain('<!-- dsh-setup:change=<change-name> -->')
+    expect(skill).toContain('<!-- dsh-studio:change=<change-name> -->')
+    expect(prose).toContain('legacy `<!-- dsh-setup:change=… -->` spelling')
     expect(prose).toContain('delete an issue, never edit a body, never close a pull request')
   })
 
@@ -154,11 +155,11 @@ describe('issue-triage skill content', () => {
   })
 
   it('carries the marker on every template and defines the no-change value', () => {
-    expect(prose).toContain('carries `<!-- dsh-setup:change=none -->`')
+    expect(prose).toContain('carries `<!-- dsh-studio:change=none -->`')
     const blocks = skill.split('<!-- Template ').slice(1)
     expect(blocks).toHaveLength(4)
     for (const block of blocks) {
-      expect(block).toContain('<!-- dsh-setup:change=')
+      expect(block).toContain('<!-- dsh-studio:change=')
     }
   })
 

@@ -1,8 +1,8 @@
 # Generated from cordis.fragment.yml by scripts/generate.ts; do not edit.
-# Bundle layer for @dsh-setup/plugin-hindsight.
+# Bundle layer for @dsh-studio/plugin-hindsight.
 - insert:
-    - id: dsh-setup-hindsight
-      name: "@dsh-setup/plugin-hindsight"
+    - id: dsh-studio-hindsight
+      name: "@dsh-studio/plugin-hindsight"
       config:
         serverMode: self-hosted
         apiUrl: http://127.0.0.1:8888

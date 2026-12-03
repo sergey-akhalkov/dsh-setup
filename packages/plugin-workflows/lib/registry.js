@@ -1,7 +1,7 @@
 import { loadShippedDefinitions, validateDefinition, withSource, } from './definitions.js';
 import { loadCatalog, validateCatalog } from './triggers.js';
 /** The engine's own source label for the definitions it ships. */
-export const SHIPPED_SOURCE = '@dsh-setup/plugin-workflows';
+export const SHIPPED_SOURCE = '@dsh-studio/plugin-workflows';
 function ownerLabel(entry) {
     return entry.source === 'plugin' ? (entry.plugin ?? 'a plugin') : SHIPPED_SOURCE;
 }

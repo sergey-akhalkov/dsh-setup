@@ -5,7 +5,7 @@ import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
  * proxy tools, so the model-facing tool set never grows with the server count.
  */
 /** Cordis plugin name, equal to the package name. */
-export const name = '@dsh-setup/plugin-mcp-lazy';
+export const name = '@dsh-studio/plugin-mcp-lazy';
 /** Service the tool registrations depend on. */
 export const inject = ['tools'];
 /** The only two model-facing tools; both exist for every configuration. */

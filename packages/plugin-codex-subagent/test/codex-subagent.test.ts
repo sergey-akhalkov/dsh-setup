@@ -3664,7 +3664,7 @@ describe('codex_subagent_status', () => {
     })
     expect(report.loginCommand).toContain('login')
     expect(report.loginCommand).toContain(executable)
-    expect(report.snippet).toContain('- id: dsh-setup-codex-subagent')
+    expect(report.snippet).toContain('- id: dsh-studio-codex-subagent')
     const snippetValue = /codexPath: (.*)$/mu.exec(report.snippet)?.[1]
     expect(snippetValue).toBeDefined()
     if (snippetValue !== undefined) expect(JSON.parse(snippetValue)).toBe(executable)
@@ -3723,7 +3723,7 @@ describe('codex_subagent_status', () => {
     expect(report.error).toMatch(/codex_subagent_status/u)
     expect(report.loginCommand).toContain('login')
     expect(report.bundledVersion).toBeUndefined()
-    expect(report.snippet).toContain('- id: dsh-setup-codex-subagent')
+    expect(report.snippet).toContain('- id: dsh-studio-codex-subagent')
   })
 
   it('never writes the profile patch or the Codex home', async () => {

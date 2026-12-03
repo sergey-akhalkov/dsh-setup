@@ -1,5 +1,5 @@
 window.__ModuleLoader__.load({
-  id: "@dsh-setup/plugin-openspec",
+  id: "@dsh-studio/plugin-openspec",
   factory: (require) => {
     var module = { exports: {} };
     var exports = module.exports;
@@ -63,12 +63,12 @@ window.__ModuleLoader__.load({
 
     // packages/plugin-openspec/src/client/panel.ts
     var primitives = __toESM(require("@deepseek-ai/dsh-client-ui-primitives"), 1);
-    var CHANGES_PATH = "api/plugins/dsh-setup-openspec/changes";
-    var CHANGE_PATH = "api/plugins/dsh-setup-openspec/change";
+    var CHANGES_PATH = "api/plugins/dsh-studio-openspec/changes";
+    var CHANGE_PATH = "api/plugins/dsh-studio-openspec/change";
     var LIVE_REVIEWS_PATH = "api/workflows/reviews/live";
-    var SPECS_PATH = "api/plugins/dsh-setup-openspec/specs";
-    var ARCHIVE_PATH = "api/plugins/dsh-setup-openspec/archive";
-    var OPENSPEC_ID = "@dsh-setup/plugin-openspec/panel";
+    var SPECS_PATH = "api/plugins/dsh-studio-openspec/specs";
+    var ARCHIVE_PATH = "api/plugins/dsh-studio-openspec/archive";
+    var OPENSPEC_ID = "@dsh-studio/plugin-openspec/panel";
     var OPENSPEC_KIND = "openspec";
     var ROOT_ADDRESS = "sidebar://openspec";
     var SPECS_ADDRESS = "dsh-resource://openspec/specs";
@@ -930,7 +930,7 @@ window.__ModuleLoader__.load({
       });
     }
     var PANEL_SERVICES = ["sidebarRight", "sidebarRightTabs", "slots", "locale", "resources"];
-    var NS = "dsh-setup-openspec-panel";
+    var NS = "dsh-studio-openspec-panel";
     var EN = {
       "guide.title": "OpenSpec",
       "guide.description": "Browse OpenSpec changes, archive, and capability specs",

@@ -39,7 +39,7 @@ import { type SweepOutcome, type SweepTrigger, WorkspaceSweeper } from './sweep.
  */
 
 /** Cordis plugin name, equal to the package name. */
-export const name = '@dsh-setup/plugin-worktrees'
+export const name = '@dsh-studio/plugin-worktrees'
 
 /** The Host services the routes and the schedule need. */
 const SERVICE_NAMES = ['connection', 'agents', 'workingDirectory'] as const

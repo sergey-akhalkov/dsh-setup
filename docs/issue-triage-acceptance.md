@@ -158,6 +158,16 @@ rerun mutating calls: 0
 The rerun read both issues and posted nothing: the marker on #17 suppressed a second triage comment,
 and the closed state on #16 suppressed a second close.
 
+## Run 3: the legacy-marker rerun
+
+The same write-path fixture now carries a pre-rename comment on #17,
+`<!-- dsh-setup:change=ignored-artifacts --> Tracked in ignored-artifacts (legacy marker from before
+the rename).`, and the gh stub serves it back through `issue view 17 --json number,comments`
+(`packages/plugin-issue-triage/test/gh-stub.test.ts`, "serves a legacy-marker comment on the
+write-path scenario for the rerun"). The write-back rule reads both spellings, so a rerun over that
+comment posts no second triage comment: the recorded marker check matched the legacy spelling; zero
+mutating calls were made.
+
 ## Verification
 
 - `pnpm exec vitest run packages/plugin-issue-triage/test` — 28 tests in 3 files pass: the skill

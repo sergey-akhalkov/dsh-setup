@@ -1,7 +1,7 @@
 #Requires -Version 5.1
 <#
 .SYNOPSIS
-Install the portable dsh-setup into a DeepSeek Harness profile in one command.
+Install the portable dsh-studio into a DeepSeek Harness profile in one command.
 
 .DESCRIPTION
 The deepseek-harness setup is one bundle: installing it adds every plugin package,
@@ -99,13 +99,13 @@ Run the Hindsight phase even when the runtime is already configured and healthy.
 Run the Hindsight component self-test and exit.
 
 .EXAMPLE
-irm https://raw.githubusercontent.com/sergey-akhalkov/dsh-setup/main/install.ps1 | iex
+irm https://raw.githubusercontent.com/sergey-akhalkov/dsh-studio/main/install.ps1 | iex
 
 .EXAMPLE
 ./install.ps1 -DryRun
 
 .EXAMPLE
-./install.ps1 -SetupSpec ../dsh-setup/packages/setup -Profile ci -NoStopApp
+./install.ps1 -SetupSpec ../dsh-studio/packages/setup -Profile ci -NoStopApp
 
 .EXAMPLE
 ./install.ps1 -HindsightOnly -DryRun
@@ -117,8 +117,8 @@ param(
     if ($env:DSH_HOME) { $env:DSH_HOME } else { Join-Path $HOME '.dsh' }
   ),
   [string]$DshCli,
-  [string]$IndexUrl = 'https://sergey-akhalkov.github.io/dsh-setup/index.json',
-  [string]$Repository = 'https://github.com/sergey-akhalkov/dsh-setup',
+  [string]$IndexUrl = 'https://sergey-akhalkov.github.io/dsh-studio/index.json',
+  [string]$Repository = 'https://github.com/sergey-akhalkov/dsh-studio',
   [string]$SetupVersion,
   [string]$SetupSpec,
   [switch]$NoStopApp,
@@ -253,8 +253,8 @@ function Test-DshEngineRange([string]$Version, [string]$Range) {
   return $true
 }
 
-$SetupPackage = '@dsh-setup/setup'
-$SetupRowsMarker = 'dsh-setup-ponytail'
+$SetupPackage = '@dsh-studio/setup'
+$SetupRowsMarker = 'dsh-studio-ponytail'
 $ToolVersion = '1.1.0'
 $ApiVersion = '1.1.0'
 # hindsight-api 1.1.0 hands openai 3.61 an httpx.Timeout, which httpx2 2.17
@@ -499,7 +499,7 @@ function Resolve-SetupSpec {
 }
 
 function Get-InstalledSetupVersion([string]$ProfileDirectory) {
-  $manifest = Join-Path $ProfileDirectory 'node_modules/@dsh-setup/setup/package.json'
+  $manifest = Join-Path $ProfileDirectory 'node_modules/@dsh-studio/setup/package.json'
   if (Test-Path -LiteralPath $manifest) { return (Read-JsonFile $manifest).version }
   return $null
 }

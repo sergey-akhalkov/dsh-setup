@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, renameSync, rmSync, watch, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
-export const name = '@dsh-setup/plugin-question-timeout';
+export const name = '@dsh-studio/plugin-question-timeout';
 /**
  * The profile services read here. Without this declaration the row activates before the Host
  * config editor is up, finds no editor, and leaves every preset untimed.
@@ -12,8 +12,10 @@ export const inject = ['configEditor', 'profileContext'];
 const ASK_TOOL = 'tool-ask-user';
 const PRESET_PREFIX = 'preset-';
 const DEFAULT_TIMEOUT = 300;
+// shortcut: the settings file keeps the pre-rebrand spelling so existing owner settings survive;
+// rename it only together with a migration that rewrites the persisted file.
 const FILE = '.dsh-setup-question-timeout.json';
-const LOGGER = 'dsh-setup-question-timeout';
+const LOGGER = 'dsh-studio-question-timeout';
 /** Resolve options with their documented defaults. */
 export function resolveOptions(config = {}) {
     const timeout = config.timeout;

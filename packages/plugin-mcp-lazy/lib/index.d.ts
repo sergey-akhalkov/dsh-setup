@@ -5,7 +5,7 @@ import type { ToolDefinition } from '@deepseek-ai/dsh-tools';
  * proxy tools, so the model-facing tool set never grows with the server count.
  */
 /** Cordis plugin name, equal to the package name. */
-export declare const name = "@dsh-setup/plugin-mcp-lazy";
+export declare const name = "@dsh-studio/plugin-mcp-lazy";
 /** Service the tool registrations depend on. */
 export declare const inject: string[];
 /** The only two model-facing tools; both exist for every configuration. */

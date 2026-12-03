@@ -24,11 +24,11 @@ export const ENTRY_LIMITATION =
 export const inject = ['slots', 'locale', 'resources']
 
 /** The design page's tab type id, kind, and required services. */
-export const DESIGN_ID = '@dsh-setup/plugin-workflows/design'
+export const DESIGN_ID = '@dsh-studio/plugin-workflows/design'
 export const DESIGN_KIND = 'workflows-design'
 export const DESIGN_SERVICES = ['sidebarRight', 'sidebarRightTabs', 'slots', 'locale', 'resources']
 
-const NS = 'dsh-setup-workflows'
+const NS = 'dsh-studio-workflows'
 
 interface GuideEntry {
   readonly id: string
@@ -116,7 +116,7 @@ export function apply(ctx: ClientContext): void {
         slots.register(
           {
             name: 'sidebar.session.row.leading',
-            id: 'dsh-setup-workflows-review',
+            id: 'dsh-studio-workflows-review',
             order: 40,
             locale: NS,
           },
@@ -133,7 +133,7 @@ export function apply(ctx: ClientContext): void {
         slots.register(
           {
             name: 'conversation.session.header.actions',
-            id: 'dsh-setup-workflows-reviews',
+            id: 'dsh-studio-workflows-reviews',
             order: 15,
             locale: NS,
           },

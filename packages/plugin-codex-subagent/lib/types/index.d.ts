@@ -1,5 +1,5 @@
 /**
- * Forked bundled/installed-Codex subagent provider for `@dsh-setup/plugin-codex-subagent`.
+ * Forked bundled/installed-Codex subagent provider for `@dsh-studio/plugin-codex-subagent`.
  *
  * Vendored from `@deepseek-ai/dsh-subagent-codex` 0.2.1-rc.3 (MIT, Copyright
  * (c) 2026 DeepSeek) and patched locally: resolution from `codexPath`, then the
@@ -13,7 +13,7 @@ import type { SubprocessHandle, SubprocessSpawnSpec } from '@deepseek-ai/dsh-sub
 import z from '@deepseek-ai/schemastery'
 import type { CodexPermissionMode, CodexSandboxMode } from './run.js'
 
-export declare const name = '@dsh-setup/plugin-codex-subagent'
+export declare const name = '@dsh-studio/plugin-codex-subagent'
 export declare const inject: string[]
 /** Discovery failure with an actionable message naming `codexPath` and the status tool. */
 export declare class CodexCliError extends Error {}

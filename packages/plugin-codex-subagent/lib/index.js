@@ -1,6 +1,6 @@
 /**
 * MIT fork of `@deepseek-ai/dsh-subagent-codex` 0.2.1-rc.3 (Copyright (c)
-* 2026 DeepSeek) for `@dsh-setup/plugin-codex-subagent`. Local patch: resolve
+* 2026 DeepSeek) for `@dsh-studio/plugin-codex-subagent`. Local patch: resolve
 * Codex from `codexPath`, then the pinned bundled `@openai/codex` platform
 * binary, then `codex` on `PATH`, validate it with `codex --version`, map the
 * target model/reasoning effort onto the app-server, spawn Windows shims through
@@ -36,7 +36,7 @@ import { JsonRpcLineTransport } from "@deepseek-ai/dsh-sdk-protocol";
 /** Cap for the `codex --version` probe; a hanging shim must not stall a run. */
 const CODEX_VERSION_TIMEOUT_MS = 1e4;
 /** Point at the supported remedies in every discovery/validation failure. */
-const CODEX_PATH_HINT = "set the `codexPath` config key on the `dsh-setup-codex-subagent` row, reinstall the `@openai/codex` dependency, or run the `codex_subagent_status` tool for the resolved source and a paste-ready snippet";
+const CODEX_PATH_HINT = "set the `codexPath` config key on the `dsh-studio-codex-subagent` row, reinstall the `@openai/codex` dependency, or run the `codex_subagent_status` tool for the resolved source and a paste-ready snippet";
 /** Package-local diagnostic prefix shared with the retained upstream code. */
 const CODEX_ERROR_PREFIX = "subagent-codex: ";
 /** Pinned bundled Codex npm package; its platform optional dependency ships the binary. */
@@ -567,7 +567,7 @@ async function resolveCodexCli(options) {
 */
 function codexPathSnippet(path) {
 	return [
-		"- id: dsh-setup-codex-subagent",
+		"- id: dsh-studio-codex-subagent",
 		"  config:",
 		`    codexPath: ${path === void 0 ? "<absolute path to the installed codex executable>" : JSON.stringify(path)}`
 	].join("\n");
@@ -1771,9 +1771,9 @@ async function startCodexRun(request, spec) {
 * the `codex_subagent_status` tool. The official `codex` provider may coexist
 * because the fork never uses that registry name.
 *
-* @module @dsh-setup/plugin-codex-subagent
+* @module @dsh-studio/plugin-codex-subagent
 */
-const name = "@dsh-setup/plugin-codex-subagent";
+const name = "@dsh-studio/plugin-codex-subagent";
 const inject = ["llm", "sessions", "subagents", "subprocess", "tools", "workingDirectory"];
 /** Read-only provider instance for review/answer rules. */
 const READ_ONLY_PROVIDER_NAME = "codex-subagent";

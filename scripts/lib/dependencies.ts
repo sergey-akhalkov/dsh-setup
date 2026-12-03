@@ -551,7 +551,7 @@ export function checkDependencies(inventory: Inventory, repo: RepoSource): strin
   const declaringManifests = new Map<string, Set<string>>()
   for (const manifest of workspaceManifests(repo)) {
     for (const [name, version] of Object.entries(manifest.dependencies)) {
-      if (name.startsWith('@dsh-setup/')) continue
+      if (name.startsWith('@dsh-studio/')) continue
       const versions = production.get(name) ?? new Set<string>()
       versions.add(version)
       production.set(name, versions)
@@ -930,7 +930,7 @@ function vendoredPackages(repo: RepoSource): Map<string, string> {
   }
   const root = 'packages/setup/node_modules'
   for (const entry of repo.list(root)) {
-    if (entry.startsWith('@dsh-setup') || entry.startsWith('.')) continue
+    if (entry.startsWith('@dsh-studio') || entry.startsWith('.')) continue
     if (entry.startsWith('@')) {
       for (const name of repo.list(`${root}/${entry}`)) {
         readManifest(`${root}/${entry}/${name}/package.json`, `${entry}/${name}`)

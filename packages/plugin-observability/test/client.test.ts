@@ -412,7 +412,7 @@ function readinessReport(sources: ReadinessSources): Report {
           id: 'ponytail',
           label: 'Ponytail',
           kind: 'guidance',
-          mounted: { section: 'dsh-setup:ponytail', skill: 'ponytail' },
+          mounted: { section: 'dsh-studio:ponytail', skill: 'ponytail' },
         },
       ],
     }),
@@ -642,7 +642,7 @@ function loadSourceBundle(required: string[] = []): { module: LoadedModule; requ
   const output = result.outputFiles?.[0]
   if (output === undefined) throw new Error('the client source did not bundle')
   const code = `window.__ModuleLoader__.load({
-  id: 'dsh-setup-plugin-observability-source',
+  id: 'dsh-studio-plugin-observability-source',
   factory: (require) => {
     var module = { exports: {} };
     var exports = module.exports;
@@ -777,7 +777,7 @@ describe('Observability Client half', () => {
       },
     })
     expect(module.inject).toEqual(['slots', 'locale'])
-    expect(locales[0]?.namespace).toBe('dsh-setup-observability')
+    expect(locales[0]?.namespace).toBe('dsh-studio-observability')
     expect(locales[0]?.dictionary['view.label']).toBe('Observability')
     expect(registrations).toHaveLength(1)
     const options = registrations[0]?.options ?? {}
@@ -793,11 +793,11 @@ describe('Observability Client half', () => {
   it('builds the report URL with the range and open session', () => {
     const { module } = loadBundle()
     expect(module.reportUrl?.('week', 'session-1')).toBe(
-      '/plugins/dsh-setup-observability/report?range=week&session=session-1',
+      '/plugins/dsh-studio-observability/report?range=week&session=session-1',
     )
-    expect(module.reportUrl?.('day')).toBe('/plugins/dsh-setup-observability/report?range=day')
+    expect(module.reportUrl?.('day')).toBe('/plugins/dsh-studio-observability/report?range=day')
     expect(module.reportUrl?.('week', 'session-1', true)).toBe(
-      '/plugins/dsh-setup-observability/report?range=week&session=session-1&hypotheses=1',
+      '/plugins/dsh-studio-observability/report?range=week&session=session-1&hypotheses=1',
     )
   })
 
@@ -962,7 +962,7 @@ describe('Observability Client half', () => {
           id: 'guidance',
           label: 'Guidance',
           kind: 'guidance',
-          mounted: { section: 'dsh-setup:ponytail' },
+          mounted: { section: 'dsh-studio:ponytail' },
         },
       ],
       registry: ['write', 'task_progress'],
@@ -1075,7 +1075,7 @@ describe('Observability Client half', () => {
   it('shows the readiness word on a guidance row and never a silent status', () => {
     const { module } = loadBundle()
     const sources: ReadinessSources = {
-      sections: new Set(['dsh-setup:ponytail']),
+      sections: new Set(['dsh-studio:ponytail']),
       skills: new Set(),
       skillsComplete: true,
     }
@@ -1088,7 +1088,7 @@ describe('Observability Client half', () => {
     const missing = renderTree(
       module.PluginBoard?.({
         report: readinessReport({
-          sections: new Set(['dsh-setup:ponytail']),
+          sections: new Set(['dsh-studio:ponytail']),
           skills: new Set(['ponytail']),
           skillsComplete: true,
         }),
@@ -1836,8 +1836,8 @@ describe('Observability Client half', () => {
       flush()
       await new Promise((resolve) => setTimeout(resolve, 0))
       expect(urls).toEqual([
-        '/plugins/dsh-setup-observability/report?range=session&session=session-1',
-        '/plugins/dsh-setup-observability/report?range=week&session=session-1',
+        '/plugins/dsh-studio-observability/report?range=session&session=session-1',
+        '/plugins/dsh-studio-observability/report?range=week&session=session-1',
       ])
       expect(tree).not.toBeNull()
     } finally {

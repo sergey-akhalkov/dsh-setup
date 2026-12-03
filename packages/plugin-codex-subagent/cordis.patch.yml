@@ -1,5 +1,5 @@
 # Generated from cordis.fragment.yml by scripts/generate.ts; do not edit.
-# Bundle layer for @dsh-setup/plugin-codex-subagent.
+# Bundle layer for @dsh-studio/plugin-codex-subagent.
 - insert:
-    - id: dsh-setup-codex-subagent
-      name: "@dsh-setup/plugin-codex-subagent"
+    - id: dsh-studio-codex-subagent
+      name: "@dsh-studio/plugin-codex-subagent"

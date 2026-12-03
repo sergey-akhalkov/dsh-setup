@@ -1,17 +1,17 @@
 import { describe, expect, it } from 'vitest'
 import { FragmentError, parseCompositionFragment } from '../lib/fragments.ts'
 
-const PACKAGE = '@dsh-setup/plugin-example'
+const PACKAGE = '@dsh-studio/plugin-example'
 
 describe('parseCompositionFragment', () => {
   it('derives the row module name from the owning package', () => {
-    const fragment = parseCompositionFragment('rows:\n  - id: dsh-setup-example\n', PACKAGE)
-    expect(fragment.rows).toEqual([{ id: 'dsh-setup-example', name: PACKAGE }])
+    const fragment = parseCompositionFragment('rows:\n  - id: dsh-studio-example\n', PACKAGE)
+    expect(fragment.rows).toEqual([{ id: 'dsh-studio-example', name: PACKAGE }])
   })
 
   it('keeps an optional row config', () => {
     const fragment = parseCompositionFragment(
-      'rows:\n  - id: dsh-setup-example\n    config:\n      format: short\n',
+      'rows:\n  - id: dsh-studio-example\n    config:\n      format: short\n',
       PACKAGE,
     )
     expect(fragment.rows[0]?.config).toEqual({ format: 'short' })
@@ -19,7 +19,7 @@ describe('parseCompositionFragment', () => {
 
   it('keeps a disabled row flag', () => {
     const fragment = parseCompositionFragment(
-      'rows:\n  - id: dsh-setup-example\n    disabled: true\n',
+      'rows:\n  - id: dsh-studio-example\n    disabled: true\n',
       PACKAGE,
     )
     expect(fragment.rows[0]?.disabled).toBe(true)
@@ -27,30 +27,30 @@ describe('parseCompositionFragment', () => {
 
   it('rejects a non-boolean disabled flag', () => {
     expect(() =>
-      parseCompositionFragment('rows:\n  - id: dsh-setup-example\n    disabled: 5\n', PACKAGE),
+      parseCompositionFragment('rows:\n  - id: dsh-studio-example\n    disabled: 5\n', PACKAGE),
     ).toThrow(/disabled must be a boolean/)
   })
 
   it('rejects an unknown top-level field', () => {
     expect(() =>
-      parseCompositionFragment('rows:\n  - id: dsh-setup-example\nextra: true\n', PACKAGE),
+      parseCompositionFragment('rows:\n  - id: dsh-studio-example\nextra: true\n', PACKAGE),
     ).toThrow(/unknown field "extra"/)
   })
 
   it('rejects an unknown row field', () => {
     expect(() =>
-      parseCompositionFragment('rows:\n  - id: dsh-setup-example\n    command: other\n', PACKAGE),
+      parseCompositionFragment('rows:\n  - id: dsh-studio-example\n    command: other\n', PACKAGE),
     ).toThrow(/unknown field "command"/)
   })
 
   it('accepts the approved adapter target instead of the owning package', () => {
     const fragment = parseCompositionFragment(
-      "rows:\n  - id: dsh-setup-adapter\n    name: '@deepseek-ai/dsh-mcp-client'\n    config:\n      serverName: serena\n",
-      '@dsh-setup/plugin-example',
+      "rows:\n  - id: dsh-studio-adapter\n    name: '@deepseek-ai/dsh-mcp-client'\n    config:\n      serverName: serena\n",
+      '@dsh-studio/plugin-example',
     )
     expect(fragment.rows).toEqual([
       {
-        id: 'dsh-setup-adapter',
+        id: 'dsh-studio-adapter',
         name: '@deepseek-ai/dsh-mcp-client',
         config: { serverName: 'serena' },
       },
@@ -60,7 +60,7 @@ describe('parseCompositionFragment', () => {
   it('accepts an approved Harness preset declaration with a preset- id', () => {
     const fragment = parseCompositionFragment(
       "rows:\n  - id: preset-goal-reviewer\n    name: '@deepseek-ai/dsh-agent-preset'\n    config:\n      id: goal-reviewer\n      plugins: []\n",
-      '@dsh-setup/plugin-example',
+      '@dsh-studio/plugin-example',
     )
     expect(fragment.rows).toEqual([
       {
@@ -74,7 +74,7 @@ describe('parseCompositionFragment', () => {
   it('requires a preset- id for a Harness preset declaration', () => {
     expect(() =>
       parseCompositionFragment(
-        "rows:\n  - id: dsh-setup-reviewer\n    name: '@deepseek-ai/dsh-agent-preset'\n",
+        "rows:\n  - id: dsh-studio-reviewer\n    name: '@deepseek-ai/dsh-agent-preset'\n",
         PACKAGE,
       ),
     ).toThrow(/does not match \^preset-/)
@@ -82,14 +82,14 @@ describe('parseCompositionFragment', () => {
 
   it('rejects a preset- id on a row that is not a Harness preset declaration', () => {
     expect(() => parseCompositionFragment('rows:\n  - id: preset-example\n', PACKAGE)).toThrow(
-      /does not match \^dsh-setup-/,
+      /does not match \^dsh-studio-/,
     )
   })
 
   it('rejects an unapproved adapter target', () => {
     expect(() =>
       parseCompositionFragment(
-        "rows:\n  - id: dsh-setup-adapter\n    name: '@deepseek-ai/dsh-tools'\n",
+        "rows:\n  - id: dsh-studio-adapter\n    name: '@deepseek-ai/dsh-tools'\n",
         PACKAGE,
       ),
     ).toThrow(/not an approved adapter target/)
@@ -97,7 +97,7 @@ describe('parseCompositionFragment', () => {
 
   it('rejects a non-string row name', () => {
     expect(() =>
-      parseCompositionFragment('rows:\n  - id: dsh-setup-adapter\n    name: 5\n', PACKAGE),
+      parseCompositionFragment('rows:\n  - id: dsh-studio-adapter\n    name: 5\n', PACKAGE),
     ).toThrow(/name must be a string/)
   })
 
@@ -110,7 +110,7 @@ describe('parseCompositionFragment', () => {
   it('rejects a duplicate id', () => {
     expect(() =>
       parseCompositionFragment(
-        'rows:\n  - id: dsh-setup-example\n  - id: dsh-setup-example\n',
+        'rows:\n  - id: dsh-studio-example\n  - id: dsh-studio-example\n',
         PACKAGE,
       ),
     ).toThrow(/not unique/)

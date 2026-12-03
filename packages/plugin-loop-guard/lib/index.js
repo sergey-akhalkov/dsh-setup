@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto';
  * next step, then escalates to a bounded turn reset and a final stop.
  */
 /** Cordis plugin name, equal to the package name. */
-export const name = '@dsh-setup/plugin-loop-guard';
+export const name = '@dsh-studio/plugin-loop-guard';
 /** Agents are the only service read directly; events are dispatched to the fiber. */
 export const inject = ['agents'];
 /** Documented defaults; the composition fragment repeats them for the generated patch. */

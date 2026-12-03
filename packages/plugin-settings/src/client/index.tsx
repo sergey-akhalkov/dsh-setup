@@ -59,7 +59,7 @@ export function apply(ctx: ClientContext): void {
       slots.register(
         {
           name: 'settings.section',
-          id: 'dsh-setup',
+          id: 'dsh-studio',
           order: 40,
           label: () => t('nav'),
           locale: NS,
@@ -75,7 +75,7 @@ export function apply(ctx: ClientContext): void {
   ctx.effect(() =>
     slots.inject('settings.section.icon', () =>
       slots.register(
-        { name: 'settings.section.icon', id: 'dsh-setup', order: 40 },
+        { name: 'settings.section.icon', id: 'dsh-studio', order: 40 },
         SectionIcon as unknown as (props: never) => ReactNode,
       ),
     ),

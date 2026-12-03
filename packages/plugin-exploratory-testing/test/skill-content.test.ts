@@ -72,7 +72,7 @@ describe('exploratory testing skill content', () => {
   it('covers the portability and prerequisite boundaries', () => {
     expect(skill).toContain('OpenSpec CLI')
     expect(skill).toContain('do not fabricate a change')
-    expect(skill).toContain('Never assume dsh-setup paths')
+    expect(skill).toContain('Never assume dsh-studio paths')
     expect(skill).toContain('production data')
     expect(skill).toContain('throwaway `DSH_HOME`')
   })

@@ -133,7 +133,7 @@ function writeStubCli(home: string): string {
       'for ($index = 0; $index -lt $arguments.Count; $index++) {',
       '  if ($arguments[$index] -eq "--profile") { $profile = $arguments[$index + 1] }',
       '}',
-      'if ($arguments -contains "--dump-config") { Write-Output "- id: dsh-setup-ponytail"; exit 0 }',
+      'if ($arguments -contains "--dump-config") { Write-Output "- id: dsh-studio-ponytail"; exit 0 }',
       'if ($arguments -contains "plugin") {',
       '  $profileDir = Join-Path (Join-Path $env:DSH_HOME "profiles") $profile',
       '  $manifestPath = Join-Path $profileDir "package.json"',
@@ -149,12 +149,12 @@ function writeStubCli(home: string): string {
       '    exit 0',
       '  }',
       '  $manifest = Get-Content -Raw -LiteralPath $manifestPath | ConvertFrom-Json',
-      '  $manifest.dependencies | Add-Member -NotePropertyName "@dsh-setup/setup" -NotePropertyValue "stub" -Force',
+      '  $manifest.dependencies | Add-Member -NotePropertyName "@dsh-studio/setup" -NotePropertyValue "stub" -Force',
       '  if ($env:STUB_GIT_MODE -eq "drop") { $manifest.dsh.profile.bundles = @() }',
       '  $manifest | ConvertTo-Json -Depth 32 | Set-Content -LiteralPath $manifestPath',
-      '  $packageDir = Join-Path (Join-Path $profileDir "node_modules") "@dsh-setup/setup"',
+      '  $packageDir = Join-Path (Join-Path $profileDir "node_modules") "@dsh-studio/setup"',
       '  New-Item -ItemType Directory -Force -Path $packageDir | Out-Null',
-      '  [pscustomobject]@{ name = "@dsh-setup/setup"; version = $env:STUB_INSTALLED_VERSION } | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $packageDir "package.json")',
+      '  [pscustomobject]@{ name = "@dsh-studio/setup"; version = $env:STUB_INSTALLED_VERSION } | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $packageDir "package.json")',
       '  exit 0',
       '}',
       'exit 1',
@@ -195,7 +195,7 @@ function main(): number {
   // the profile against the repository's workspace instead of treating it as the
   // standalone directory a user installs.
   const gitSpec = process.env.DSH_SETUP_SPEC?.trim()
-  const setupSource = mkdtempSync(join(tmpdir(), 'dsh-setup-package-'))
+  const setupSource = mkdtempSync(join(tmpdir(), 'dsh-studio-package-'))
   let setupSpec: string
   if (gitSpec !== undefined && gitSpec !== '') {
     setupSpec = gitSpec
@@ -345,7 +345,7 @@ function main(): number {
       const result = shell(pwsh, args, env, 120_000)
       if (result.status !== 0) throw fail(result)
       for (const fragment of [
-        'git+https://github.com/sergey-akhalkov/dsh-setup.git#',
+        'git+https://github.com/sergey-akhalkov/dsh-studio.git#',
         '&path:/packages/setup',
         'hindsight:',
         'Dry run: no changes were made',
@@ -505,13 +505,13 @@ function main(): number {
       const document = (version: string) => ({
         plugins: [
           {
-            name: '@dsh-setup/setup',
+            name: '@dsh-studio/setup',
             versions: [
               {
                 version,
                 source: {
                   type: 'git',
-                  url: 'https://example.invalid/dsh-setup',
+                  url: 'https://example.invalid/dsh-studio',
                   commit,
                   path: 'packages/setup',
                 },
@@ -686,7 +686,7 @@ function main(): number {
         if (!installed.bundles.includes(recordedPackage)) {
           throw new Error('the dependency was installed without selecting its bundle')
         }
-        if (installed.bundles[installed.bundles.length - 1] !== '@dsh-setup/setup') {
+        if (installed.bundles[installed.bundles.length - 1] !== '@dsh-studio/setup') {
           throw new Error('the setup bundle is not last after a git bundle was selected')
         }
 
@@ -964,7 +964,7 @@ function main(): number {
         ...shippedBundles,
         ...versions.installBundles.registry,
         ...gitBundles,
-        'dsh-setup-ponytail',
+        'dsh-studio-ponytail',
         'reasoningEffort: xhigh',
         'preference: dark',
         'selectedDefault: cordis',
@@ -1007,10 +1007,10 @@ function main(): number {
         const adapter = join(
           profileDir,
           'node_modules',
-          '@dsh-setup',
+          '@dsh-studio',
           'setup',
           'node_modules',
-          '@dsh-setup',
+          '@dsh-studio',
           'plugin-huashu-design',
           'lib',
           'index.js',
@@ -1336,7 +1336,7 @@ function main(): number {
           }
         }
         const manifest = readJson<ProfileManifest>(manifestPath)
-        if (manifest.dependencies?.['@dsh-setup/setup'] === undefined) {
+        if (manifest.dependencies?.['@dsh-studio/setup'] === undefined) {
           throw new Error('the failed run removed the installed setup dependency')
         }
       } finally {
@@ -1421,19 +1421,19 @@ function stageManifestChecks(
       ...shippedBundles,
       ...versions.installBundles.registry,
       ...gitBundles,
-      '@dsh-setup/setup',
+      '@dsh-studio/setup',
     ]
     for (const name of expected) {
       if (!bundles.includes(name)) throw new Error(`"${name}" is not selected`)
     }
     const last = bundles[bundles.length - 1]
-    if (last !== '@dsh-setup/setup')
+    if (last !== '@dsh-studio/setup')
       throw new Error(`the setup bundle is not last: ${String(last)}`)
   })
   check('the setup bundle is an exact profile dependency', () => {
     const manifest = readJson<ProfileManifest>(manifestPath)
-    if (manifest.dependencies?.['@dsh-setup/setup'] === undefined) {
-      throw new Error('@dsh-setup/setup is missing from dependencies')
+    if (manifest.dependencies?.['@dsh-studio/setup'] === undefined) {
+      throw new Error('@dsh-studio/setup is missing from dependencies')
     }
   })
 }

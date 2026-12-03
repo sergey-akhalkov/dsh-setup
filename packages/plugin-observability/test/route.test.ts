@@ -859,7 +859,7 @@ describe('guidance readiness route', () => {
       id: 'ponytail',
       label: 'Ponytail',
       kind: 'guidance',
-      mounted: { section: 'dsh-setup:ponytail', skill: 'ponytail' },
+      mounted: { section: 'dsh-studio:ponytail', skill: 'ponytail' },
     },
   ]
 
@@ -880,7 +880,7 @@ describe('guidance readiness route', () => {
       await readiness({
         get(name) {
           if (name === 'systemPrompt') {
-            return { assemble: async () => ({ sections: [{ name: 'dsh-setup:ponytail' }] }) }
+            return { assemble: async () => ({ sections: [{ name: 'dsh-studio:ponytail' }] }) }
           }
           return { snapshot: async () => ({ skills: [{ name: 'ponytail' }], complete: true }) }
         },
@@ -908,7 +908,7 @@ describe('guidance readiness route', () => {
       await readiness({
         get(name) {
           if (name === 'systemPrompt') {
-            return { assemble: async () => ({ sections: [{ name: 'dsh-setup:ponytail' }] }) }
+            return { assemble: async () => ({ sections: [{ name: 'dsh-studio:ponytail' }] }) }
           }
           return { snapshot: async () => ({ skills: [], complete: false }) }
         },
@@ -921,7 +921,7 @@ describe('guidance readiness route', () => {
       await readiness({
         get(name) {
           if (name === 'systemPrompt') {
-            return { assemble: async () => ({ sections: [{ name: 'dsh-setup:other' }] }) }
+            return { assemble: async () => ({ sections: [{ name: 'dsh-studio:other' }] }) }
           }
           return { snapshot: async () => ({ skills: [], complete: true }) }
         },

@@ -155,10 +155,10 @@ describe('workflow definitions registry', () => {
     }
     expect(definitionsRegistry.installed('change-intake')).toBeUndefined()
     expect(definitionsRegistry.installedTrigger('openspec-tasks-checked')).toBeUndefined()
-    register('@dsh-setup/plugin-openspec', [definition], catalog.triggers)
+    register('@dsh-studio/plugin-openspec', [definition], catalog.triggers)
     const installed = definitionsRegistry.installed('change-intake')
     expect(installed?.source).toBe('plugin')
-    expect(installed?.plugin).toBe('@dsh-setup/plugin-openspec')
+    expect(installed?.plugin).toBe('@dsh-studio/plugin-openspec')
     expect(installed?.definition.settings.gate).toBe('intake')
     for (const id of [
       'openspec-tasks-checked',
@@ -166,7 +166,7 @@ describe('workflow definitions registry', () => {
       'openspec-change-created',
       'openspec-change-archived',
     ]) {
-      expect(definitionsRegistry.installedTrigger(id)?.plugin).toBe('@dsh-setup/plugin-openspec')
+      expect(definitionsRegistry.installedTrigger(id)?.plugin).toBe('@dsh-studio/plugin-openspec')
     }
   })
 

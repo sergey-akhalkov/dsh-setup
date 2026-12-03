@@ -9,7 +9,7 @@ import { type Trigger } from './triggers.js';
 /** Where an installed definition came from. */
 export type DefinitionSource = 'shipped' | 'plugin';
 /** The engine's own source label for the definitions it ships. */
-export declare const SHIPPED_SOURCE = "@dsh-setup/plugin-workflows";
+export declare const SHIPPED_SOURCE = "@dsh-studio/plugin-workflows";
 export interface InstalledDefinition {
     readonly definition: Definition;
     readonly source: DefinitionSource;

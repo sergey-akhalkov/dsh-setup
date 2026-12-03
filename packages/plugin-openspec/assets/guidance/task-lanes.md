@@ -1,8 +1,8 @@
 ---
 
-## Task lanes (dsh-setup guidance)
+## Task lanes (dsh-studio guidance)
 
-This section is added by `@dsh-setup/plugin-openspec`; it is not part of the pinned upstream
+This section is added by `@dsh-studio/plugin-openspec`; it is not part of the pinned upstream
 OpenSpec skill.
 
 - A lane is a top-level `##` task group whose tasks own disjoint paths and whose result no other

@@ -40,7 +40,7 @@ interface ProfileManifest {
   dsh?: { profile?: { bundles?: string[] } }
 }
 
-const SETUP_BUNDLE = '@dsh-setup/setup'
+const SETUP_BUNDLE = '@dsh-studio/setup'
 const TEXT_EXTENSIONS = new Set(['.ts', '.tsx', '.js', '.mjs', '.json', '.yml', '.yaml', '.svg'])
 
 function quote(arg: string): string {
@@ -139,7 +139,7 @@ function findPackageManifest(profileDir: string, name: string): string | undefin
   const nested = join(
     profileDir,
     'node_modules',
-    '@dsh-setup',
+    '@dsh-studio',
     'setup',
     'node_modules',
     name,
@@ -259,12 +259,12 @@ function main(): number {
       step('compose the setup rows and owner defaults', () => {
         if (dump.status !== 0) throw failure(dump)
         for (const marker of [
-          'dsh-setup-mcp-lazy',
-          'dsh-setup-nuphus-guidance',
-          'dsh-setup-serena-guidance',
-          'dsh-setup-goal-continuity',
+          'dsh-studio-mcp-lazy',
+          'dsh-studio-nuphus-guidance',
+          'dsh-studio-serena-guidance',
+          'dsh-studio-goal-continuity',
           'preset-goal-reviewer',
-          'dsh-setup-verification-gate',
+          'dsh-studio-verification-gate',
           'reasoningEffort: xhigh',
           'preference: dark',
           'selectedDefault: cordis',
@@ -322,7 +322,7 @@ function main(): number {
       ]
 
       step('compose the goal-continuity row enabled with its defaults', () => {
-        const row = rowBlock(dump.stdout, 'dsh-setup-goal-continuity')
+        const row = rowBlock(dump.stdout, 'dsh-studio-goal-continuity')
         if (row === '') throw new Error('goal-continuity row is missing')
         if (rowHasLine(row, 'disabled: true')) throw new Error('goal-continuity row is disabled')
         for (const expected of goalContinuityDefaults) {
@@ -362,7 +362,7 @@ function main(): number {
       })
 
       step('compose the verification-gate row disabled with no configuration', () => {
-        const row = rowBlock(dump.stdout, 'dsh-setup-verification-gate')
+        const row = rowBlock(dump.stdout, 'dsh-studio-verification-gate')
         if (row === '') throw new Error('verification-gate row is missing')
         if (!rowHasLine(row, 'disabled: true')) {
           throw new Error('verification-gate row is not disabled')
@@ -373,7 +373,7 @@ function main(): number {
       })
 
       step('compose the telegram row disabled with no configuration', () => {
-        const row = rowBlock(dump.stdout, 'dsh-setup-telegram')
+        const row = rowBlock(dump.stdout, 'dsh-studio-telegram')
         if (row === '') throw new Error('telegram row is missing')
         if (!rowHasLine(row, 'disabled: true')) {
           throw new Error('telegram row is not disabled')
@@ -384,7 +384,7 @@ function main(): number {
       })
 
       step('compose the issue-triage row enabled with no configuration', () => {
-        const row = rowBlock(dump.stdout, 'dsh-setup-issue-triage')
+        const row = rowBlock(dump.stdout, 'dsh-studio-issue-triage')
         if (row === '') throw new Error('issue-triage row is missing')
         if (rowHasLine(row, 'disabled: true')) throw new Error('issue-triage row is disabled')
         if (row.includes('config:')) throw new Error('the setup shipped issue-triage configuration')
@@ -394,7 +394,7 @@ function main(): number {
         if (rowBlock(dump.stdout, 'dsh-setup-delegation-rules') !== '') {
           throw new Error('the removed delegation-rules row is still mounted')
         }
-        const row = rowBlock(dump.stdout, 'dsh-setup-workflows')
+        const row = rowBlock(dump.stdout, 'dsh-studio-workflows')
         if (row === '') throw new Error('workflows row is missing')
         for (const expected of [
           'reviewers:',
@@ -407,7 +407,7 @@ function main(): number {
       })
 
       step('ship both lazy servers with enabled guidance rows and no static adapter', () => {
-        const lazy = rowBlock(dump.stdout, 'dsh-setup-mcp-lazy')
+        const lazy = rowBlock(dump.stdout, 'dsh-studio-mcp-lazy')
         for (const expected of [
           'serverName: nuphus-mcp',
           'serverName: serena',
@@ -420,7 +420,7 @@ function main(): number {
         ]) {
           if (!lazy.includes(expected)) throw new Error(`lazy row lacks "${expected}"`)
         }
-        for (const id of ['dsh-setup-nuphus-guidance', 'dsh-setup-serena-guidance']) {
+        for (const id of ['dsh-studio-nuphus-guidance', 'dsh-studio-serena-guidance']) {
           const row = rowBlock(dump.stdout, id)
           if (row === '') throw new Error(`${id} row is missing`)
           if (rowHasLine(row, 'disabled: true')) throw new Error(`${id} row is disabled`)
@@ -454,7 +454,7 @@ function main(): number {
           throw new Error('the removed static row reappeared from a profile override')
         }
         if (
-          !rowBlock(staleEnable.stdout, 'dsh-setup-mcp-lazy').includes('serverName: nuphus-mcp')
+          !rowBlock(staleEnable.stdout, 'dsh-studio-mcp-lazy').includes('serverName: nuphus-mcp')
         ) {
           throw new Error('lazy Nuphus entry was lost')
         }
@@ -466,14 +466,14 @@ function main(): number {
           '--profile',
           'ci',
           '--patch',
-          overlay('upgrade-optout.yml', '- id: dsh-setup-mcp-lazy\n  config:\n    servers: []\n'),
+          overlay('upgrade-optout.yml', '- id: dsh-studio-mcp-lazy\n  config:\n    servers: []\n'),
           '--dump-config',
         ],
         env,
       )
       step('compose the documented opt-out with an empty lazy list', () => {
         if (optOut.status !== 0) throw failure(optOut)
-        const lazy = rowBlock(optOut.stdout, 'dsh-setup-mcp-lazy')
+        const lazy = rowBlock(optOut.stdout, 'dsh-studio-mcp-lazy')
         if (!lazy.includes('servers: []')) throw new Error('lazy servers list is not empty')
         if (lazy.includes('serverName: nuphus-mcp') || lazy.includes('serverName: serena'))
           throw new Error('a server stayed in the lazy list')
@@ -487,7 +487,7 @@ function main(): number {
           '--patch',
           overlay(
             'goal-continuity-disabled.yml',
-            '- id: dsh-setup-goal-continuity\n  disabled: true\n',
+            '- id: dsh-studio-goal-continuity\n  disabled: true\n',
           ),
           '--dump-config',
         ],
@@ -495,7 +495,7 @@ function main(): number {
       )
       step('compose the goal-continuity row disabled with its defaults', () => {
         if (goalContinuityDisabled.status !== 0) throw failure(goalContinuityDisabled)
-        const row = rowBlock(goalContinuityDisabled.stdout, 'dsh-setup-goal-continuity')
+        const row = rowBlock(goalContinuityDisabled.stdout, 'dsh-studio-goal-continuity')
         if (!rowHasLine(row, 'disabled: true')) {
           throw new Error('profile disabled:true did not disable the goal-continuity row')
         }
@@ -513,14 +513,14 @@ function main(): number {
           '--profile',
           'ci',
           '--patch',
-          overlay('issue-triage-disabled.yml', '- id: dsh-setup-issue-triage\n  disabled: true\n'),
+          overlay('issue-triage-disabled.yml', '- id: dsh-studio-issue-triage\n  disabled: true\n'),
           '--dump-config',
         ],
         env,
       )
       step('compose the issue-triage row disabled by a profile patch', () => {
         if (issueTriageDisabled.status !== 0) throw failure(issueTriageDisabled)
-        const row = rowBlock(issueTriageDisabled.stdout, 'dsh-setup-issue-triage')
+        const row = rowBlock(issueTriageDisabled.stdout, 'dsh-studio-issue-triage')
         if (!rowHasLine(row, 'disabled: true')) {
           throw new Error('profile disabled:true did not disable the issue-triage row')
         }
@@ -528,7 +528,7 @@ function main(): number {
       })
 
       step('compose the Hindsight row with local defaults', () => {
-        const row = rowBlock(dump.stdout, 'dsh-setup-hindsight')
+        const row = rowBlock(dump.stdout, 'dsh-studio-hindsight')
         if (row === '') throw new Error('Hindsight row is missing')
         if (rowHasLine(row, 'disabled: true')) throw new Error('Hindsight row is disabled')
         for (const expected of [
@@ -542,7 +542,7 @@ function main(): number {
 
       step('resolve the exact pinned Hindsight runtime dependency', () => {
         const setupManifest = readJson<PackageManifest>(
-          join(profileDir, 'node_modules', '@dsh-setup', 'setup', 'package.json'),
+          join(profileDir, 'node_modules', '@dsh-studio', 'setup', 'package.json'),
         )
         const declared = setupManifest.dependencies?.[HINDSIGHT_PACKAGE]
         if (declared === undefined || !/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(declared)) {

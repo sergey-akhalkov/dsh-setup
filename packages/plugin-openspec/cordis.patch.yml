@@ -1,5 +1,5 @@
 # Generated from cordis.fragment.yml by scripts/generate.ts; do not edit.
-# Bundle layer for @dsh-setup/plugin-openspec.
+# Bundle layer for @dsh-studio/plugin-openspec.
 - insert:
-    - id: dsh-setup-openspec
-      name: "@dsh-setup/plugin-openspec"
+    - id: dsh-studio-openspec
+      name: "@dsh-studio/plugin-openspec"

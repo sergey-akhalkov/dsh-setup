@@ -40,7 +40,7 @@ export interface CompositionFragment {
 }
 
 /** Row ids are global: a bundle may only mount entries under the repository prefix. */
-export const ROW_ID_PATTERN = /^dsh-setup-[a-z0-9]+(?:-[a-z0-9]+)*$/
+export const ROW_ID_PATTERN = /^dsh-studio-[a-z0-9]+(?:-[a-z0-9]+)*$/
 
 export class FragmentError extends Error {
   constructor(message: string) {

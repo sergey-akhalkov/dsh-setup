@@ -1,8 +1,8 @@
 # Generated from cordis.fragment.yml by scripts/generate.ts; do not edit.
-# Bundle layer for @dsh-setup/plugin-workflows.
+# Bundle layer for @dsh-studio/plugin-workflows.
 - insert:
-    - id: dsh-setup-workflows
-      name: "@dsh-setup/plugin-workflows"
+    - id: dsh-studio-workflows
+      name: "@dsh-studio/plugin-workflows"
       config:
         checkpointApplicability:
           minToolCalls: 4

@@ -83,7 +83,7 @@ describe('row status', () => {
 
 describe('guidance readiness', () => {
   const live: ReadinessSources = {
-    sections: new Set(['dsh-setup:ponytail']),
+    sections: new Set(['dsh-studio:ponytail']),
     skills: new Set(['ponytail']),
     skillsComplete: true,
   }
@@ -93,20 +93,20 @@ describe('guidance readiness', () => {
   }
 
   it('reports a present section and a present skill as mounted', () => {
-    expect(guidanceReadiness(guidance({ mounted: { section: 'dsh-setup:ponytail' } }), live)).toBe(
+    expect(guidanceReadiness(guidance({ mounted: { section: 'dsh-studio:ponytail' } }), live)).toBe(
       'mounted',
     )
     expect(guidanceReadiness(guidance({ mounted: { skill: 'ponytail' } }), live)).toBe('mounted')
     expect(
       guidanceReadiness(
-        guidance({ mounted: { section: 'dsh-setup:ponytail', skill: 'ponytail' } }),
+        guidance({ mounted: { section: 'dsh-studio:ponytail', skill: 'ponytail' } }),
         live,
       ),
     ).toBe('mounted')
   })
 
   it('reports an absent section or skill as not mounted', () => {
-    expect(guidanceReadiness(guidance({ mounted: { section: 'dsh-setup:gone' } }), live)).toBe(
+    expect(guidanceReadiness(guidance({ mounted: { section: 'dsh-studio:gone' } }), live)).toBe(
       'not mounted',
     )
     expect(guidanceReadiness(guidance({ mounted: { skill: 'gone' } }), live)).toBe('not mounted')
@@ -116,7 +116,7 @@ describe('guidance readiness', () => {
     const noPrompt: ReadinessSources = { skills: live.skills, skillsComplete: true }
     const noSkills: ReadinessSources = { sections: live.sections, skillsComplete: false }
     expect(
-      guidanceReadiness(guidance({ mounted: { section: 'dsh-setup:ponytail' } }), noPrompt),
+      guidanceReadiness(guidance({ mounted: { section: 'dsh-studio:ponytail' } }), noPrompt),
     ).toBe('readiness unknown')
     expect(guidanceReadiness(guidance({ mounted: { skill: 'ponytail' } }), noSkills)).toBe(
       'readiness unknown',

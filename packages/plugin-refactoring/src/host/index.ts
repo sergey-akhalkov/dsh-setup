@@ -11,7 +11,7 @@ import type { SkillCandidate, SkillProvider } from '@deepseek-ai/dsh-skill'
  */
 
 /** Cordis plugin name, equal to the package name. */
-export const name = '@dsh-setup/plugin-refactoring'
+export const name = '@dsh-studio/plugin-refactoring'
 
 /** Service the registration depends on. */
 export const inject = ['skills']
@@ -20,7 +20,7 @@ export const inject = ['skills']
 const SKILL_NAME = 'refactoring'
 
 /** Skill provider name unique inside the global skill layer. */
-const PROVIDER_NAME = 'dsh-setup-refactoring'
+const PROVIDER_NAME = 'dsh-studio-refactoring'
 
 /**
  * `BUNDLED_SKILL_RANK` from `@deepseek-ai/dsh-skill@0.2.1-rc.3`, hardcoded
@@ -43,7 +43,7 @@ function skillAdapterNote(): string {
     '',
     '---',
     '',
-    'DeepSeek Harness adapter: this skill ships inside @dsh-setup/plugin-refactoring as first-party guidance for this Harness; it is not pinned upstream text. Its copy-ready artifacts are in `templates.md` in the same package.',
+    'DeepSeek Harness adapter: this skill ships inside @dsh-studio/plugin-refactoring as first-party guidance for this Harness; it is not pinned upstream text. Its copy-ready artifacts are in `templates.md` in the same package.',
   ].join('\n')
 }
 

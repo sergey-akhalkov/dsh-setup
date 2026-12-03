@@ -297,24 +297,24 @@ describe('row descriptors', () => {
     expect(
       parseRows({
         rows: [
-          { id: 'a', label: 'A', kind: 'guidance', mounted: { section: 'dsh-setup:ponytail' } },
+          { id: 'a', label: 'A', kind: 'guidance', mounted: { section: 'dsh-studio:ponytail' } },
           { id: 'b', label: 'B', kind: 'guidance', mounted: { skill: 'ponytail' } },
           {
             id: 'c',
             label: 'C',
             kind: 'guidance',
-            mounted: { section: 'dsh-setup:rtk', skill: 'rtk' },
+            mounted: { section: 'dsh-studio:rtk', skill: 'rtk' },
           },
         ],
       }),
     ).toEqual([
-      { id: 'a', label: 'A', kind: 'guidance', mounted: { section: 'dsh-setup:ponytail' } },
+      { id: 'a', label: 'A', kind: 'guidance', mounted: { section: 'dsh-studio:ponytail' } },
       { id: 'b', label: 'B', kind: 'guidance', mounted: { skill: 'ponytail' } },
       {
         id: 'c',
         label: 'C',
         kind: 'guidance',
-        mounted: { section: 'dsh-setup:rtk', skill: 'rtk' },
+        mounted: { section: 'dsh-studio:rtk', skill: 'rtk' },
       },
     ])
   })

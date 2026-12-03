@@ -7,7 +7,7 @@ import type { Context } from '@deepseek-ai/cordis';
  * installation, catalog listing, and prompt assembly never touch the network.
  */
 /** Cordis plugin name, equal to the package name. */
-export declare const name = "@dsh-setup/plugin-working-principles";
+export declare const name = "@dsh-studio/plugin-working-principles";
 /** Services both registrations depend on. */
 export declare const inject: string[];
 /** Prompt variable carrying the effective assumption policy. */

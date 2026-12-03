@@ -5,7 +5,7 @@ import type { Context } from '@deepseek-ai/cordis';
  * module, so listing and loading never touch the network. Nothing is always-on.
  */
 /** Cordis plugin name, equal to the package name. */
-export declare const name = "@dsh-setup/plugin-exploratory-testing";
+export declare const name = "@dsh-studio/plugin-exploratory-testing";
 /** Service the registration depends on. */
 export declare const inject: string[];
 /** Register the on-demand skill; no system-prompt or tool contribution. */

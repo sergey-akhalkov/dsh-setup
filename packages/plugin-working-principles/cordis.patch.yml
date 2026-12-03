@@ -1,5 +1,5 @@
 # Generated from cordis.fragment.yml by scripts/generate.ts; do not edit.
-# Bundle layer for @dsh-setup/plugin-working-principles.
+# Bundle layer for @dsh-studio/plugin-working-principles.
 - insert:
-    - id: dsh-setup-working-principles
-      name: "@dsh-setup/plugin-working-principles"
+    - id: dsh-studio-working-principles
+      name: "@dsh-studio/plugin-working-principles"

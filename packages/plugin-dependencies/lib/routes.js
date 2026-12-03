@@ -1,5 +1,5 @@
 /**
- * The one read-only Host route: `GET /api/plugins/dsh-setup-dependencies/list`.
+ * The one read-only Host route: `GET /api/plugins/dsh-studio-dependencies/list`.
  * The first plain read starts the once-per-run check and shares it; later plain
  * reads return the completed snapshot. `?refresh=1` starts exactly one new
  * check and returns its result. A failed check keeps the previous snapshot.
@@ -10,7 +10,7 @@ import { systemPresenceEnvironment } from './presence.js';
 import { CheckBudget, sourceLink } from './sources.js';
 import { validHttpsUrl, validTagText, validVersionText } from './version.js';
 /** The route the Client registration starts and the page reads. */
-export const DEPENDENCIES_ROUTE = '/api/plugins/dsh-setup-dependencies/list';
+export const DEPENDENCIES_ROUTE = '/api/plugins/dsh-studio-dependencies/list';
 function fallbackRow(row) {
     return {
         id: row.id,

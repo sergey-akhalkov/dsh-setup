@@ -1,5 +1,5 @@
 # Generated from cordis.fragment.yml by scripts/generate.ts; do not edit.
-# Bundle layer for @dsh-setup/plugin-dependencies.
+# Bundle layer for @dsh-studio/plugin-dependencies.
 - insert:
-    - id: dsh-setup-dependencies
-      name: "@dsh-setup/plugin-dependencies"
+    - id: dsh-studio-dependencies
+      name: "@dsh-studio/plugin-dependencies"

@@ -542,7 +542,7 @@ separate log or storage surface is written.
 ## Configuration
 
 ```yaml
-- id: dsh-setup-goal-continuity
+- id: dsh-studio-goal-continuity
   config:
     enabled: true
     resumeAfterRestart: unattended

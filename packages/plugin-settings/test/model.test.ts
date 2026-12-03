@@ -121,10 +121,10 @@ describe('form model', () => {
   })
 
   it('derives a display name and filters the list by name or id', () => {
-    expect(displayName('dsh-setup-goal-continuity')).toBe('Goal continuity')
+    expect(displayName('dsh-studio-goal-continuity')).toBe('Goal continuity')
     const row = settingsRow()
     expect(matchesQuery(row, 'work')).toBe(true)
-    expect(matchesQuery(row, 'dsh-setup-worktrees')).toBe(true)
+    expect(matchesQuery(row, 'dsh-studio-worktrees')).toBe(true)
     expect(matchesQuery(row, 'nothing')).toBe(false)
   })
 
@@ -137,7 +137,7 @@ describe('form model', () => {
       },
     })
     const noEditable = namespaceView({
-      ns: 'dsh-setup-empty',
+      ns: 'dsh-studio-empty',
       schema: {
         uid: 2,
         refs: {
@@ -147,7 +147,7 @@ describe('form model', () => {
       },
     })
     const view = settingsView(mirrorOf([namespaceView(), foreign, noEditable]))
-    expect(view.rows.map((row) => row.id)).toEqual(['dsh-setup-worktrees'])
+    expect(view.rows.map((row) => row.id)).toEqual(['dsh-studio-worktrees'])
     expect(view.rows[0]?.model.editable.length).toBeGreaterThan(0)
   })
 
@@ -205,7 +205,7 @@ describe('read-only and literal edge cases', () => {
       declaresEditable: true,
     })
     const view = settingsView(mirrorOf([root]))
-    expect(view.rows.map((row) => row.id)).toEqual(['dsh-setup-worktrees'])
+    expect(view.rows.map((row) => row.id)).toEqual(['dsh-studio-worktrees'])
     expect(view.rows[0]?.model.expressions).toBe(1)
   })
 
@@ -251,7 +251,7 @@ describe('read-only and literal edge cases', () => {
     expect(row.model.excluded).toBe(2)
     expect(settingsView(mirrorOf([namespaceView({ schema })]))).toMatchObject({
       rows: [],
-      knownRows: [expect.objectContaining({ id: 'dsh-setup-worktrees' })],
+      knownRows: [expect.objectContaining({ id: 'dsh-studio-worktrees' })],
     })
   })
 
@@ -274,7 +274,7 @@ describe('read-only and literal edge cases', () => {
     expect(buildFormModel(view).declaresEditable).toBe(false)
     expect(settingsView(mirrorOf([view]))).toMatchObject({
       rows: [],
-      knownRows: [expect.objectContaining({ id: 'dsh-setup-worktrees' })],
+      knownRows: [expect.objectContaining({ id: 'dsh-studio-worktrees' })],
     })
   })
 
@@ -334,7 +334,7 @@ describe('read-only and literal edge cases', () => {
     expect(stale).toMatchObject({
       canExport: true,
       stale: true,
-      rows: [expect.objectContaining({ id: 'dsh-setup-worktrees' })],
+      rows: [expect.objectContaining({ id: 'dsh-studio-worktrees' })],
     })
   })
 })

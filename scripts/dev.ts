@@ -31,6 +31,8 @@ import {
   reconcilePlan,
   removeArgs,
   resolveHome,
+  setupRowIds,
+  staleRowTargets,
   workspaceDevPlugins,
 } from './lib/dev-loop.ts'
 import {
@@ -338,6 +340,19 @@ export async function runDev(options: DevRunOptions): Promise<number> {
   // Only a development profile with no entries of its own is seeded from the
   // Desktop patch; a later start keeps the entries the running page wrote here.
   const patchBase = patchBaseText(existingPatch, desktopPatch)
+  const setupPatchPath = join(setupPackageDir, 'cordis.patch.yml')
+  const stale = staleRowTargets(
+    patchBase,
+    setupRowIds(existsSync(setupPatchPath) ? readFileSync(setupPatchPath, 'utf8') : ''),
+  )
+  if (stale.length > 0) {
+    for (const target of stale) {
+      log(
+        `the ${DEV_PROFILE} patch still targets the stale row "${target.id}"; retarget it to "${target.retarget}" or remove it from the profile patch`,
+      )
+    }
+    return 1
+  }
   const patch =
     parsed.mode === 'plugin'
       ? patchText(patchBase, 'plugin', { libDir: target.libDir ?? join(home, 'lib') })

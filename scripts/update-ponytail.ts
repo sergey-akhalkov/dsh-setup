@@ -34,7 +34,7 @@ import { rootDir } from './lib/workspace.ts'
 
 const PACKAGE_DIR = join(rootDir, 'packages', 'plugin-ponytail')
 const REQUEST_TIMEOUT_MS = 30_000
-const USER_AGENT = 'dsh-setup-ponytail-updater'
+const USER_AGENT = 'dsh-studio-ponytail-updater'
 const COMMIT_PATTERN = /^[0-9a-f]{40}$/
 const REPOSITORY_PATTERN = /^https:\/\/github\.com\/([A-Za-z0-9._-]+)\/([A-Za-z0-9._-]+)$/u
 const PONYTAIL_NPM_PACKAGE = '@dietrichgebert/ponytail'

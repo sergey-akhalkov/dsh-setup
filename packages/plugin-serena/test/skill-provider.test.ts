@@ -71,7 +71,7 @@ const collapse = (text: string): string => text.split(/\s+/).filter(Boolean).joi
 describe('serena guidance half', () => {
   it('exports the package identity and the injected service', async () => {
     const plugin = await loadPlugin()
-    expect(plugin.name).toBe('@dsh-setup/plugin-serena')
+    expect(plugin.name).toBe('@dsh-studio/plugin-serena')
     expect(plugin.inject).toEqual(['skills', 'systemPrompt'])
   })
 
@@ -82,11 +82,11 @@ describe('serena guidance half', () => {
 
     expect(providers).toHaveLength(1)
     const provider = providers[0]
-    expect(provider?.name).toBe('dsh-setup-serena')
+    expect(provider?.name).toBe('dsh-studio-serena')
     const candidate = (await provider?.list())?.[0]
     expect(candidate).toMatchObject({
       name: 'serena-discipline',
-      provider: 'dsh-setup-serena',
+      provider: 'dsh-studio-serena',
       source: 'bundled',
       rank: 600,
       resourceBase: { kind: 'directory' },

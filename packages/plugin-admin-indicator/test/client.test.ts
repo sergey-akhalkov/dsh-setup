@@ -122,7 +122,7 @@ describe('admin indicator Client half', () => {
   it('registers the package module with the expected services', () => {
     const registration = loadClient()
     const module = registration.factory(() => ({}))
-    expect(registration.id).toBe('@dsh-setup/plugin-admin-indicator')
+    expect(registration.id).toBe('@dsh-studio/plugin-admin-indicator')
     expect(module.inject).toEqual(['slots', 'locale'])
   })
 
@@ -148,7 +148,7 @@ describe('admin indicator Client half', () => {
   it('registers the badge in conversation.input.left', () => {
     const { calls } = applyClient()
     expect(calls.locale).toMatchObject({
-      namespace: 'dsh-setup-admin-indicator',
+      namespace: 'dsh-studio-admin-indicator',
       locale: 'en',
     })
     expect(calls.locale?.dictionary['tooltip.admin']).toContain('Administrator')
@@ -161,7 +161,7 @@ describe('admin indicator Client half', () => {
     expect(calls.injectKey).toBe('conversation.input.left')
     expect(calls.options).toMatchObject({
       name: 'conversation.input.left',
-      id: 'dsh-setup-admin-indicator',
+      id: 'dsh-studio-admin-indicator',
       order: 50,
     })
     expect(typeof calls.component).toBe('function')
@@ -304,7 +304,7 @@ describe('admin indicator Client half', () => {
       ok: true,
       text: 'Created the shortcut.',
     })
-    expect(calls).toEqual(['POST /plugins/dsh-setup-admin-indicator/shortcut'])
+    expect(calls).toEqual(['POST /plugins/dsh-studio-admin-indicator/shortcut'])
     const forbidden: FakeFetch = async () => ({
       ok: false,
       status: 403,

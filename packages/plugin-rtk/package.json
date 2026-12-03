@@ -1,5 +1,5 @@
 {
-  "name": "@dsh-setup/plugin-rtk",
+  "name": "@dsh-studio/plugin-rtk",
   "version": "1.1.0",
   "description": "RTK token-workflow guidance: a default-on routing rule plus an on-demand rtk skill for bulky shell output",
   "license": "MIT",

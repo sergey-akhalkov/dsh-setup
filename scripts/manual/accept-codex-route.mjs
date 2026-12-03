@@ -3,7 +3,7 @@
  * Manual host acceptance for the hidden exact `codex-cli` route (task 1.2/5.3).
  *
  * The acceptance boots the real installed DSH CLI on a throwaway `DSH_HOME`,
- * installs the built `@dsh-setup/plugin-codex-subagent` package plus the
+ * installs the built `@dsh-studio/plugin-codex-subagent` package plus the
  * scripted parent adapter in `scripts/manual/fixtures/codex-route-provider`,
  * and runs `dsh --profile probe --json` from a temp workspace:
  *

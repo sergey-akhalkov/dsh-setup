@@ -46,7 +46,7 @@ import { executeWorkflowsTool } from './tools.js';
 import { askResultOutcome, checkpointRequired, classifyIntent, evaluateDefinitions, evaluateDefinitionTrigger, evaluateIntents, forgetSettledTriggerKey, intentDedupeKey, obligationDedupeKey, triggerCapture, triggerEventMatches, } from './triggers.js';
 import { attributedChangeNames } from './write-attribution.js';
 /** Workflows: a read-only Host recorder and the Workflows conversation view. */
-export const name = '@dsh-setup/plugin-workflows';
+export const name = '@dsh-studio/plugin-workflows';
 /**
  * Host services the recorder needs. A host without them stays inert instead of
  * registering half a surface; the Client half independently checks its own.
@@ -9995,7 +9995,7 @@ export function apply(ctx, config = {}) {
     const commandsService = optionalService('commands');
     if (commandsService?.register !== undefined) {
         ctx.effect(() => commandsService.register({
-            definitionId: '@dsh-setup/plugin-workflows/workflows',
+            definitionId: '@dsh-studio/plugin-workflows/workflows',
             name: 'workflows',
             description: 'Open the Workflows view, run/resume a workflow, install a definition after confirmation, adopt an existing change, or print a bounded status.',
             // A command without an input descriptor counts as complete in the

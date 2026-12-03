@@ -112,14 +112,14 @@ describe('rtk skill provider', () => {
 
     expect(providers).toHaveLength(1)
     const provider = providers[0]
-    expect(provider?.name).toBe('dsh-setup-rtk')
+    expect(provider?.name).toBe('dsh-studio-rtk')
     const candidates = (await provider?.list()) ?? []
     expect(candidates).toHaveLength(1)
     const candidate = candidates[0]
     expect(candidate).toMatchObject({
       name: 'rtk',
       invocation: { modelInvocable: true, userInvocable: true },
-      provider: 'dsh-setup-rtk',
+      provider: 'dsh-studio-rtk',
       source: 'bundled',
       rank: 600,
       resourceBase: { kind: 'directory' },

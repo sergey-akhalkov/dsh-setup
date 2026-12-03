@@ -91,7 +91,7 @@ The guidance row ships enabled. Keep the skill but drop the system-prompt sectio
 row in the profile's `cordis.patch.yml`:
 
 ```yaml
-- id: dsh-setup-serena-guidance
+- id: dsh-studio-serena-guidance
   config:
     alwaysOn: false
 ```
@@ -107,11 +107,11 @@ section deliberately names no slash command because the Harness does not provide
 
 ## Disable or remove
 
-Disabling `dsh-setup-serena-guidance` removes the trigger and the skill; the lazy server stays
+Disabling `dsh-studio-serena-guidance` removes the trigger and the skill; the lazy server stays
 configured:
 
 ```yaml
-- id: dsh-setup-serena-guidance
+- id: dsh-studio-serena-guidance
   disabled: true
 ```
 
@@ -119,7 +119,7 @@ To stop the server itself, override the lazy row without `serena` — a patch re
 `servers` list, so restate the servers you keep — or set an empty list:
 
 ```yaml
-- id: dsh-setup-mcp-lazy
+- id: dsh-studio-mcp-lazy
   config:
     servers: []
 ```

@@ -12,7 +12,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import type { Volatile } from '@deepseek-ai/cordis'
-import { Config, DEFAULT_CONFIG, resolveConfig } from '@dsh-setup/plugin-worktrees'
+import { Config, DEFAULT_CONFIG, resolveConfig } from '@dsh-studio/plugin-worktrees'
 import { describe, expect, it } from 'vitest'
 import { readPluginFiles } from '../../../scripts/lib/generate.ts'
 import type { WorkspacePackage } from '../../../scripts/lib/workspace.ts'
@@ -195,7 +195,7 @@ describe('standalone projection', () => {
   /** Load the publishable package by name with only declared runtime deps. */
   async function loadInstalled(
     files?: readonly string[],
-  ): Promise<typeof import('@dsh-setup/plugin-worktrees')> {
+  ): Promise<typeof import('@dsh-studio/plugin-worktrees')> {
     const manifest = JSON.parse(
       readFileSync(join(packageDir, 'package.json'), 'utf8'),
     ) as WorkspacePackage['manifest']
@@ -227,7 +227,7 @@ describe('standalone projection', () => {
       writeFileSync(consumer, `export * from ${JSON.stringify(manifest.name)}\n`, 'utf8')
       return (await import(
         pathToFileURL(consumer).href
-      )) as typeof import('@dsh-setup/plugin-worktrees')
+      )) as typeof import('@dsh-studio/plugin-worktrees')
     } finally {
       rmSync(fixture, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 })
     }

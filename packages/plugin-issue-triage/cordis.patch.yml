@@ -1,5 +1,5 @@
 # Generated from cordis.fragment.yml by scripts/generate.ts; do not edit.
-# Bundle layer for @dsh-setup/plugin-issue-triage.
+# Bundle layer for @dsh-studio/plugin-issue-triage.
 - insert:
-    - id: dsh-setup-issue-triage
-      name: "@dsh-setup/plugin-issue-triage"
+    - id: dsh-studio-issue-triage
+      name: "@dsh-studio/plugin-issue-triage"

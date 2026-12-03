@@ -205,7 +205,7 @@ describe('admin indicator Host status', () => {
 
   it('exports the package identity and required service', async () => {
     const { plugin } = await loadRoutes()
-    expect(plugin.name).toBe('@dsh-setup/plugin-admin-indicator')
+    expect(plugin.name).toBe('@dsh-studio/plugin-admin-indicator')
     expect(plugin.inject).toEqual(['webServer', 'commands', 'connection'])
   })
 

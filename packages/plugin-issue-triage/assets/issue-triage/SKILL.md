@@ -155,30 +155,32 @@ report the failure. The lead reviews each draft before posting anything.
 ## Write-back
 
 Only the lead writes to GitHub: one comment per issue, and the closes above. Every triage comment
-carries the marker `<!-- dsh-setup:change=<change-name> -->`, so the next run finds it. A comment that
-names no change (a duplicate close or a cap deferral) carries `<!-- dsh-setup:change=none -->`
+carries the marker `<!-- dsh-studio:change=<change-name> -->`, so the next run finds it. A comment that
+names no change (a duplicate close or a cap deferral) carries `<!-- dsh-studio:change=none -->`
 instead. Before commenting, read the issue's comments and skip the comment when the marker (or the
-same template text) is already there: a rerun must not post a second triage comment.
+same template text) is already there: a rerun must not post a second triage comment. Comments written
+before the rename carry the legacy `<!-- dsh-setup:change=… -->` spelling; recognize it as the same
+marker so a rerun never posts a second comment.
 
 Copy-ready templates:
 
 ```text
 <!-- Template 1: change link (tracked or drafted) -->
-<!-- dsh-setup:change=<change-name> -->
+<!-- dsh-studio:change=<change-name> -->
 
 Tracked in `<change-name>`. Scope: <one line>. Next step: <promotion or release closeout>.
 ```
 
 ```text
 <!-- Template 2: duplicate close -->
-<!-- dsh-setup:change=none -->
+<!-- dsh-studio:change=none -->
 
 Duplicate of #<canonical>. Closing this one; the canonical issue carries the fix.
 ```
 
 ```text
 <!-- Template 3: fixed or shipped close -->
-<!-- dsh-setup:change=<change-name> -->
+<!-- dsh-studio:change=<change-name> -->
 
 Fixed by `<change-name>`; no release contains it yet. Proof: `<command>` → `<passing output>`.
 -- or, when the verdict is `shipped` --
@@ -187,7 +189,7 @@ Shipped in `<version>`: `<change-name>`. Proof: `<command>` → `<passing output
 
 ```text
 <!-- Template 4: deferral beyond the cap -->
-<!-- dsh-setup:change=none -->
+<!-- dsh-studio:change=none -->
 
 Deferred: the triage run drafts at most three changes. Verdict `deferred`; rank <severity rank>.
 This issue stays open and is next in line when a slot frees.

@@ -10,13 +10,13 @@ import { fileURLToPath } from 'node:url';
  * renderer. There is no always-on section, no tool, and no Client half.
  */
 /** Cordis plugin name, equal to the package name. */
-export const name = '@dsh-setup/plugin-answer-page';
+export const name = '@dsh-studio/plugin-answer-page';
 /** Service the registration depends on. */
 export const inject = ['skills'];
 /** Skill name advertised in the catalog and loaded on demand. */
 const SKILL_NAME = 'answer-me-with-html';
 /** Skill provider name unique inside the global skill layer. */
-const PROVIDER_NAME = 'dsh-setup-answer-page';
+const PROVIDER_NAME = 'dsh-studio-answer-page';
 /**
  * `BUNDLED_SKILL_RANK` from `@deepseek-ai/dsh-skill@0.2.1-rc.3`, hardcoded
  * because the plugin intentionally imports no DSH package at runtime.

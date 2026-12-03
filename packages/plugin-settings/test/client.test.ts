@@ -133,7 +133,7 @@ describe('settings Client half', () => {
   it('registers the package module with the settings services', () => {
     const registration = loadClient()
     const module = registration.factory(() => ({}))
-    expect(registration.id).toBe('@dsh-setup/plugin-settings')
+    expect(registration.id).toBe('@dsh-studio/plugin-settings')
     expect(module.inject).toEqual(['slots', 'locale', 'configForms'])
   })
 
@@ -141,16 +141,20 @@ describe('settings Client half', () => {
     const { ctx, calls } = fakeContext()
     moduleOf().apply?.(ctx)
     expect(calls.locale).toHaveLength(1)
-    expect(calls.locale[0]).toMatchObject({ namespace: 'dsh-setup-settings', locale: 'en' })
+    expect(calls.locale[0]).toMatchObject({ namespace: 'dsh-studio-settings', locale: 'en' })
     expect(calls.locale[0]?.dictionary.nav).toBe('DSH setup')
     expect(calls.injected).toEqual(['settings.section', 'settings.section.icon'])
     const section = calls.slots.find((call) => call.name === 'settings.section')
-    expect(section?.options).toMatchObject({ name: 'settings.section', id: 'dsh-setup', order: 40 })
+    expect(section?.options).toMatchObject({
+      name: 'settings.section',
+      id: 'dsh-studio',
+      order: 40,
+    })
     expect(
       calls.slots.find((call) => call.name === 'settings.section.icon')?.options,
     ).toMatchObject({
       name: 'settings.section.icon',
-      id: 'dsh-setup',
+      id: 'dsh-studio',
     })
     expect(calls.ensured).toBe(1)
   })

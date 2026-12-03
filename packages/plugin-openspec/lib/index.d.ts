@@ -12,7 +12,7 @@ import type { Context } from '@deepseek-ai/cordis';
  * task-lifecycle skills also carry the plugin-owned task-lane guidance.
  */
 /** Cordis plugin name, equal to the package name. */
-export declare const name = "@dsh-setup/plugin-openspec";
+export declare const name = "@dsh-studio/plugin-openspec";
 /** Service the registration depends on. */
 export declare const inject: string[];
 /** Refuse a lock that no longer contains every skill the guidance targets. */
@@ -28,17 +28,17 @@ export declare function apply(ctx: Context): void;
  * bridge and the desktop shell carrier through its directly dispatched Fetch
  * handler.
  */
-export declare const CHANGES_ROUTE = "/api/plugins/dsh-setup-openspec/changes";
+export declare const CHANGES_ROUTE = "/api/plugins/dsh-studio-openspec/changes";
 /** One change's artifact bodies and progress, addressed by its CLI-reported name. */
-export declare const CHANGE_DETAIL_ROUTE = "/api/plugins/dsh-setup-openspec/change";
+export declare const CHANGE_DETAIL_ROUTE = "/api/plugins/dsh-studio-openspec/change";
 /** The capability inventory, or one capability's spec body when `id` is given. */
-export declare const SPECS_ROUTE = "/api/plugins/dsh-setup-openspec/specs";
+export declare const SPECS_ROUTE = "/api/plugins/dsh-studio-openspec/specs";
 /**
  * The one authorized write: archive a completed change after the user clicked
  * `Archive`. The click is the confirmation; the body names the live session and
  * the change, never a path.
  */
-export declare const ARCHIVE_ROUTE = "/api/plugins/dsh-setup-openspec/archive";
+export declare const ARCHIVE_ROUTE = "/api/plugins/dsh-studio-openspec/archive";
 /**
  * Register the OpenSpec routes when the Host services exist.
  *

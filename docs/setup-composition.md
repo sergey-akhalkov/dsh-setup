@@ -72,12 +72,12 @@ preferences remain the user's.
 ## The setup settings page row
 
 `@dsh-setup/plugin-settings` is composed like every other plugin: its fragment inserts the single
-row `dsh-setup-settings`, the generator vendors its publishable files under
+row `dsh-studio-settings`, the generator vendors its publishable files under
 `packages/setup/node_modules`, and the aggregated setup patch inserts the row once. It carries no
 `defaults.yml` entry because it has no configuration; the page it registers reads the settings the
 other rows expose. A setup installation therefore updates the setup bundle only — never select the
 individual `@dsh-setup/plugin-settings` bundle for the same profile, because both mount the same row.
-A profile patch can disable `dsh-setup-settings` like any setup row.
+A profile patch can disable `dsh-studio-settings` like any setup row.
 
 ## Shipping a row disabled
 
@@ -87,14 +87,14 @@ with `disabled: false` (a row override sets only that flag and does not restate 
 when a plugin stays installable but must not pay a per-request cost by default; the plugin
 documentation and market card must state the default and the override.
 
-The setup ships one disabled row: `dsh-setup-telegram` is mounted but inactive until the owner
+The setup ships one disabled row: `dsh-studio-telegram` is mounted but inactive until the owner
 supplies the bot token, owner id, private forum group id, and instance id in the profile patch. The
 Nuphus and Serena guidance rows are enabled, and both servers come from the lazy row. A setup default
 may also disable a setup-contributed row; the generator folds the flag into the row's insert entry.
 The shipped lazy default configures both servers:
 
 ```yaml
-- id: dsh-setup-mcp-lazy
+- id: dsh-studio-mcp-lazy
   config:
     servers:
       - serverName: nuphus-mcp
@@ -126,14 +126,14 @@ both homes exist. The setup never reads or rewrites the profile patch.
 1. Edit `packages/setup/defaults.yml`.
 2. Run `pnpm gen` and commit the regenerated setup patch.
 3. Run `pnpm check`. An entry may target a shipped row or a row the setup inserts, and may carry
-   `config`, `disabled`, or both; a `dsh-setup-*` id must name an inserted row, and ids are unique.
+   `config`, `disabled`, or both; a `dsh-studio-*` id must name an inserted row, and ids are unique.
 
 Defaults describe the baseline every machine receives. Machine-specific values — credentials, proxy
 settings, a personal model list — stay in the profile's own patch and are never committed.
 
 ### Shipped autonomy defaults
 
-The setup ships one `dsh-setup-goal-continuity` row. Its effective defaults are `resumeAfterRestart:
+The setup ships one `dsh-studio-goal-continuity` row. Its effective defaults are `resumeAfterRestart:
 unattended`, `resumeAfterUserStop: never`, `autoGoal: substantial`, `autoGoalMinToolCalls: 20`,
 `watchdogSeconds: 30`, `watchdogGraceSeconds: 60`, `defaultOnPending: true`,
 `assumptionPolicy: reversible`, `recovery.enabled: true`, `recovery.maxContinuityStops: 0`

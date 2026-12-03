@@ -9,7 +9,7 @@ import { StdioClientTransport } from '@modelcontextprotocol/client/stdio'
  */
 
 /** Cordis plugin name, equal to the package name. */
-export const name = '@dsh-setup/plugin-mcp-lazy'
+export const name = '@dsh-studio/plugin-mcp-lazy'
 
 /** Service the tool registrations depend on. */
 export const inject = ['tools']

@@ -8,26 +8,26 @@ import type { RelativeTimeUnit, TagTone } from '@deepseek-ai/dsh-client-ui-primi
 import * as primitives from '@deepseek-ai/dsh-client-ui-primitives'
 
 /** Document-relative Host route for the change list (active rows + archive). */
-export const CHANGES_PATH = 'api/plugins/dsh-setup-openspec/changes'
+export const CHANGES_PATH = 'api/plugins/dsh-studio-openspec/changes'
 
 /** Document-relative Host route for one change's artifacts and progress. */
-export const CHANGE_PATH = 'api/plugins/dsh-setup-openspec/change'
+export const CHANGE_PATH = 'api/plugins/dsh-studio-openspec/change'
 
 /** Document-relative route for the engine's live reviews (the workflows plugin). */
 export const LIVE_REVIEWS_PATH = 'api/workflows/reviews/live'
 
 /** Document-relative Host route for the capability inventory and one spec. */
-export const SPECS_PATH = 'api/plugins/dsh-setup-openspec/specs'
+export const SPECS_PATH = 'api/plugins/dsh-studio-openspec/specs'
 
 /**
  * Document-relative Host route that archives one completed change. The click
  * that calls it is the authorization; the route runs the CLI after the engine's
  * archive gate, if the engine is installed.
  */
-export const ARCHIVE_PATH = 'api/plugins/dsh-setup-openspec/archive'
+export const ARCHIVE_PATH = 'api/plugins/dsh-studio-openspec/archive'
 
 /** Tab-type registry identity; also the key the body slot registers under. */
-export const OPENSPEC_ID = '@dsh-setup/plugin-openspec/panel'
+export const OPENSPEC_ID = '@dsh-studio/plugin-openspec/panel'
 
 /** Tab kind the panel claims. */
 export const OPENSPEC_KIND = 'openspec'

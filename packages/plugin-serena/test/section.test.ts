@@ -61,7 +61,7 @@ function createContext(): ContextHarness {
 describe('serena plugin always-on rule', () => {
   it('exports the package identity and both injected services', async () => {
     const plugin = await loadPlugin()
-    expect(plugin.name).toBe('@dsh-setup/plugin-serena')
+    expect(plugin.name).toBe('@dsh-studio/plugin-serena')
     expect(plugin.inject).toEqual(['skills', 'systemPrompt'])
   })
 
@@ -73,7 +73,7 @@ describe('serena plugin always-on rule', () => {
     expect(providers).toHaveLength(1)
     expect(sections).toHaveLength(1)
     const section = sections[0]
-    expect(section?.name).toBe('dsh-setup:serena')
+    expect(section?.name).toBe('dsh-studio:serena')
     expect(section?.order).toBe(130)
     expect(section?.interpolate).toBe(false)
     expect(section?.text).toBe(rulesAsset)

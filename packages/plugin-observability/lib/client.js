@@ -1,5 +1,5 @@
 window.__ModuleLoader__.load({
-  id: "@dsh-setup/plugin-observability",
+  id: "@dsh-studio/plugin-observability",
   factory: (require) => {
     var module = { exports: {} };
     var exports = module.exports;
@@ -87,8 +87,8 @@ window.__ModuleLoader__.load({
     var import_react = require("react");
     var import_jsx_runtime = require("react/jsx-runtime");
     var inject = ["slots", "locale"];
-    var NS = "dsh-setup-observability";
-    var REPORT_PATH = "/plugins/dsh-setup-observability/report";
+    var NS = "dsh-studio-observability";
+    var REPORT_PATH = "/plugins/dsh-studio-observability/report";
     var FAILURE_SECTION_ID = "dsh-obs-failures";
     var MAX_FIX_PROMPT_CHARS = 1200;
     var MAX_FIX_PROMPT_ENTRIES = 10;

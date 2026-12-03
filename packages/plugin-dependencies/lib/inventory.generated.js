@@ -468,7 +468,7 @@ export const INVENTORY = {
             },
             "owner": {
                 "document": "packages/setup/defaults.yml",
-                "field": "dsh-setup-mcp-lazy serena-agent pin"
+                "field": "dsh-studio-mcp-lazy serena-agent pin"
             },
             "update": {
                 "class": "edit",

@@ -1681,7 +1681,7 @@ describe('OpenSpec panel registration', () => {
     const fake = panelFake()
     registerPanel(fake.ctx as never)
     expect(fake.locales).toHaveLength(1)
-    expect(fake.locales[0]?.namespace).toBe('dsh-setup-openspec-panel')
+    expect(fake.locales[0]?.namespace).toBe('dsh-studio-openspec-panel')
     expect(fake.locales[0]?.locale).toBe('en')
     expect(fake.locales[0]?.dictionary['guide.title']).toBe('OpenSpec')
     expect(fake.locales[0]?.dictionary['segment.archive']).toBe('Archive')
@@ -1720,7 +1720,7 @@ describe('OpenSpec panel registration', () => {
     expect(fake.slotOptions[0]).toMatchObject({
       name: 'sidebar.right.pane.tab',
       key: OPENSPEC_ID,
-      locale: 'dsh-setup-openspec-panel',
+      locale: 'dsh-studio-openspec-panel',
     })
     expect(typeof fake.bodies[0]).toBe('function')
   })

@@ -85,7 +85,7 @@ function fakeForms(behaviour: FakeBehaviour = {}): {
                 writable: behaviour.profileWritable?.() ?? true,
                 hasDocument: true,
                 namespaces: (
-                  behaviour.namespaces?.() ?? [{ ns: 'dsh-setup-worktrees', value: undefined }]
+                  behaviour.namespaces?.() ?? [{ ns: 'dsh-studio-worktrees', value: undefined }]
                 ).map((entry) => ({ ...entry, schema: {}, revision: 3 })),
               }
             : undefined,
@@ -147,7 +147,7 @@ describe('interactive writes', () => {
       { op: 'set', path: ['count'], value: 7 },
       { op: 'set', path: ['group', 'limit'], value: 9 },
     ])
-    expect(reads).toEqual(['dsh-setup-worktrees'])
+    expect(reads).toEqual(['dsh-studio-worktrees'])
   })
 
   it('keeps a literal dotted key distinct from a nested group path', async () => {
@@ -322,7 +322,7 @@ describe('interactive writes', () => {
         .describe()
         .getSnapshot()
         .view?.namespaces.map((namespace) => namespace.ns),
-    ).toEqual(['dsh-setup-worktrees'])
+    ).toEqual(['dsh-studio-worktrees'])
   })
 
   it('keeps the last observed revision when the fresh read fails', async () => {
@@ -350,7 +350,7 @@ describe('interactive writes', () => {
     const foreign = { ...settingsRow({ ns: 'agent-default-model' }), id: 'agent-default-model' }
     settingsViewOf([setup, foreign])
     await saveRow(forms, setup, { count: 7 })
-    expect(reads).toEqual(['dsh-setup-worktrees'])
+    expect(reads).toEqual(['dsh-studio-worktrees'])
   })
 })
 
@@ -363,11 +363,11 @@ describe('apply-only import', () => {
     const outcome = await importSettings(
       forms,
       [settingsRow()],
-      doc({ 'dsh-setup-worktrees': { count: 7, mode: 'all' } }),
+      doc({ 'dsh-studio-worktrees': { count: 7, mode: 'all' } }),
     )
     expect(outcome).toEqual({
       ok: true,
-      results: [{ id: 'dsh-setup-worktrees', status: 'applied' }],
+      results: [{ id: 'dsh-studio-worktrees', status: 'applied' }],
     })
     expect(calls).toHaveLength(1)
     expect(calls[0]?.ops).toEqual([
@@ -378,17 +378,17 @@ describe('apply-only import', () => {
 
   it('writes nothing for an unchanged re-import of an export', async () => {
     const { forms, calls } = fakeForms({
-      namespaces: () => [{ ns: 'dsh-setup-worktrees', value: { ...VALUE, count: 7 } }],
+      namespaces: () => [{ ns: 'dsh-studio-worktrees', value: { ...VALUE, count: 7 } }],
     })
     const row = settingsRow({ user: { count: 7 }, value: { ...VALUE, count: 7 } })
     const exported = JSON.stringify({
       version: 1,
-      settings: { 'dsh-setup-worktrees': { count: 7 } },
+      settings: { 'dsh-studio-worktrees': { count: 7 } },
     })
     const outcome = await importSettings(forms, [row], exported)
     expect(outcome).toEqual({
       ok: true,
-      results: [{ id: 'dsh-setup-worktrees', status: 'unchanged' }],
+      results: [{ id: 'dsh-studio-worktrees', status: 'unchanged' }],
     })
     expect(calls).toEqual([])
   })
@@ -398,11 +398,11 @@ describe('apply-only import', () => {
     let releaseFirst: ((accepted: boolean) => void) | undefined
     const fake = fakeForms({
       namespaces: () => [
-        { ns: 'dsh-setup-a', value: { ...VALUE } },
-        { ns: 'dsh-setup-b', value: later },
+        { ns: 'dsh-studio-a', value: { ...VALUE } },
+        { ns: 'dsh-studio-b', value: later },
       ],
       mutate: (call) => {
-        if (call.id === 'dsh-setup-a') {
+        if (call.id === 'dsh-studio-a') {
           return new Promise<boolean>((resolve) => {
             releaseFirst = resolve
           })
@@ -410,13 +410,13 @@ describe('apply-only import', () => {
         return true
       },
     })
-    const rows = [settingsRow({ ns: 'dsh-setup-a' }), settingsRow({ ns: 'dsh-setup-b' })]
+    const rows = [settingsRow({ ns: 'dsh-studio-a' }), settingsRow({ ns: 'dsh-studio-b' })]
     const pending = importSettings(
       fake.forms,
       rows,
       doc({
-        'dsh-setup-a': { count: 7 },
-        'dsh-setup-b': { count: 3 },
+        'dsh-studio-a': { count: 7 },
+        'dsh-studio-b': { count: 3 },
       }),
     )
     // The a write is in flight when the unchanged b row changes underneath.
@@ -425,15 +425,15 @@ describe('apply-only import', () => {
     const outcome = await pending
     if (!outcome.ok) throw new Error('unexpected refusal')
     expect(outcome.results).toEqual([
-      { id: 'dsh-setup-a', status: 'applied' },
+      { id: 'dsh-studio-a', status: 'applied' },
       {
-        id: 'dsh-setup-b',
+        id: 'dsh-studio-b',
         status: 'rejected',
         classification: 'conflict',
         reason: 'the row changed after the page read it',
       },
     ])
-    expect(fake.calls.map((call) => call.id)).toEqual(['dsh-setup-a'])
+    expect(fake.calls.map((call) => call.id)).toEqual(['dsh-studio-a'])
   })
 
   it('reports a conflict when an unchanged row leaves the mirror during an earlier write', async () => {
@@ -442,13 +442,13 @@ describe('apply-only import', () => {
     const fake = fakeForms({
       namespaces: () =>
         removed
-          ? [{ ns: 'dsh-setup-a', value: { ...VALUE } }]
+          ? [{ ns: 'dsh-studio-a', value: { ...VALUE } }]
           : [
-              { ns: 'dsh-setup-a', value: { ...VALUE } },
-              { ns: 'dsh-setup-b', value: { ...VALUE } },
+              { ns: 'dsh-studio-a', value: { ...VALUE } },
+              { ns: 'dsh-studio-b', value: { ...VALUE } },
             ],
       mutate: (call) => {
-        if (call.id === 'dsh-setup-a') {
+        if (call.id === 'dsh-studio-a') {
           return new Promise<boolean>((resolve) => {
             releaseFirst = resolve
           })
@@ -456,13 +456,13 @@ describe('apply-only import', () => {
         return true
       },
     })
-    const rows = [settingsRow({ ns: 'dsh-setup-a' }), settingsRow({ ns: 'dsh-setup-b' })]
+    const rows = [settingsRow({ ns: 'dsh-studio-a' }), settingsRow({ ns: 'dsh-studio-b' })]
     const pending = importSettings(
       fake.forms,
       rows,
       doc({
-        'dsh-setup-a': { count: 7 },
-        'dsh-setup-b': { count: 3 },
+        'dsh-studio-a': { count: 7 },
+        'dsh-studio-b': { count: 3 },
       }),
     )
     // Row b is removed while the a write is in flight.
@@ -471,50 +471,50 @@ describe('apply-only import', () => {
     const outcome = await pending
     if (!outcome.ok) throw new Error('unexpected refusal')
     expect(outcome.results).toEqual([
-      { id: 'dsh-setup-a', status: 'applied' },
+      { id: 'dsh-studio-a', status: 'applied' },
       {
-        id: 'dsh-setup-b',
+        id: 'dsh-studio-b',
         status: 'rejected',
         classification: 'conflict',
         reason: 'the row changed after the page read it',
       },
     ])
-    expect(fake.calls.map((call) => call.id)).toEqual(['dsh-setup-a'])
+    expect(fake.calls.map((call) => call.id)).toEqual(['dsh-studio-a'])
   })
 
   it('treats -0 and 0 as the same unchanged value with no mutation', async () => {
     const fake = fakeForms({
-      namespaces: () => [{ ns: 'dsh-setup-worktrees', value: { ...VALUE, count: 0 } }],
+      namespaces: () => [{ ns: 'dsh-studio-worktrees', value: { ...VALUE, count: 0 } }],
     })
     const row = settingsRow({ user: { count: 0 }, value: { ...VALUE, count: 0 } })
     const outcome = await importSettings(
       fake.forms,
       [row],
-      '{"version":1,"settings":{"dsh-setup-worktrees":{"count":-0}}}',
+      '{"version":1,"settings":{"dsh-studio-worktrees":{"count":-0}}}',
     )
     expect(outcome).toEqual({
       ok: true,
-      results: [{ id: 'dsh-setup-worktrees', status: 'unchanged' }],
+      results: [{ id: 'dsh-studio-worktrees', status: 'unchanged' }],
     })
     expect(fake.calls).toEqual([])
   })
 
   it('rechecks writability before each row and keeps completed results', async () => {
-    const { forms, calls } = fakeForms({ writable: (id) => id !== 'dsh-setup-workflows' })
+    const { forms, calls } = fakeForms({ writable: (id) => id !== 'dsh-studio-workflows' })
     const outcome = await importSettings(
       forms,
-      [settingsRow(), settingsRow({ ns: 'dsh-setup-workflows' })],
+      [settingsRow(), settingsRow({ ns: 'dsh-studio-workflows' })],
       doc({
-        'dsh-setup-worktrees': { count: 7 },
-        'dsh-setup-workflows': { count: 7 },
+        'dsh-studio-worktrees': { count: 7 },
+        'dsh-studio-workflows': { count: 7 },
       }),
     )
     if (!outcome.ok) throw new Error('unexpected refusal')
     expect(outcome.results).toEqual(
       expect.arrayContaining([
-        { id: 'dsh-setup-worktrees', status: 'applied' },
+        { id: 'dsh-studio-worktrees', status: 'applied' },
         {
-          id: 'dsh-setup-workflows',
+          id: 'dsh-studio-workflows',
           status: 'rejected',
           classification: 'refused',
           reason: 'the profile is read-only',
@@ -522,7 +522,7 @@ describe('apply-only import', () => {
       ]),
     )
     expect(outcome.results).toHaveLength(2)
-    expect(calls.map((call) => call.id)).toEqual(['dsh-setup-worktrees'])
+    expect(calls.map((call) => call.id)).toEqual(['dsh-studio-worktrees'])
   })
 
   it('refuses unchanged and changed rows once a write turns the profile read-only', async () => {
@@ -535,31 +535,31 @@ describe('apply-only import', () => {
       },
     })
     const rows = [
-      settingsRow({ ns: 'dsh-setup-a', user: { count: 3 }, value: { ...VALUE, count: 3 } }),
-      settingsRow({ ns: 'dsh-setup-b', user: { count: 7 }, value: { ...VALUE, count: 7 } }),
-      settingsRow({ ns: 'dsh-setup-c', user: { count: 7 }, value: { ...VALUE, count: 7 } }),
+      settingsRow({ ns: 'dsh-studio-a', user: { count: 3 }, value: { ...VALUE, count: 3 } }),
+      settingsRow({ ns: 'dsh-studio-b', user: { count: 7 }, value: { ...VALUE, count: 7 } }),
+      settingsRow({ ns: 'dsh-studio-c', user: { count: 7 }, value: { ...VALUE, count: 7 } }),
     ]
     const outcome = await importSettings(
       fake.forms,
       rows,
       doc({
-        'dsh-setup-a': { count: 7 },
-        'dsh-setup-b': { count: 7 },
-        'dsh-setup-c': { count: 9 },
+        'dsh-studio-a': { count: 7 },
+        'dsh-studio-b': { count: 7 },
+        'dsh-studio-c': { count: 9 },
       }),
     )
     if (!outcome.ok) throw new Error('unexpected refusal')
     expect(outcome.results).toEqual(
       expect.arrayContaining([
-        { id: 'dsh-setup-a', status: 'applied' },
+        { id: 'dsh-studio-a', status: 'applied' },
         {
-          id: 'dsh-setup-b',
+          id: 'dsh-studio-b',
           status: 'rejected',
           classification: 'refused',
           reason: 'the profile is read-only',
         },
         {
-          id: 'dsh-setup-c',
+          id: 'dsh-studio-c',
           status: 'rejected',
           classification: 'refused',
           reason: 'the profile is read-only',
@@ -567,7 +567,7 @@ describe('apply-only import', () => {
       ]),
     )
     expect(outcome.results).toHaveLength(3)
-    expect(fake.calls.map((call) => call.id)).toEqual(['dsh-setup-a'])
+    expect(fake.calls.map((call) => call.id)).toEqual(['dsh-studio-a'])
   })
 
   it('reports a foreign id without reading its controller', async () => {
@@ -577,18 +577,18 @@ describe('apply-only import', () => {
       [settingsRow()],
       doc({
         'agent-default-model': { model: 'foreign' },
-        'dsh-setup-worktrees': { count: 7 },
+        'dsh-studio-worktrees': { count: 7 },
       }),
     )
     if (!outcome.ok) throw new Error('unexpected refusal')
     expect(outcome.results).toEqual(
       expect.arrayContaining([
         { id: 'agent-default-model', status: 'missing' },
-        { id: 'dsh-setup-worktrees', status: 'applied' },
+        { id: 'dsh-studio-worktrees', status: 'applied' },
       ]),
     )
     expect(fake.reads).not.toContain('agent-default-model')
-    expect(fake.reads).toContain('dsh-setup-worktrees')
+    expect(fake.reads).toContain('dsh-studio-worktrees')
   })
 
   it('refuses a foreign id after the profile turns read-only during the first write', async () => {
@@ -605,17 +605,17 @@ describe('apply-only import', () => {
       fake.forms,
       [
         settingsRow({
-          ns: 'dsh-setup-a',
+          ns: 'dsh-studio-a',
           user: { count: 3 },
           value: { ...VALUE, count: 3 },
         }),
       ],
-      doc({ 'dsh-setup-a': { count: 7 }, 'zz-foreign': { model: 'foreign' } }),
+      doc({ 'dsh-studio-a': { count: 7 }, 'zz-foreign': { model: 'foreign' } }),
     )
     if (!outcome.ok) throw new Error('unexpected refusal')
     expect(outcome.results).toEqual(
       expect.arrayContaining([
-        { id: 'dsh-setup-a', status: 'applied' },
+        { id: 'dsh-studio-a', status: 'applied' },
         {
           id: 'zz-foreign',
           status: 'rejected',
@@ -625,7 +625,7 @@ describe('apply-only import', () => {
       ]),
     )
     expect(fake.reads).not.toContain('zz-foreign')
-    expect(fake.calls.map((call) => call.id)).toEqual(['dsh-setup-a'])
+    expect(fake.calls.map((call) => call.id)).toEqual(['dsh-studio-a'])
   })
 
   it('refuses the next row when the profile turns read-only while a write is pending', async () => {
@@ -643,10 +643,10 @@ describe('apply-only import', () => {
     const pending = importSettings(
       fake.forms,
       [
-        settingsRow({ ns: 'dsh-setup-a', user: { count: 3 }, value: { ...VALUE, count: 3 } }),
-        settingsRow({ ns: 'dsh-setup-b', user: { count: 3 }, value: { ...VALUE, count: 3 } }),
+        settingsRow({ ns: 'dsh-studio-a', user: { count: 3 }, value: { ...VALUE, count: 3 } }),
+        settingsRow({ ns: 'dsh-studio-b', user: { count: 3 }, value: { ...VALUE, count: 3 } }),
       ],
-      doc({ 'dsh-setup-a': { count: 7 }, 'dsh-setup-b': { count: 9 } }),
+      doc({ 'dsh-studio-a': { count: 7 }, 'dsh-studio-b': { count: 9 } }),
     )
     for (let index = 0; index < 10 && release === undefined; index += 1) await Promise.resolve()
     release?.(true)
@@ -654,16 +654,16 @@ describe('apply-only import', () => {
     if (!outcome.ok) throw new Error('unexpected refusal')
     expect(outcome.results).toEqual(
       expect.arrayContaining([
-        { id: 'dsh-setup-a', status: 'applied' },
+        { id: 'dsh-studio-a', status: 'applied' },
         {
-          id: 'dsh-setup-b',
+          id: 'dsh-studio-b',
           status: 'rejected',
           classification: 'refused',
           reason: 'the profile is read-only',
         },
       ]),
     )
-    expect(fake.calls.map((call) => call.id)).toEqual(['dsh-setup-a'])
+    expect(fake.calls.map((call) => call.id)).toEqual(['dsh-studio-a'])
   })
 
   it('reports a missing row and keeps applying the rest', async () => {
@@ -671,12 +671,12 @@ describe('apply-only import', () => {
     const outcome = await importSettings(
       forms,
       [settingsRow()],
-      doc({ 'dsh-setup-missing': { count: 1 }, 'dsh-setup-worktrees': { count: 7 } }),
+      doc({ 'dsh-studio-missing': { count: 1 }, 'dsh-studio-worktrees': { count: 7 } }),
     )
     if (!outcome.ok) throw new Error('unexpected refusal')
     expect(outcome.results.map((result) => [result.id, result.status])).toEqual([
-      ['dsh-setup-missing', 'missing'],
-      ['dsh-setup-worktrees', 'applied'],
+      ['dsh-studio-missing', 'missing'],
+      ['dsh-studio-worktrees', 'applied'],
     ])
     expect(calls).toHaveLength(1)
   })
@@ -686,12 +686,12 @@ describe('apply-only import', () => {
     const outcome = await importSettings(
       forms,
       [settingsRow()],
-      doc({ 'dsh-setup-worktrees': { count: 7 }, 'dsh-setup-other': { unknown: 1 } }),
+      doc({ 'dsh-studio-worktrees': { count: 7 }, 'dsh-studio-other': { unknown: 1 } }),
     )
     if (!outcome.ok) throw new Error('unexpected refusal')
     expect(outcome.results).toEqual([
-      { id: 'dsh-setup-other', status: 'missing' },
-      { id: 'dsh-setup-worktrees', status: 'applied' },
+      { id: 'dsh-studio-other', status: 'missing' },
+      { id: 'dsh-studio-worktrees', status: 'applied' },
     ])
     expect(calls).toHaveLength(1)
 
@@ -699,7 +699,7 @@ describe('apply-only import', () => {
     const mixed = await importSettings(
       rejected.forms,
       [settingsRow()],
-      doc({ 'dsh-setup-worktrees': { unknown: 1 } }),
+      doc({ 'dsh-studio-worktrees': { unknown: 1 } }),
     )
     if (!mixed.ok) throw new Error('unexpected refusal')
     expect(mixed.results[0]).toMatchObject({ status: 'rejected', classification: 'refused' })
@@ -730,7 +730,7 @@ describe('apply-only import', () => {
     const outcome = await importSettings(
       forms,
       [settingsRow()],
-      doc({ 'dsh-setup-worktrees': { count: 7 } }),
+      doc({ 'dsh-studio-worktrees': { count: 7 } }),
     )
     if (!outcome.ok) throw new Error('unexpected refusal')
     expect(outcome.results[0]).toMatchObject({ status: 'unconfirmed' })
@@ -746,7 +746,7 @@ describe('apply-only import', () => {
       get: (id) => ({
         getSnapshot: () => ({ revision: 3, writable: true }),
         async mutate() {
-          if (id === 'dsh-setup-a') throw new Error('timeout')
+          if (id === 'dsh-studio-a') throw new Error('timeout')
           return true
         },
       }),
@@ -758,8 +758,8 @@ describe('apply-only import', () => {
             writable: true,
             hasDocument: true,
             namespaces: [
-              { ns: 'dsh-setup-a', schema: {}, value: undefined, revision: 3 },
-              { ns: 'dsh-setup-b', schema: {}, value: held, revision: 3 },
+              { ns: 'dsh-studio-a', schema: {}, value: undefined, revision: 3 },
+              { ns: 'dsh-studio-b', schema: {}, value: held, revision: 3 },
             ],
           },
         }),
@@ -772,13 +772,13 @@ describe('apply-only import', () => {
     }
     const outcome = await importSettings(
       forms,
-      [settingsRow({ ns: 'dsh-setup-a' }), settingsRow({ ns: 'dsh-setup-b' })],
-      doc({ 'dsh-setup-a': { count: 7 }, 'dsh-setup-b': { count: 3 } }),
+      [settingsRow({ ns: 'dsh-studio-a' }), settingsRow({ ns: 'dsh-studio-b' })],
+      doc({ 'dsh-studio-a': { count: 7 }, 'dsh-studio-b': { count: 3 } }),
     )
     if (!outcome.ok) throw new Error('unexpected refusal')
-    expect(outcome.results[0]).toMatchObject({ id: 'dsh-setup-a', status: 'unconfirmed' })
+    expect(outcome.results[0]).toMatchObject({ id: 'dsh-studio-a', status: 'unconfirmed' })
     expect(outcome.results[1]).toEqual({
-      id: 'dsh-setup-b',
+      id: 'dsh-studio-b',
       status: 'rejected',
       classification: 'refused',
       reason: 'the settings snapshot is stale and could not be refreshed',
@@ -809,8 +809,8 @@ describe('apply-only import', () => {
             writable: true,
             hasDocument: true,
             namespaces: [
-              { ns: 'dsh-setup-a', schema: {}, value: undefined, revision: 3 },
-              { ns: 'dsh-setup-b', schema: {}, value: held, revision: 3 },
+              { ns: 'dsh-studio-a', schema: {}, value: undefined, revision: 3 },
+              { ns: 'dsh-studio-b', schema: {}, value: held, revision: 3 },
             ],
           },
         }),
@@ -823,19 +823,19 @@ describe('apply-only import', () => {
     }
     const outcome = await importSettings(
       forms,
-      [settingsRow({ ns: 'dsh-setup-a' }), settingsRow({ ns: 'dsh-setup-b' })],
-      doc({ 'dsh-setup-a': { count: 7 }, 'dsh-setup-b': { count: 3 } }),
+      [settingsRow({ ns: 'dsh-studio-a' }), settingsRow({ ns: 'dsh-studio-b' })],
+      doc({ 'dsh-studio-a': { count: 7 }, 'dsh-studio-b': { count: 3 } }),
     )
     if (!outcome.ok) throw new Error('unexpected refusal')
     expect(loads).toBe(1)
-    expect(calls).toEqual(['dsh-setup-a'])
+    expect(calls).toEqual(['dsh-studio-a'])
     expect(outcome.results[0]).toEqual({
-      id: 'dsh-setup-a',
+      id: 'dsh-studio-a',
       status: 'rejected',
       classification: 'refused',
     })
     expect(outcome.results[1]).toEqual({
-      id: 'dsh-setup-b',
+      id: 'dsh-studio-b',
       status: 'rejected',
       classification: 'refused',
       reason: 'the settings snapshot is stale and could not be refreshed',
@@ -852,7 +852,7 @@ describe('apply-only import', () => {
         getSnapshot: () => ({ revision: 3, writable: true }),
         async mutate() {
           calls.push(id)
-          if (id === 'dsh-setup-a') throw new Error('timeout')
+          if (id === 'dsh-studio-a') throw new Error('timeout')
           return true
         },
       }),
@@ -864,8 +864,8 @@ describe('apply-only import', () => {
             writable: !refreshed,
             hasDocument: true,
             namespaces: [
-              { ns: 'dsh-setup-a', schema: {}, value: { ...VALUE }, revision: 3 },
-              { ns: 'dsh-setup-b', schema: {}, value: { ...VALUE }, revision: 3 },
+              { ns: 'dsh-studio-a', schema: {}, value: { ...VALUE }, revision: 3 },
+              { ns: 'dsh-studio-b', schema: {}, value: { ...VALUE }, revision: 3 },
             ],
           },
         }),
@@ -883,17 +883,17 @@ describe('apply-only import', () => {
     }
     const outcome = await importSettings(
       forms,
-      [settingsRow({ ns: 'dsh-setup-a' }), settingsRow({ ns: 'dsh-setup-b' })],
-      doc({ 'dsh-setup-a': { count: 7 }, 'dsh-setup-b': { count: 3 } }),
+      [settingsRow({ ns: 'dsh-studio-a' }), settingsRow({ ns: 'dsh-studio-b' })],
+      doc({ 'dsh-studio-a': { count: 7 }, 'dsh-studio-b': { count: 3 } }),
     )
     if (!outcome.ok) throw new Error('unexpected refusal')
     expect(loads).toBe(2)
-    expect(calls).toEqual(['dsh-setup-a'])
-    expect(outcome.results[0]).toMatchObject({ id: 'dsh-setup-a', status: 'unconfirmed' })
+    expect(calls).toEqual(['dsh-studio-a'])
+    expect(outcome.results[0]).toMatchObject({ id: 'dsh-studio-a', status: 'unconfirmed' })
     // The recovered snapshot reports a read-only profile: the matching values
     // must not turn into an unchanged report.
     expect(outcome.results[1]).toEqual({
-      id: 'dsh-setup-b',
+      id: 'dsh-studio-b',
       status: 'rejected',
       classification: 'refused',
       reason: 'the profile is read-only',
@@ -905,7 +905,7 @@ describe('apply-only import', () => {
     const outcome = await importSettings(
       forms,
       [settingsRow()],
-      doc({ 'dsh-setup-worktrees': { count: 1.5 } }),
+      doc({ 'dsh-studio-worktrees': { count: 1.5 } }),
     )
     if (!outcome.ok) throw new Error('unexpected refusal')
     expect(outcome.results[0]).toMatchObject({
@@ -921,7 +921,7 @@ describe('apply-only import', () => {
     const outcome = await importSettings(
       forms,
       [settingsRow()],
-      doc({ 'dsh-setup-worktrees': { count: 7 } }),
+      doc({ 'dsh-studio-worktrees': { count: 7 } }),
     )
     if (!outcome.ok) throw new Error('unexpected refusal')
     expect(outcome.results[0]).toMatchObject({ status: 'rejected', classification: 'conflict' })
@@ -933,7 +933,7 @@ describe('apply-only import', () => {
     const outcome = await importSettings(
       forms,
       [explicit],
-      doc({ 'dsh-setup-worktrees': { count: 3, mode: 'off' } }),
+      doc({ 'dsh-studio-worktrees': { count: 3, mode: 'off' } }),
     )
     if (!outcome.ok) throw new Error('unexpected refusal')
     expect(outcome.results[0]?.status).toBe('applied')
@@ -1102,7 +1102,7 @@ describe('stateful writes', () => {
     const outcome = await importSettings(
       forms,
       [row],
-      JSON.stringify({ version: 1, settings: { 'dsh-setup-worktrees': { count: 3 } } }),
+      JSON.stringify({ version: 1, settings: { 'dsh-studio-worktrees': { count: 3 } } }),
     )
     if (!outcome.ok) throw new Error('unexpected refusal')
     expect(outcome.results[0]?.status).toBe('applied')

@@ -1,5 +1,5 @@
 window.__ModuleLoader__.load({
-  id: "@dsh-setup/plugin-notifications",
+  id: "@dsh-studio/plugin-notifications",
   factory: (require) => {
     var module = { exports: {} };
     var exports = module.exports;
@@ -32,7 +32,7 @@ window.__ModuleLoader__.load({
     module.exports = __toCommonJS(index_exports);
 
     // packages/plugin-notifications/src/client/i18n.ts
-    var NS = "dsh-setup-notifications";
+    var NS = "dsh-studio-notifications";
     var EN = {
       "notice.region": "Notifications",
       "notice.finished": "Turn finished",
@@ -833,7 +833,7 @@ window.__ModuleLoader__.load({
       return typeof window === "undefined" ? void 0 : window;
     }
     function notificationTag(kind, key) {
-      return `dsh-setup-notifications:${kind}:${key}`;
+      return `dsh-studio-notifications:${kind}:${key}`;
     }
     function createRuntime(ctx, options) {
       const t = options.translate;
@@ -1209,7 +1209,7 @@ window.__ModuleLoader__.load({
 
     // packages/plugin-notifications/src/client/index.tsx
     var inject = ["slots", "locale"];
-    var REGISTRATION_ID = "dsh-setup-notifications";
+    var REGISTRATION_ID = "dsh-studio-notifications";
     function apply(ctx) {
       const slots = ctx.get("slots");
       const locale = ctx.get("locale");

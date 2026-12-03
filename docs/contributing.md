@@ -113,7 +113,7 @@ only connects an external MCP server can skip the TypeScript project entirely: k
 `lib/`, `tsconfig.json`, and the Client test. That shape may add a Host module later for an on-demand
 skill; see [plugins.md](plugins.md). Since the `lazy-only-mcp-servers` change, `packages/plugin-serena`
 and `packages/plugin-nuphus-mcp` are the guidance-only variety: one enabled guidance row, no adapter
-row, and the server configured by the setup's `dsh-setup-mcp-lazy` row; a bundle that owns its server
+row, and the server configured by the setup's `dsh-studio-mcp-lazy` row; a bundle that owns its server
 may still declare the adapter row alone or beside its own guidance row.
 
 Checklist:
@@ -145,13 +145,13 @@ Checklist:
 
    ```yaml
    rows:
-     - id: dsh-setup-<slug>
+     - id: dsh-studio-<slug>
    ```
 
    Only `rows` at top level, only `id`/optional `name`/optional `config`/optional `disabled`
    per row. A row marked `disabled: true` is mounted but inactive; a profile patch enables it with
    `disabled: false`. `id` must match
-   `^dsh-setup-[a-z0-9]+(?:-[a-z0-9]+)*$` and be globally unique. Omit `name` — the module specifier
+   `^dsh-studio-[a-z0-9]+(?:-[a-z0-9]+)*$` and be globally unique. Omit `name` — the module specifier
    is derived from the owning package. A row may instead name the approved Harness adapter
    `@deepseek-ai/dsh-mcp-client`, on a configuration-only adapter or beside a code-bearing package's
    own row; generation rejects any other foreign name. The setup's Nuphus and Serena bundles mount
@@ -264,7 +264,7 @@ the hosted-shell desktop case itself, so a stray attempt fails before changing a
 ## Change owner defaults
 
 Edit `packages/setup/defaults.yml`: an entry carries `id` plus `config` and/or `disabled`, and its id
-may target a shipped row or a row the setup inserts (a `dsh-setup-*` id must name an inserted row;
+may target a shipped row or a row the setup inserts (a `dsh-studio-*` id must name an inserted row;
 ids must be unique). A configuration patch **replaces the whole `config` object**, never merges, so
 restate the complete configuration; a setup-row `disabled` is folded into that row's insert entry
 because the Loader ignores a same-layer disable override. Then `pnpm gen`, commit the regenerated
@@ -378,7 +378,7 @@ so a `--no-verify` push is still caught before merge. See
 
 The durable export lives in `packages/plugin-hindsight` (`src/host/export-*.ts`) and runs behind
 the row; it has no model-facing surface. Its defaults are the `export` block in the plugin's
-`cordis.fragment.yml` and the matching `dsh-setup-hindsight` entry in `packages/setup/defaults.yml`:
+`cordis.fragment.yml` and the matching `dsh-studio-hindsight` entry in `packages/setup/defaults.yml`:
 edit both, run `pnpm gen`, commit the regenerated patches/manifests, then `pnpm validate:repo`.
 Validation rejects `export.dir` and `export.remote` in tracked YAML (`validateExportConfig`), because
 the target directory and the private remote are machine-local inputs
@@ -562,11 +562,11 @@ revision it covers: see [Verification cadence](#verification-cadence-and-measure
   the market need no build approval.
 - **`engines.dsh` must equal `dsh.json` -> `enginesDsh` exactly** (not merely cover it); that rule is
   enforced by `validate:repo` for every plugin.
-- **Row ids are global** and match `^dsh-setup-...$`; a `defaults.yml` id may name a setup row only if
+- **Row ids are global** and match `^dsh-studio-...$`; a `defaults.yml` id may name a setup row only if
   that row exists, and ids must be unique. Plugin fragments cannot mount another package's code,
   except the approved `@deepseek-ai/dsh-mcp-client` adapter row, which a code-bearing package may
   declare beside its own. The setup ships no static adapter row: its Nuphus and Serena bundles mount
-  one guidance row each and both servers come from `dsh-setup-mcp-lazy`.
+  one guidance row each and both servers come from `dsh-studio-mcp-lazy`.
 - **A configuration patch replaces the entire `config` object.** Every configuration default must
   restate the full config for its row; a disable default carries no config, and a setup-row disable
   is folded into the row's insert entry.

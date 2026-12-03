@@ -8,7 +8,7 @@ import z from '@deepseek-ai/schemastery';
 import { LaneRootStoreError, laneRootOfChild, laneRootStoreRoot, linkedWorktreeRoot, markLaneRootLive, releaseLaneRoot, releaseLaneRootByChild, reserveLaneRoot, reserveLaneRootWhenFree, } from './lane-roots.js';
 import { forgetRetiredRoot, rememberRetiredRoot, retiredRootOf } from './retired-roots.js';
 /** Cordis plugin name, equal to the package name. */
-export const name = '@dsh-setup/plugin-goal-continuity';
+export const name = '@dsh-studio/plugin-goal-continuity';
 /** Services the supervisor and the checkpoint tool need. */
 export const inject = ['agents', 'goals', 'tools'];
 /** Id of the setup-declared reviewer preset; the composition fragment repeats it. */

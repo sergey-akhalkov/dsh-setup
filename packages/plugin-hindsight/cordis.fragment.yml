@@ -1,4 +1,4 @@
-# Composition fragment for @dsh-setup/plugin-hindsight.
+# Composition fragment for @dsh-studio/plugin-hindsight.
 #
 # One row mounts this package's Host module, which delegates the memory
 # lifecycle to the official Hindsight DSH plugin. The connection defaults are
@@ -7,7 +7,7 @@
 # writes every bank as JSON into a private Git repository; its directory and
 # remote stay in the machine-local `~/.dsh/hindsight-export.json`.
 rows:
-  - id: dsh-setup-hindsight
+  - id: dsh-studio-hindsight
     config:
       serverMode: self-hosted
       apiUrl: http://127.0.0.1:8888

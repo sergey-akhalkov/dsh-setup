@@ -85,7 +85,7 @@ export const BASE = {
 /** One namespace view; tests override the layers they exercise. */
 export function namespaceView(overrides: Partial<NamespaceView> = {}): NamespaceView {
   return {
-    ns: 'dsh-setup-worktrees',
+    ns: 'dsh-studio-worktrees',
     schema: SCHEMA,
     value: VALUE,
     base: BASE,

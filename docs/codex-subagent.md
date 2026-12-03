@@ -66,7 +66,7 @@ neither field, so it stays byte-identical.
 
 Resolution order for every run and for the status tool:
 
-1. `codexPath` from the `dsh-setup-codex-subagent` row config (absolute path,
+1. `codexPath` from the `dsh-studio-codex-subagent` row config (absolute path,
    relative path, or command name).
 2. The bundled `@openai/codex` platform binary
    (`vendor/<target-triple>/bin/codex`).
@@ -97,7 +97,7 @@ profile or `~/.codex`, and `config.toml` stays byte-identical. Codex itself may
 refresh its own auth tokens during a run. To pin a detected CLI:
 
 ```yaml
-- id: dsh-setup-codex-subagent
+- id: dsh-studio-codex-subagent
   config:
     codexPath: <absolute path to a codex executable>
 ```
@@ -237,7 +237,7 @@ The row accepts:
 Example:
 
 ```yaml
-- id: dsh-setup-codex-subagent
+- id: dsh-studio-codex-subagent
   config:
     model: gpt-6.2-astra
     reasoningEffort: xhigh

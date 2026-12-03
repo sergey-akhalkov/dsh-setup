@@ -11,8 +11,8 @@ import { Harness, messageSourceKind } from './harness.js'
 
 describe('verification gate package', () => {
   it('emits the bundle identity and one row', () => {
-    expect(name).toBe('@dsh-setup/plugin-verification-gate')
-    expect(ROW_ID).toBe('dsh-setup-verification-gate')
+    expect(name).toBe('@dsh-studio/plugin-verification-gate')
+    expect(ROW_ID).toBe('dsh-studio-verification-gate')
     expect(inject).toEqual([])
     expect(DEFAULT_MAX_BLOCKS).toBe(8)
   })

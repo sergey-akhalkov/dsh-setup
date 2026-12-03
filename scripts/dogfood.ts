@@ -358,7 +358,7 @@ function main(): number {
       if (liveHashes.patch !== hashFile(patchPath)) throw new Error('cordis.patch.yml changed')
     })
     step('the installed setup version matches this checkout', () => {
-      const installedPath = join(profileDir, 'node_modules', '@dsh-setup', 'setup', 'package.json')
+      const installedPath = join(profileDir, 'node_modules', '@dsh-studio', 'setup', 'package.json')
       if (!existsSync(installedPath)) throw new Error('the installed setup package was not found')
       const installed = readJson<PackageManifest>(installedPath)
       if (installed.version !== setupManifest.version) {

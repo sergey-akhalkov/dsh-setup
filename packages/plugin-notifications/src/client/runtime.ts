@@ -151,7 +151,7 @@ function resolveWindow(options: RuntimeOptions): WindowLike | undefined {
 }
 
 function notificationTag(kind: 'waiting' | 'finished' | 'summary', key: string): string {
-  return `dsh-setup-notifications:${kind}:${key}`
+  return `dsh-studio-notifications:${kind}:${key}`
 }
 
 /** Build the runtime over the Client root context. */

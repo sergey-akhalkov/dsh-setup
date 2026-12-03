@@ -50,9 +50,9 @@ interface ClientContext {
 
 export const inject = ['slots', 'locale']
 
-const NS = 'dsh-setup-admin-indicator'
-const STATUS_PATH = '/plugins/dsh-setup-admin-indicator/status'
-const SHORTCUT_PATH = '/plugins/dsh-setup-admin-indicator/shortcut'
+const NS = 'dsh-studio-admin-indicator'
+const STATUS_PATH = '/plugins/dsh-studio-admin-indicator/status'
+const SHORTCUT_PATH = '/plugins/dsh-studio-admin-indicator/shortcut'
 
 type ActionFetch = (
   input: string,

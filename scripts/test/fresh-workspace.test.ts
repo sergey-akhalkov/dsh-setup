@@ -22,7 +22,7 @@ const repoRoot = fileURLToPath(new URL('../..', import.meta.url))
 describe('fresh-workspace migration', () => {
   let root = ''
   let setup = ''
-  const vendored = (): string => join(setup, 'node_modules', '@dsh-setup', 'plugin-workflows')
+  const vendored = (): string => join(setup, 'node_modules', '@dsh-studio', 'plugin-workflows')
 
   beforeAll(() => {
     root = mkdtempSync(join(tmpdir(), 'dsh-fresh-workspace-'))
@@ -56,7 +56,7 @@ describe('fresh-workspace migration', () => {
     const pluginDefinitionsDir = join(
       setup,
       'node_modules',
-      '@dsh-setup',
+      '@dsh-studio',
       'plugin-openspec',
       'assets',
       'workflows',
@@ -86,7 +86,7 @@ describe('fresh-workspace migration', () => {
     const patch = readFileSync(join(setup, 'cordis.patch.yml'), 'utf8')
     expect(patch).toContain('automation: false')
     expect(patch).toContain('periodic: true')
-    expect(patch).toContain('- id: dsh-setup-verification-gate')
+    expect(patch).toContain('- id: dsh-studio-verification-gate')
     expect(patch.match(/disabled: true/gu)?.length).toBe(2)
     expect(patch).toContain('verify:')
     expect(patch).toContain('maxBlocks: 8')

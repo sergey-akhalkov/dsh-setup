@@ -101,7 +101,7 @@ function measured(
 
 function worktree(overrides: Partial<WorktreeRow> = {}): WorktreeRow {
   return {
-    path: '/repo/dsh-setup/../wt-1',
+    path: '/repo/dsh-studio/../wt-1',
     branch: 'lane-merged',
     head: 'a'.repeat(40),
     primary: false,
@@ -124,7 +124,7 @@ function worktree(overrides: Partial<WorktreeRow> = {}): WorktreeRow {
 
 function primaryRow(size = measured(2 * 1024 * 1024)): WorktreeRow {
   return worktree({
-    path: '/repo/dsh-setup',
+    path: '/repo/dsh-studio',
     branch: 'main',
     primary: true,
     status: 'primary',
@@ -139,7 +139,7 @@ function primaryRow(size = measured(2 * 1024 * 1024)): WorktreeRow {
 
 function reviewRow(): WorktreeRow {
   return worktree({
-    path: '/repo/dsh-setup/../wt-review',
+    path: '/repo/dsh-studio/../wt-review',
     branch: 'lane-review-runtime',
     status: 'stalled',
     reason: '1 commit outside main and 1 uncommitted file',
@@ -156,7 +156,7 @@ function reviewRow(): WorktreeRow {
 
 function lockedRow(): WorktreeRow {
   return worktree({
-    path: '/repo/dsh-setup/../wt-locked',
+    path: '/repo/dsh-studio/../wt-locked',
     branch: 'lane-locked',
     status: 'locked',
     reason: 'locked by Git: in use',
@@ -170,7 +170,7 @@ function lockedRow(): WorktreeRow {
 
 function repo(overrides: Partial<ListResponse['repo']> = {}): ListResponse['repo'] {
   return {
-    primary: '/repo/dsh-setup',
+    primary: '/repo/dsh-studio',
     base: 'main',
     scope: 'managed',
     sweepAt: '04:00',
@@ -191,7 +191,7 @@ function listFixture(): ListResponse {
 function overviewRow(overrides: Partial<WorkspaceRow> = {}): WorkspaceRow {
   return {
     id: 'a1b2c3d4e5f60718',
-    name: 'dsh-setup',
+    name: 'dsh-studio',
     primary: '/repo/main',
     base: 'main',
     current: false,
@@ -485,10 +485,10 @@ describe('current workspace cleanup view', () => {
     const rendered = CurrentView({
       ...viewProps,
       list: listFixture(),
-      selection: ['/repo/dsh-setup/../wt-1'],
+      selection: ['/repo/dsh-studio/../wt-1'],
     })
     const text = textOf(rendered)
-    expect(text).toContain('dsh-setup')
+    expect(text).toContain('dsh-studio')
     expect(text).toContain('hero.linkedSpace')
     expect(text).toContain('hero.safe')
     expect(text).toContain('hero.review')
@@ -536,7 +536,7 @@ describe('current workspace cleanup view', () => {
     const rendered = CurrentView({
       ...viewProps,
       list: listFixture(),
-      selection: ['/repo/dsh-setup/../wt-1'],
+      selection: ['/repo/dsh-studio/../wt-1'],
     })
     expect(textOf(rendered)).toContain('bulk.selected')
     expect(PANEL_CSS).toContain('.dsh-worktrees-hero { flex-direction: column; }')
@@ -561,14 +561,14 @@ describe('workspaces overview', () => {
     })
     const text = textOf(rendered)
     expect(text).toContain('workspaces.summary')
-    expect(text).toContain('dsh-setup')
+    expect(text).toContain('dsh-studio')
     expect(text).toContain('research-site')
     expect(text).toContain('workspaces.current')
     expect(text).toContain('actions.reviewAll')
     expect(text).toContain('workspaces.open')
     expect(text).toContain('workspaces.cleanup')
     expect(text).toContain('actions.rescan')
-    expect(text.indexOf('dsh-setup')).toBeLessThan(text.indexOf('research-site'))
+    expect(text.indexOf('dsh-studio')).toBeLessThan(text.indexOf('research-site'))
     expect(text).not.toContain('segment.report')
   })
 
@@ -576,7 +576,7 @@ describe('workspaces overview', () => {
     const rows: WorkspaceRow[] = Array.from({ length: 10 }, (_, index) =>
       overviewRow({
         id: String(index).padStart(16, '0'),
-        name: index === 0 ? 'dsh-setup' : `project-${String(index)}`,
+        name: index === 0 ? 'dsh-studio' : `project-${String(index)}`,
         current: index === 0,
       }),
     )
@@ -596,7 +596,7 @@ describe('workspaces overview', () => {
       onRescan: () => undefined,
     })
     const text = textOf(rendered)
-    expect(text).toContain('dsh-setup')
+    expect(text).toContain('dsh-studio')
     expect(text).toContain('project-9')
     expect(text).not.toContain('project-8')
     const search = elementsOf(rendered).find((element) => element.type === 'input')
@@ -777,11 +777,11 @@ describe('cleanup preview', () => {
         ...baseProps,
         selected: removableKeys(sources),
         outcomes: [
-          { key: 'a', label: 'lane-merged', workspaceName: 'dsh-setup', status: 'removed' },
+          { key: 'a', label: 'lane-merged', workspaceName: 'dsh-studio', status: 'removed' },
           {
             key: 'b',
             label: 'lane-review-runtime',
-            workspaceName: 'dsh-setup',
+            workspaceName: 'dsh-studio',
             status: 'failed',
             reason: 'the worktree changed after the confirmation',
           },
@@ -912,7 +912,7 @@ describe('review-bound cleanup', () => {
       }),
     )
     expect(text).toContain('cleanup.reviewAllTitle')
-    expect(text).toContain('dsh-setup · ')
+    expect(text).toContain('dsh-studio · ')
     expect(text).toContain('research · ')
   })
 
@@ -926,7 +926,7 @@ describe('review-bound cleanup', () => {
             primaryRow(),
             lockedRow(),
             reviewRow(),
-            worktree({ path: '/repo/dsh-setup/../wt-safe' }),
+            worktree({ path: '/repo/dsh-studio/../wt-safe' }),
           ],
         },
       },
@@ -944,7 +944,7 @@ describe('review-bound cleanup', () => {
     expect(calls).toHaveLength(2)
     expect(batch.outcomes[0]?.reason).toBeDefined()
     expect(batch.outcomes[1]?.reason).toContain('changed')
-    expect(batch.outcomes[2]?.workspaceName).toBe('dsh-setup')
+    expect(batch.outcomes[2]?.workspaceName).toBe('dsh-studio')
   })
 
   it('locks an unverifiable review row and excludes it from select-all', () => {

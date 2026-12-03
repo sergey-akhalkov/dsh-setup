@@ -1,5 +1,5 @@
 /**
- * The one read-only Host route: `GET /api/plugins/dsh-setup-dependencies/list`.
+ * The one read-only Host route: `GET /api/plugins/dsh-studio-dependencies/list`.
  * The first plain read starts the once-per-run check and shares it; later plain
  * reads return the completed snapshot. `?refresh=1` starts exactly one new
  * check and returns its result. A failed check keeps the previous snapshot.
@@ -9,7 +9,7 @@ import type { Inventory, InventoryRow } from './inventory.js';
 import { type PresenceEnvironment } from './presence.js';
 import { CheckBudget, type Fetcher } from './sources.js';
 /** The route the Client registration starts and the page reads. */
-export declare const DEPENDENCIES_ROUTE = "/api/plugins/dsh-setup-dependencies/list";
+export declare const DEPENDENCIES_ROUTE = "/api/plugins/dsh-studio-dependencies/list";
 /** One exact Fetch route of the Host Connection service. */
 export interface FetchRoute {
     readonly path: string;

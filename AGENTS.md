@@ -178,9 +178,9 @@ local reproduction: [docs/contributing.md](docs/contributing.md#ci-gate-what-blo
 - **`engines.dsh` must be byte-identical to `dsh.json` -> `enginesDsh`**, and `install.ps1`'s
   `$DshEngineRange` plus both bundle lists stay in sync with `dsh.json`; `validate:repo` enforces it.
   The engines range is the installer's only version allowlist.
-- **Row ids are global**, match `^dsh-setup-...$`, and are unique. A fragment mounts only its own
+- **Row ids are global**, match `^dsh-studio-...$`, and are unique. A fragment mounts only its own
   package's code, except the approved `@deepseek-ai/dsh-mcp-client` adapter row; Nuphus and Serena
-  are guidance-only and both servers come from `dsh-setup-mcp-lazy`.
+  are guidance-only and both servers come from `dsh-studio-mcp-lazy`.
 - **A configuration patch replaces the entire `config` object** (including `defaults.yml` entries); a
   setup-row disable is folded into the row's insert entry.
 - **The setup bundle stays pure**: no shipped-bundle selections and no duplicated rows;

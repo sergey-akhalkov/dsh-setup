@@ -292,7 +292,7 @@ import {
 import { attributedChangeNames } from './write-attribution.js'
 
 /** Workflows: a read-only Host recorder and the Workflows conversation view. */
-export const name = '@dsh-setup/plugin-workflows'
+export const name = '@dsh-studio/plugin-workflows'
 
 /**
  * Host services the recorder needs. A host without them stays inert instead of
@@ -11954,7 +11954,7 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
     ctx.effect(
       () =>
         commandsService.register({
-          definitionId: '@dsh-setup/plugin-workflows/workflows',
+          definitionId: '@dsh-studio/plugin-workflows/workflows',
           name: 'workflows',
           description:
             'Open the Workflows view, run/resume a workflow, install a definition after confirmation, adopt an existing change, or print a bounded status.',

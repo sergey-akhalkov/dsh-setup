@@ -92,7 +92,7 @@ function withoutProfileEnv(): NodeJS.ProcessEnv {
 describe('huashu-design English catalog adapter', () => {
   it('exports the package identity and the single injected service', async () => {
     const plugin = await loadPlugin()
-    expect(plugin.name).toBe('@dsh-setup/plugin-huashu-design')
+    expect(plugin.name).toBe('@dsh-studio/plugin-huashu-design')
     expect(plugin.inject).toEqual(['skills'])
   })
 
@@ -139,7 +139,7 @@ describe('huashu-design English catalog adapter', () => {
       name: 'huashu-design',
       description: plugin.DESCRIPTION,
       invocation: { modelInvocable: true, userInvocable: true },
-      provider: 'dsh-setup-huashu-design',
+      provider: 'dsh-studio-huashu-design',
       source: 'bundled',
     })
     // A user skill ranks 500, the upstream bundled root ranks 600.

@@ -105,7 +105,7 @@ afterEach(() => {
 describe('ponytail plugin', () => {
   it('exports the package identity and both injected services', async () => {
     const plugin = await loadPlugin()
-    expect(plugin.name).toBe('@dsh-setup/plugin-ponytail')
+    expect(plugin.name).toBe('@dsh-studio/plugin-ponytail')
     expect(plugin.inject).toEqual(['skills', 'systemPrompt'])
   })
 
@@ -116,7 +116,7 @@ describe('ponytail plugin', () => {
 
     expect(providers).toHaveLength(1)
     const provider = providers[0]
-    expect(provider?.name).toBe('dsh-setup-ponytail')
+    expect(provider?.name).toBe('dsh-studio-ponytail')
     const candidates = await provider?.list()
     expect(candidates).toHaveLength(1)
     const candidate = candidates?.[0]
@@ -124,7 +124,7 @@ describe('ponytail plugin', () => {
       name: 'ponytail',
       description: lock.skill.description,
       invocation: { modelInvocable: true, userInvocable: true },
-      provider: 'dsh-setup-ponytail',
+      provider: 'dsh-studio-ponytail',
       source: 'bundled',
       rank: 600,
       resourceBase: { kind: 'directory' },
@@ -140,7 +140,7 @@ describe('ponytail plugin', () => {
 
     expect(sections).toHaveLength(1)
     const section = sections[0]
-    expect(section?.name).toBe('dsh-setup:ponytail')
+    expect(section?.name).toBe('dsh-studio:ponytail')
     expect(section?.order).toBe(100)
     expect(section?.interpolate).toBe(false)
     expect(section?.text.startsWith(rulesAsset)).toBe(true)

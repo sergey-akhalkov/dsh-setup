@@ -2,7 +2,7 @@ import { valid } from 'semver'
 
 /** The official Hindsight DSH package and the setup wrapper that mounts it. */
 export const HINDSIGHT_PACKAGE = '@vectorize-io/hindsight-coding-agents'
-export const HINDSIGHT_PLUGIN_PACKAGE = '@dsh-setup/plugin-hindsight'
+export const HINDSIGHT_PLUGIN_PACKAGE = '@dsh-studio/plugin-hindsight'
 
 /**
  * Check the three declarations of the pinned Hindsight runtime dependency.

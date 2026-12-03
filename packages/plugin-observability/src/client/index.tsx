@@ -64,10 +64,10 @@ interface ClientContext {
 
 export const inject = ['slots', 'locale']
 
-const NS = 'dsh-setup-observability'
+const NS = 'dsh-studio-observability'
 
 /** Read-only report route served by the Host half. */
-export const REPORT_PATH = '/plugins/dsh-setup-observability/report'
+export const REPORT_PATH = '/plugins/dsh-studio-observability/report'
 
 /** Focus target of the revealed failure list. */
 export const FAILURE_SECTION_ID = 'dsh-obs-failures'
