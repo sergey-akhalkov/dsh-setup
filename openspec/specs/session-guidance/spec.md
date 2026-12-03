@@ -74,7 +74,7 @@ bundle MUST NOT place skill files outside the bundle.
 ### Requirement: Independent domain packs
 
 A domain skill bundle MUST be usable on its own: composing or loading it SHALL NOT require another
-`@dsh-setup` bundle, a shared runtime module, or a row contributed by a sibling bundle.
+`@dsh-studio` bundle, a shared runtime module, or a row contributed by a sibling bundle.
 
 #### Scenario: Standalone install
 
@@ -197,7 +197,7 @@ rtk SHALL remain an external, user-installed CLI. The bundle MUST NOT install, v
 
 ### Requirement: RTK guidance boundary
 
-The RTK bundle MUST change agent guidance only: it MUST NOT patch the shell service, rewrite tool arguments, filter or replace tool results, or register a post-execute hook. It MUST remain installable without any sibling `@dsh-setup` bundle, and its always-on rule MUST name a plain-language phrase that suspends only that rule for the rest of the session.
+The RTK bundle MUST change agent guidance only: it MUST NOT patch the shell service, rewrite tool arguments, filter or replace tool results, or register a post-execute hook. It MUST remain installable without any sibling `@dsh-studio` bundle, and its always-on rule MUST name a plain-language phrase that suspends only that rule for the rest of the session.
 
 #### Scenario: No interception
 
@@ -207,7 +207,7 @@ The RTK bundle MUST change agent guidance only: it MUST NOT patch the shell serv
 #### Scenario: Standalone install
 
 - **WHEN** only the RTK bundle is installed
-- **THEN** its skill lists and loads and its own checks pass, without requiring any other `@dsh-setup` bundle
+- **THEN** its skill lists and loads and its own checks pass, without requiring any other `@dsh-studio` bundle
 
 #### Scenario: Suspension
 
@@ -841,10 +841,14 @@ The always-on working contract SHALL state that a question is not a way to end a
 ### Requirement: Configurable question wait
 
 The setup SHALL ship a Host bundle that makes the question foreground wait configurable through a
-watched profile settings file: `timed` (default on) and `timeout` in seconds (default 300). On
-activation and on every save of that file it SHALL derive the `tool-ask-user` row from the installed
-declaration, never from its own persisted row, and SHALL leave a preset with a different profile
-override untouched. A saved value SHALL apply to the next session without a restart.
+watched profile settings file: `timed` (default on) and `timeout` in seconds (default 300). The
+watched file SHALL keep the name `.dsh-setup-question-timeout.json` after the identity change, so an
+installation upgraded from the legacy identity keeps the owner's values and the records that
+authorize rewriting derived presets; the filename is persisted-state compatibility, not a package
+identity. On activation and on every save of that file it SHALL derive the `tool-ask-user` row from
+the installed declaration, never from its own persisted row, and SHALL leave a preset with a
+different profile override untouched. A saved value SHALL apply to the next session without a
+restart.
 
 #### Scenario: Fresh installation
 
@@ -860,6 +864,16 @@ override untouched. A saved value SHALL apply to the next session without a rest
 
 - **WHEN** `timed` is false
 - **THEN** the shipped row is restored and a new session blocks on the question as before
+
+#### Scenario: Upgrade keeps the watched file
+
+- **WHEN** a legacy 1.x profile with a custom `timeout` and already-managed preset records is upgraded to the new setup
+- **THEN** the same settings file is read, no default file is created, and an already-managed preset override is still recognized as owned
+
+#### Scenario: Later edit still applies
+
+- **WHEN** the owner changes the timeout after the upgrade
+- **THEN** the derived row re-commits and the next session uses the new value without a Harness restart
 
 ### Requirement: Configuration over hard-coded knobs
 

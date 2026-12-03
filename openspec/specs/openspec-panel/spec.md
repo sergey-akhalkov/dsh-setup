@@ -318,7 +318,7 @@ statement MUST stay consistent with the content it shows.
 
 ### Requirement: Bundle integration
 
-The panel SHALL ship inside the existing `@dsh-setup/plugin-openspec` package and its single bundle
+The panel SHALL ship inside the existing `@dsh-studio/plugin-openspec` package and its single bundle
 row, with no new package, row, market entry, install script, or runtime dependency. The DSH client
 component library MUST be consumed as a host-provided external module. Generated setup files MUST carry
 the panel, and browsing MUST add no prompt text or model tokens.

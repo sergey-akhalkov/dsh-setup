@@ -122,7 +122,7 @@ login step, the cost, the provider names, and the MIT attribution.
 #### Scenario: Setup delivery
 
 - **WHEN** the setup is generated and installed
-- **THEN** it declares and vendors the fork, mounts `dsh-setup-codex-subagent` once, and installs the Codex dependency
+- **THEN** it declares and vendors the fork, mounts `dsh-studio-codex-subagent` once, and installs the Codex dependency
 
 #### Scenario: Removal
 

@@ -327,12 +327,13 @@ refactor artifacts and the digest before scoring candidates.
 ### Requirement: Portability and safety
 
 The method SHALL discover the host project's stack, commands, test tooling, environments, and review
-policy before acting, and MUST NOT assume dsh-setup paths. It MUST NOT run destructive actions against
-production data or the live Harness profile and MUST stop when a safe environment cannot be established.
+policy before acting, and MUST NOT assume `dsh-studio` paths. It MUST NOT run destructive actions
+against production data or the live Harness profile and MUST stop when a safe environment cannot be
+established.
 
 #### Scenario: Other project
 
-- **WHEN** the method runs in a project without dsh-setup paths
+- **WHEN** the method runs in a project without `dsh-studio` paths
 - **THEN** it discovers commands and oracles from that project's files and tools
 
 #### Scenario: Unsafe environment

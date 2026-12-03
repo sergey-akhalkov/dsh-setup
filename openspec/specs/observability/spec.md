@@ -535,7 +535,7 @@ complete, MUST NOT be reported as failing.
 
 #### Scenario: Section mounted
 
-- **WHEN** a guidance row declares the section `dsh-setup:ponytail` and the assembled prompt contains it
+- **WHEN** a guidance row declares the section `dsh-studio:ponytail` and the assembled prompt contains it
 - **THEN** the row reports mounted
 
 #### Scenario: Section absent

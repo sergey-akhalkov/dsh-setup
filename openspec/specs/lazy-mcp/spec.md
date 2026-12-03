@@ -159,7 +159,7 @@ enabled row that is still initializing, failed, or retrying counts as a conflict
 
 ### Requirement: Shipped lazy MCP servers
 
-The setup bundle SHALL configure `nuphus-mcp` and `serena` as the `dsh-setup-mcp-lazy` servers,
+The setup bundle SHALL configure `nuphus-mcp` and `serena` as the `dsh-studio-mcp-lazy` servers,
 carrying each server's command, arguments (including `--confirm-write` for Nuphus), working directory
 and tool-call timeout. It MUST NOT mount a static `@deepseek-ai/dsh-mcp-client` row for either server.
 The Nuphus and Serena guidance bundles SHALL ship only their enabled guidance row and state that the

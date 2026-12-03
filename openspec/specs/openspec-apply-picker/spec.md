@@ -177,7 +177,7 @@ MUST keep all six skills cataloged and loadable and MUST NOT fail because the pi
 
 ### Requirement: Bundle integration
 
-The picker SHALL ship inside the existing `@dsh-setup/plugin-openspec` package and its one bundle row,
+The picker SHALL ship inside the existing `@dsh-studio/plugin-openspec` package and its one bundle row,
 with no new bundle row, package, market entry, install script, or dependency. The generated setup tree
 MUST carry the client entry, and picker browsing MUST add no prompt text or model tokens.
 

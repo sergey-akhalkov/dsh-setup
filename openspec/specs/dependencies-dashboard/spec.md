@@ -491,7 +491,7 @@ start, or from the host at boot.
 #### Scenario: Registered route
 
 - **WHEN** the Host plugin applies in a Web host with the fetch registry
-- **THEN** it contributes exactly the `GET /api/plugins/dsh-setup-dependencies/list` route, and both a plain read and an explicit refresh are served through that registered handler
+- **THEN** it contributes exactly the `GET /api/plugins/dsh-studio-dependencies/list` route, and both a plain read and an explicit refresh are served through that registered handler
 
 ### Requirement: Bounded check requests
 

@@ -4,13 +4,14 @@
 Gives the setup's plugin rows one in-app settings surface with live editing and a git-trackable export of their visible values.
 
 ## Requirements
+
 ### Requirement: Settings section for setup rows
 
-The Harness SHALL present a `DSH setup` section in Settings that lists every active profile row whose id starts with `dsh-setup-` and whose configuration the settings mirror exposes. Rows that declare at least one editable field appear under `Live settings`; every other exposed setup row appears under `Managed in the profile file`. The section MUST NOT list rows outside that id prefix.
+The Harness SHALL present a `DSH setup` section in Settings that lists every active profile row whose id starts with `dsh-studio-` and whose configuration the settings mirror exposes. Rows that declare at least one editable field appear under `Live settings`; every other exposed setup row appears under `Managed in the profile file`. The section MUST NOT list rows outside that id prefix.
 
 #### Scenario: Editable setup rows are listed
 
-- **WHEN** the profile has active `dsh-setup-*` rows that declare editable fields
+- **WHEN** the profile has active `dsh-studio-*` rows that declare editable fields
 - **THEN** the Live settings group lists each one by display name and row id, with an `Editable` status chip, a marker when a field carries an explicit value in the profile, and its fields as labeled controls
 
 #### Scenario: Hidden schema root exposes no child
@@ -26,7 +27,7 @@ The Harness SHALL present a `DSH setup` section in Settings that lists every act
 
 #### Scenario: Foreign rows are omitted
 
-- **WHEN** an active row outside the `dsh-setup-` prefix declares editable fields
+- **WHEN** an active row outside the `dsh-studio-` prefix declares editable fields
 - **THEN** the section does not list it
 
 ### Requirement: Page anatomy and visible states
@@ -61,7 +62,6 @@ The section SHALL present one page title row (`DSH setup`, a one-line descriptio
 
 - **WHEN** a field write is refused because another writer advanced the row
 - **THEN** the card shows the conflict sentence, the page refreshes the mirror, and the card shows the current values so the user can re-edit
-
 
 ### Requirement: Live editing without reload
 
@@ -363,9 +363,9 @@ The section SHALL state which configuration stays in the profile layer and SHALL
 
 ### Requirement: Setup scope isolation
 
-The page MUST read, export, and write only rows whose id starts with `dsh-setup-`. No other row's configuration may be listed, exported, or written by the page.
+The page MUST read, export, and write only rows whose id starts with `dsh-studio-`. No other row's configuration may be listed, exported, or written by the page.
 
 #### Scenario: Foreign rows are never read or written
 
-- **WHEN** the user saves a form or imports a document naming an id outside the `dsh-setup-` prefix
+- **WHEN** the user saves a form or imports a document naming an id outside the `dsh-studio-` prefix
 - **THEN** no foreign row controller is read or written: the id is classified from the profile snapshot alone, and no value is written

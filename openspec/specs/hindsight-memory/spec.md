@@ -227,11 +227,11 @@ The integration SHALL reuse the official plugin's lifecycle, native tools, and c
 
 ### Requirement: Opt-out and rollback
 
-Disabling the `dsh-setup-hindsight` row SHALL remove the Hindsight tools, injection, and retention while leaving every other setup row effective. The companion skill file under `~/.agents/skills/hindsight-coding-agent` is owned by the upstream plugin and MAY remain on disk; the documentation SHALL name that persistence, the manual deletion, and the upstream `disabled` switch. Re-enabling SHALL require a full Harness restart.
+Disabling the `dsh-studio-hindsight` row SHALL remove the Hindsight tools, injection, and retention while leaving every other setup row effective. The companion skill file under `~/.agents/skills/hindsight-coding-agent` is owned by the upstream plugin and MAY remain on disk; the documentation SHALL name that persistence, the manual deletion, and the upstream `disabled` switch. Re-enabling SHALL require a full Harness restart.
 
 #### Scenario: Row disabled
 
-- **WHEN** the profile disables the `dsh-setup-hindsight` row
+- **WHEN** the profile disables the `dsh-studio-hindsight` row
 - **THEN** the agent has no `hindsight_*` tools, no memory injection, and no retention, and other setup rows still compose
 
 #### Scenario: Companion skill persistence
@@ -289,7 +289,7 @@ The setup SHALL depend on one exact Hindsight package version. Updating that ver
 
 ### Requirement: Default-on durable export
 
-The `dsh-setup-hindsight` row SHALL default `export.enabled` to true and expose the target directory, interval, auto-commit, auto-push, history, and attachment settings. Disabling export MUST stop all Git activity without affecting memory. The target directory MUST default outside the DSH home.
+The `dsh-studio-hindsight` row SHALL default `export.enabled` to true and expose the target directory, interval, auto-commit, auto-push, history, and attachment settings. Disabling export MUST stop all Git activity without affecting memory. The target directory MUST default outside the DSH home.
 
 #### Scenario: Default configuration
 
