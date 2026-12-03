@@ -117,7 +117,9 @@ predicate listed above; the concrete repros are recorded here so the design pass
   watchdog tick.
 - A failed goal block deletes the unverified recovery claim, so the next restart re-arms.
 - A failed claim or withholding read is treated as absent, letting recovery extend and resume.
-- Restart for a cleared goal sends the replacement goal to recoveryFailure.
+- ~~Restart for a cleared goal sends the replacement goal to recoveryFailure~~ FIXED in 117877f9:
+  claims for cleared/replaced goals are retired at the clear/create handlers, the restart reconcile, the
+  armed branch, restartAllowsResume, and before recoveryFailure; same-id mismatches still fail loudly.
 
 Latest section-2 round: the same seventeen findings at digest d2a26af7, byte-identical tree; the fixes stay inside the consolidated design pass above.
 
