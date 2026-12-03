@@ -93,8 +93,9 @@ predicate listed above; the concrete repros are recorded here so the design pass
   restoreConsumed/runRecovery/extendToCapacity/roundLimitClaimAllows/reconcile withhold with a named
   fault instead of substituting zeros; direct-input release of the write-hold remains a separate
   backlog item.
-- A paid legacy extension is charged twice across the crash window, and an owner resume leaves the
-  next guard follow-up disarmed because the policy hold survives it.
+- ~~Paid legacy extension charged twice~~ FIXED in 14ce9df: an identity-only extension journal is treated
+  as ambiguous and stops visibly (no reuse, no recharge, both records preserved); the refund path now
+  keeps the journal when the refund write fails. The owner-resume guard-follow-up item stays open.
 
 ### Additional section-3 repros (2026-12-03)
 
