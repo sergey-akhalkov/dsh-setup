@@ -306,26 +306,17 @@ export class Outbox {
       readonly maxChars?: number
       readonly force?: boolean
       readonly format?: 'html'
-      /** The text is already Telegram HTML (a carried part), not Markdown source. */
-      readonly html?: boolean
       readonly single?: boolean
       readonly shouldRun?: () => boolean
       readonly onRepairedThread?: (threadId: number) => void
     } = {},
   ): Promise<number> {
-    const parseHtml = options.format === 'html' || options.html === true
+    const parseHtml = options.format === 'html'
     const maxChars = options.maxChars ?? 3500
     let prepared: string[]
     if (options.single === true) {
-      let one: string
-      if (options.html === true) {
-        one = trimFormattedHtml(text, maxChars, TRIM_MARKER)
-      } else {
-        one = this.prepare(text, maxChars, parseHtml)
-      }
+      const one = this.prepare(text, maxChars, parseHtml)
       prepared = one === '' ? [] : [one]
-    } else if (options.html === true) {
-      prepared = splitFormattedHtml(text, maxChars)
     } else {
       prepared = this.prepareParts(text, maxChars, parseHtml)
     }
@@ -390,7 +381,16 @@ export class Outbox {
             }
             throw error
           }
-          if (sent === undefined) return delivered
+          if (sent === undefined) {
+            // The live resolver cancelled the remaining send (an inactive or archived
+            // mapping); an accepted prefix stands and only its count is reported.
+            if (delivered > 0) {
+              this.onWarning?.(
+                `message delivery stopped after ${String(delivered)} accepted part(s): the topic mapping is no longer active`,
+              )
+            }
+            return delivered
+          }
           delivered += 1
         }
         return delivered

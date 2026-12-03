@@ -132,8 +132,6 @@ export declare class Outbox {
         readonly maxChars?: number;
         readonly force?: boolean;
         readonly format?: 'html';
-        /** The text is already Telegram HTML (a carried part), not Markdown source. */
-        readonly html?: boolean;
         readonly single?: boolean;
         readonly shouldRun?: () => boolean;
         readonly onRepairedThread?: (threadId: number) => void;

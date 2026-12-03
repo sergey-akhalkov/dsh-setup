@@ -3279,11 +3279,11 @@ describe('topic creation and marker regressions', () => {
     expect(edits).toBe(1)
   })
 
-  it('retains every undelivered part after a definitive rejection', async () => {
+  it('treats a streamed partial delivery as terminal without replaying its suffix', async () => {
     const harness = createHarness({ maxTextChars: 5 })
     const session = harness.sessions.add(new FakeSession('session-a'))
-    harness.titles.titles.set('session-a', 'Suffix')
-    await harness.topics.ensure('session-a', 'Suffix')
+    harness.titles.titles.set('session-a', 'Streamed suffix')
+    await harness.topics.ensure('session-a', 'Streamed suffix')
     const original = harness.telegram.sendMessage.bind(harness.telegram)
     let sends = 0
     harness.telegram.sendMessage = (...args) => {
@@ -3292,14 +3292,72 @@ describe('topic creation and marker regressions', () => {
         ? Promise.reject(new TelegramError('bad-request', 'Bad Request: rejected'))
         : original(...args)
     }
-    session.push(turnEnd(1))
-    harness.observer.observe(session, turnEnd(1))
+    const message = assistant(1, 's'.repeat(12))
+    session.push(turnStart(1), message)
+    harness.observer.observe(session, turnStart(1))
+    harness.observer.observe(session, message)
+    await harness.observer.idle()
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    await harness.outbox.idle()
+    expect(harness.telegram.sent.map((sent) => sent.text)).toEqual(['sssss'])
+    expect(harness.warnings.some((line) => line.includes('1 accepted part'))).toBe(true)
+    // A later drain must not replay the suffix the definitive rejection carried.
+    harness.observer.flushCompletion('session-a')
     await harness.observer.idle()
     await harness.outbox.idle()
-    const expected = '(the turn completed without assistant text)'
-    const texts = harness.telegram.sent.map((message) => message.text)
-    expect(texts.join('')).toBe(expected)
-    expect(texts.every((text) => [...text].length <= 5)).toBe(true)
+    expect(harness.telegram.sent).toHaveLength(1)
+  })
+
+  it('treats a direct partial completion as terminal without replaying its suffix', async () => {
+    const harness = createHarness({ maxTextChars: 5 })
+    const session = harness.sessions.add(new FakeSession('session-a'))
+    harness.titles.titles.set('session-a', 'Direct suffix')
+    await harness.topics.ensure('session-a', 'Direct suffix')
+    const original = harness.telegram.sendMessage.bind(harness.telegram)
+    let sends = 0
+    harness.telegram.sendMessage = (...args) => {
+      sends += 1
+      return sends === 2
+        ? Promise.reject(new TelegramError('bad-request', 'Bad Request: rejected'))
+        : original(...args)
+    }
+    session.push(turnStart(1), assistant(1, 'd'.repeat(12)), turnEnd(1))
+    // Observe only the end: the final text is completed, not streamed.
+    harness.observer.observe(session, turnEnd(1))
+    await harness.observer.idle()
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    await harness.outbox.idle()
+    expect(harness.telegram.sent.map((sent) => sent.text)).toEqual(['ddddd'])
+    expect(harness.warnings.some((line) => line.includes('1 accepted part'))).toBe(true)
+    harness.observer.flushCompletion('session-a')
+    await harness.observer.idle()
+    await harness.outbox.idle()
+    expect(harness.telegram.sent).toHaveLength(1)
+  })
+
+  it('treats a retained partial completion as terminal when its drain stops', async () => {
+    const harness = createHarness({ maxTextChars: 5 })
+    const session = harness.sessions.add(new FakeSession('session-a'))
+    harness.titles.titles.set('session-a', 'Retained suffix')
+    const original = harness.telegram.sendMessage.bind(harness.telegram)
+    let sends = 0
+    harness.telegram.sendMessage = (...args) => {
+      sends += 1
+      return sends === 2
+        ? Promise.reject(new TelegramError('bad-request', 'Bad Request: rejected'))
+        : original(...args)
+    }
+    session.push(turnStart(1), assistant(1, 'r'.repeat(12)), turnEnd(1))
+    // No topic exists yet: the completion is retained, then drained after creation.
+    harness.observer.observe(session, turnEnd(1))
+    await waitFor(() => harness.warnings.some((line) => line.includes('1 accepted part')))
+    await harness.outbox.idle()
+    expect(harness.telegram.sent.map((sent) => sent.text)).toEqual(['rrrrr'])
+    // The retained drain must not replay the undelivered suffix on reactivation.
+    harness.observer.flushCompletion('session-a')
+    await harness.observer.idle()
+    await harness.outbox.idle()
+    expect(harness.telegram.sent).toHaveLength(1)
   })
 
   it('marks a second missing replacement failed instead of creating a third topic', async () => {

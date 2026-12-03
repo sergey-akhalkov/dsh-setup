@@ -134,6 +134,27 @@ describe('Telegram assistant formatting', () => {
     )
   })
 
+  it('skips a whitespace-only inline-code part in the fast path and a split', () => {
+    expect(splitFormattedHtml('<code>   </code>', 50)).toEqual([])
+    const html = `<b>${'a'.repeat(40)}</b>\n\n<code>${' '.repeat(45)}</code>\n\n<b>${'b'.repeat(40)}</b>`
+    const parts = splitFormattedHtml(html, 50)
+    expect(parts.filter((part) => stripTelegramHtml(part).trim() === '')).toEqual([])
+    expect(parts.map((part) => stripTelegramHtml(part).replace(/\s/g, '')).join('')).toBe(
+      'a'.repeat(40) + 'b'.repeat(40),
+    )
+  })
+
+  it('counts tags zero and escaped entities by their decoded UTF-16 width', () => {
+    const escaped = '&amp;'.repeat(4096)
+    expect(splitFormattedHtml(escaped, 4096)).toEqual([escaped])
+    const tagged = `<b>${escaped}</b>`
+    expect(splitFormattedHtml(tagged, 4096)).toEqual([tagged])
+    const over = splitFormattedHtml(`<b>${'&amp;'.repeat(4097)}</b>`, 4095)
+    expect(over).toHaveLength(2)
+    expect(stripTelegramHtml(over[0] ?? '')).toBe('&'.repeat(4095))
+    expect(stripTelegramHtml(over[1] ?? '')).toBe('&&')
+  })
+
   it('measures the configured budget in code points with a separate UTF-16 ceiling', () => {
     expect(splitPlainText('😀😀', 1)).toEqual(['😀', '😀'])
     expect(splitPlainText('😀😀😀', 2)).toEqual(['😀😀', '😀'])

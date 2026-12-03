@@ -3,12 +3,12 @@
 ## Context
 
 `add-telegram-bridge` archives before this change, so its `telegram-bridge` spec is the base and this
-delta MODIFIES its "Completion and error notifications" requirement. The bridge observes
-`session/event` and reacts to `turn/start`, `step/start`, and `turn/end`; the turn-end path reads the
-last assistant text from `session.snapshotEvents()` and sends one completion. DSH emits one
-`assistant/message` event per completed assistant message with `{ turn, step, message: { id,
-content } }`, and the content blocks include text, reasoning, and tool calls. Events are live-only:
-restoring a stored session does not replay `session/event`.
+delta MODIFIES its "Completion and error notifications" and "Rate-limited delivery" requirements.
+The bridge observes `session/event` and reacts to `turn/start`, `step/start`, and `turn/end`; the
+turn-end path reads the last assistant text from `session.snapshotEvents()` and sends one completion.
+DSH emits one `assistant/message` event per completed assistant message with `{ turn, step, message:
+{ id, content } }`, and the content blocks include text, reasoning, and tool calls. Events are
+live-only: restoring a stored session does not replay `session/event`.
 
 ## Goals / Non-Goals
 

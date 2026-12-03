@@ -10,10 +10,10 @@ with a topic per session.
 ### Requirement: Assistant text streaming
 
 For a root session, every `assistant/message` event with string text blocks SHALL forward their
-joined, trimmed text as one new message in the session's topic while the turn runs. Each assistant
-message MUST be forwarded at most once, identified by its message identity; an ID-less event uses its
-sequence in a distinct namespace. Tool-call, tool-result, command, and reasoning content MUST NOT be
-forwarded.
+joined text in the session's topic while the turn runs, as one or more ordered messages when it
+exceeds the per-part budget. Each assistant message MUST be forwarded at most once, identified by its
+message identity; an ID-less event uses its sequence in a distinct namespace. Tool-call, tool-result,
+command, and reasoning content MUST NOT be forwarded.
 
 #### Scenario: Each assistant message is forwarded once
 
@@ -23,7 +23,7 @@ forwarded.
 #### Scenario: Duplicate event is ignored
 
 - **WHEN** the same assistant message event is observed twice
-- **THEN** one Telegram message is sent for that message
+- **THEN** its ordered message(s) are sent once for that identity
 
 #### Scenario: Repeated identity before turn end is not re-sent
 
@@ -33,7 +33,7 @@ forwarded.
 #### Scenario: Tool and reasoning payloads stay private
 
 - **WHEN** an assistant message contains text, a tool call, reasoning, and more text
-- **THEN** one message carries the two text blocks in order and no tool or reasoning payload
+- **THEN** the two text blocks arrive in order and no tool or reasoning payload is sent
 
 #### Scenario: Identity namespaces do not collide
 
@@ -68,8 +68,8 @@ forwarded.
 
 ### Requirement: Streaming delivery limits
 
-A streamed message SHALL use the audience gate and SHALL consume one message from the group rate
-budget. Forwarding SHALL start when the assistant event arrives, not when the turn ends, and SHALL be
+A streamed message SHALL use the audience gate and SHALL consume one rate-budget slot per ordered
+part. Forwarding SHALL start when the assistant event arrives, not when the turn ends, and SHALL be
 delivered as group slots allow. A parse-entities plain-text fallback SHALL reserve its own group slot.
 A send and each retry MUST resolve an active, unarchived mapping; an ineligible mapping cancels the
 send instead of falling back to the General topic.
@@ -289,16 +289,16 @@ behavior.
 
 A split delivery SHALL report one of three outcomes. **Complete** means every part was accepted and
 nothing is retained. **Partial** means a prefix was accepted and a later part failed: the accepted
-prefix MUST NOT replay, a terminal definitive rejection SHALL retain only the undelivered suffix and
-warn about the accepted count, and an unknown outcome MUST report the accepted prefix only. **Zero**
-means no part was accepted; the completion MAY be retained once while the topic is not active, and a
-suspension refusal MUST NOT retain or replay anything.
+prefix MUST NOT replay, and a terminal definitive rejection SHALL warn about the accepted count and
+MUST NOT retain or replay the undelivered suffix; an unknown outcome MUST report the accepted prefix
+only. **Zero** means no part was accepted; the completion MAY be retained once while the topic is not
+active, and a suspension refusal MUST NOT retain or replay anything.
 
-#### Scenario: Partial delivery retains only the suffix
+#### Scenario: Partial delivery is terminal
 
 - **WHEN** part one is accepted and part two is definitively rejected
-- **THEN** the undelivered suffix is retained for that turn, one warning names the accepted count, and
-  the completion never resends part one
+- **THEN** the undelivered suffix is not retained or replayed, one warning names the accepted count,
+  and a later activation sends nothing more
 
 #### Scenario: Unknown outcome reports the prefix only
 
@@ -519,6 +519,24 @@ follow the currently open turn.
   completion resend nothing
 
 ## MODIFIED Requirements
+
+### Requirement: Rate-limited delivery
+
+Every send and edit SHALL share a group-wide budget that respects Telegram's group limit of about
+twenty messages per minute and its short-term per-chat spacing, honoring `retry_after`. One
+assistant identity over the configured cap SHALL be delivered as one or more ordered messages, one
+rate-budget slot per part, and ordinary text MUST NOT carry the trim marker; only a single-message
+edit, approval, question, or notice that cannot be split keeps the bounded trim behavior.
+
+#### Scenario: Sustained burst stays within the group limit
+
+- **WHEN** many completions arrive across topics in one minute
+- **THEN** the queue spreads them within the group budget
+
+#### Scenario: 429 is honored
+
+- **WHEN** Telegram answers with a retry delay
+- **THEN** the queue waits before the next send
 
 ### Requirement: Completion and error notifications
 

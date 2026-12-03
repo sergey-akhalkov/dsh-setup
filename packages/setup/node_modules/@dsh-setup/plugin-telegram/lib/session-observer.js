@@ -236,32 +236,15 @@ export class SessionObserver {
                     sent = await this.options.outbox.sendResolved(() => this.options.topics.currentThreadId(sessionId), attempted.text, {
                         maxChars: this.options.maxTextChars,
                         ...(attempted.format ? { format: 'html' } : {}),
-                        ...(attempted.preparedHtml === true ? { html: true } : {}),
                         ...(attempted.single ? { single: true } : {}),
                     });
                 }
                 catch (error) {
                     if (error instanceof PartialSendError) {
-                        // A definitive rejection carries every undelivered part in order; the
-                        // accepted prefix is never replayed, even when the code is deferred.
-                        const next = error.remaining.join('');
-                        if (next === '') {
-                            this.removeRetained(queue, attempted);
-                            continue;
-                        }
-                        // Replace the exact attempted entry; a same-turn replacement queued
-                        // while the send was awaited must keep its own text.
-                        const at = queue.indexOf(attempted);
-                        if (at >= 0) {
-                            queue[at] = {
-                                turn: attempted.turn,
-                                text: next,
-                                format: false,
-                                single: attempted.single,
-                                preparedHtml: true,
-                            };
-                        }
-                        return;
+                        // An accepted prefix is terminal: the outbox already warned with its
+                        // accepted count, and the undelivered suffix is never retained or replayed.
+                        this.removeRetained(queue, attempted);
+                        continue;
                     }
                     // A suspension or a confirmed missing-thread shutdown keeps the head; the
                     // next activation drain retries it instead of dropping the turn.
@@ -491,15 +474,10 @@ export class SessionObserver {
                 return;
         }
         catch (error) {
-            // A definitive rejection after an accepted prefix keeps only its suffix,
-            // even when the code itself is deferred.
-            if (error instanceof PartialSendError) {
-                const next = error.remaining.join('');
-                if (next === '')
-                    return;
-                this.retainCompletion(sessionId, turn, next, title, false, single, true);
+            // An accepted prefix is terminal: the outbox already warned with its
+            // accepted count, and the undelivered suffix is never retained or replayed.
+            if (error instanceof PartialSendError)
                 return;
-            }
             // A suspension, or a missing thread whose repair closed delivery, defers
             // the text; an archived mapping and an unknown outcome are never retried.
             if (!(error instanceof TelegramError) ||
@@ -559,12 +537,9 @@ export class SessionObserver {
                     this.recordRefusal(sessionId, streamed, message.messageId, errorMessageOf(error));
                     return;
                 }
-                // The accepted prefix is delivered; carry every undelivered part in order.
+                // The accepted prefix is terminal; the outbox warned with its accepted
+                // count and the undelivered suffix is never retained or replayed.
                 streamed.delivered.add(message.messageId);
-                const next = error.remaining.join('');
-                if (next !== '') {
-                    this.retainCompletion(sessionId, message.turn, next, this.options.titleFor(sessionId), false, false, true);
-                }
                 return;
             }
             // The gate can close after arrival but before this queued send dispatches.
@@ -684,12 +659,12 @@ export class SessionObserver {
      * flushes it, so a mapping left `creating` by a reload or a failed retry still
      * delivers. The queue drains in turn order once the topic is active.
      */
-    retainCompletion(sessionId, turn, text, title, format = false, single = false, preparedHtml = false) {
+    retainCompletion(sessionId, turn, text, title, format = false, single = false) {
         if (this.options.topics.isArchived(sessionId))
             return;
         const queue = this.pendingCompletions.get(sessionId) ?? [];
         const existing = queue.findIndex((entry) => entry.turn === turn);
-        const entry = { turn, text, format, single, ...(preparedHtml ? { preparedHtml } : {}) };
+        const entry = { turn, text, format, single };
         if (existing >= 0)
             queue[existing] = entry;
         else

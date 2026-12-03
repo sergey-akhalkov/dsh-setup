@@ -8,10 +8,11 @@ function makeOutbox(
   interval = 0,
   isEnabled?: () => boolean,
   deliveryEpoch?: () => number,
-): { outbox: Outbox; telegram: FakeTelegram; clock: FakeClock } {
+): { outbox: Outbox; telegram: FakeTelegram; clock: FakeClock; warnings: string[] } {
   const clock = new FakeClock()
   const telegram = new FakeTelegram()
   telegram.now = clock.now
+  const warnings: string[] = []
   const outbox = new Outbox({
     client: telegram,
     chatId: -100,
@@ -19,10 +20,11 @@ function makeOutbox(
     typingIntervalMs: 5000,
     now: clock.now,
     sleep: clock.sleep,
+    onWarning: (message) => warnings.push(message),
     ...(isEnabled === undefined ? {} : { isEnabled }),
     ...(deliveryEpoch === undefined ? {} : { deliveryEpoch }),
   })
-  return { outbox, telegram, clock }
+  return { outbox, telegram, clock, warnings }
 }
 
 describe('outbound queue', () => {
@@ -398,6 +400,33 @@ describe('outbound queue', () => {
     expect(partial.remaining).toHaveLength(2)
     expect(partial.remaining[0]).toBe('x'.repeat(10))
     expect(telegram.sent).toHaveLength(1)
+  })
+
+  it('warns when the live resolver cancels a send after an accepted part', async () => {
+    const { outbox, telegram, warnings } = makeOutbox(0)
+    let threadId: number | undefined = 7
+    const original = telegram.sendMessage.bind(telegram)
+    telegram.sendMessage = async (...args) => {
+      const message = await original(...args)
+      threadId = undefined
+      return message
+    }
+    await expect(
+      outbox.sendResolved(() => threadId, 'x'.repeat(25), { maxChars: 10 }),
+    ).resolves.toBe(1)
+    expect(telegram.sent).toHaveLength(1)
+    expect(warnings.some((line) => line.includes('1 accepted part'))).toBe(true)
+  })
+
+  it('never sends a whitespace-only inline-code separator', async () => {
+    const { outbox, telegram } = makeOutbox(0)
+    const source = `${'a'.repeat(40)}\n\n\`${' '.repeat(45)}\`\n\n${'b'.repeat(40)}`
+    await outbox.sendResolved(() => 7, source, { maxChars: 50, format: 'html' })
+    const visible = telegram.sent.map((message) => stripTelegramHtml(message.text))
+    expect(visible).toHaveLength(2)
+    expect(visible.every((text) => text.trim() !== '')).toBe(true)
+    expect(visible.join('').replace(/\s/g, '')).toBe('a'.repeat(40) + 'b'.repeat(40))
+    expect(telegram.sent.some((message) => message.text.includes('<code>'))).toBe(false)
   })
 
   it('resolves a resolved send cancelled by a group switch with zero', async () => {
