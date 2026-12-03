@@ -67,3 +67,15 @@ classes to settle in one pass:
   well-formed empty counters.
 
 Until the pass lands, the change stays parked with this backlog and the review findings above.
+
+### Deferred reviewer verdict (section 3, 2026-12-03)
+
+The section 3 review keeps settling FINDINGS at the same digest because the fixes live in the close
+predicate listed above; the concrete repros are recorded here so the design pass can start from them:
+
+- A completed lead_action/worker_start remedy lets the turn close before a later answered ask is
+  amended (owned verifier and standalone hook both accept the earlier checkpoint).
+- A decision-bearing done record with a matching call ID but no host receipt digest still
+  authorizes the close; the digest comparison is skipped when the host supplies none.
+- Replay releases an answer that arrived after the owner started /goal resume, although
+  ownerResumeEvidence rejects that same command as the acknowledgment.
