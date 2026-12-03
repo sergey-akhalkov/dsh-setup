@@ -215,13 +215,18 @@ resume path SHALL honor the claim; the failure cases follow the scenarios and bl
 
 #### Scenario: Compaction is unavailable
 
-- **WHEN** compaction cannot run
-- **THEN** the supervisor blocks with `continuity-stopped` and does not resume unchanged context
+- **WHEN** compaction cannot run and no veto applies
+- **THEN** the supervisor enters the retry ladder and does not re-arm the unchanged context
 
-#### Scenario: Resume fails
+#### Scenario: Resume fails retries
 
-- **WHEN** the compaction succeeds but the resume fails
-- **THEN** the supervisor blocks with `continuity-stopped` and records the reason
+- **WHEN** the compaction succeeds but the resume fails and no veto applies
+- **THEN** the supervisor enters the retry ladder and records the reason
+
+#### Scenario: Retry resume failure blocks visibly
+
+- **WHEN** the handler's retry resume fails because the goal service rejects the mutation
+- **THEN** the supervisor releases the claim and reservation and blocks with `continuity-stopped` and the reason
 
 #### Scenario: Terminal evidence vetoes the resume
 
