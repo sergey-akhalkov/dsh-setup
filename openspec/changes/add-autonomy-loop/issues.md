@@ -60,9 +60,11 @@ classes to settle in one pass:
   the ask to its assumed option.
 - Bounded ack ledger: evicted coverage reconstructed from trusted command+answer history (the
   ninth-ack eviction P0), plus the Decision 3 doc fix.
-- restartHold lifecycle: the hold must survive user events until the counter write succeeds
-  (retry it before the next automatic mutation), and an applied extension charge must be durable
-  before the cap edit deletes its journal.
+- ~~restartHold lifecycle~~ FIXED in b48ee24: a separate counterHold (unreadable|unsaved) survives user events,
+  retries the counter write (or re-reads) before every resume/extension/journal deletion, and a
+  failed write appends a status line; the policy hold keeps its direct-message release. The
+  unreadable-record repair stays conservative (no fault escalation) and writeStateRecord keeps its
+  random temp staging (tests use a read-only consumed.json to inject the write failure).
 - ~~Zero-charge reservations~~ FIXED in 6b3f8a1: a paid journal now decodes only from a positive
   kind-aware charge with regressions for zero resume and zero extension; the legacy extension
   fallback remains a separate decision.
