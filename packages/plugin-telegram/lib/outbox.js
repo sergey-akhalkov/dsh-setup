@@ -194,6 +194,11 @@ export class Outbox {
                 return 0;
             if (options.shouldRun !== undefined && !options.shouldRun())
                 return 0;
+            // A suspension between arrival and dispatch is a refusal even when the
+            // topic is still being created and would resolve to undefined below.
+            if (epoch !== undefined && this.deliveryEpoch?.() !== epoch) {
+                throw new TelegramError('suspended', 'delivery was suspended before dispatch; the send was refused');
+            }
             const threadId = resolveThread();
             if (threadId === undefined)
                 return 0;

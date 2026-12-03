@@ -591,6 +591,9 @@ export class SessionObserver {
       return
     }
     try {
+      // A close/reopen during topic creation still suspends this stream: capture
+      // the arrival epoch before the creation await and compare after it.
+      const arrivalEpoch = this.options.suspension?.()
       if (this.options.topics.currentThreadId(sessionId) === undefined) {
         // The first message is the first content: create the topic right before
         // this send. A creation that cannot link now stays queued, so a retry
@@ -601,6 +604,15 @@ export class SessionObserver {
         if (this.options.topics.isArchived(sessionId)) return
         if (!this.options.outbox.deliveryEnabled) {
           this.recordRefusal(sessionId, streamed, message.messageId, 'delivery is suspended')
+          return
+        }
+        if (arrivalEpoch !== undefined && this.options.suspension?.() !== arrivalEpoch) {
+          this.recordRefusal(
+            sessionId,
+            streamed,
+            message.messageId,
+            'delivery was suspended during topic creation',
+          )
           return
         }
       }
