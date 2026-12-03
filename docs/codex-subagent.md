@@ -285,12 +285,15 @@ The live acceptance has two paths, neither part of `pnpm test` or CI:
   the built `@dsh-setup/plugin-codex-subagent` package into a profile from the shipped `headless`
   template, installs the scripted parent adapter
   [`scripts/manual/fixtures/codex-route-provider`](../scripts/manual/fixtures/codex-route-provider),
-  and runs `dsh --profile probe --json` from a temp workspace. The decisive assertion is the child
-  Session's `assistant/message` source: `provider: "codex-cli"`, `model: "codex-default"`, with a
-  completed `turn/end`; the report also records the native catalog row, the descriptor route, the
-  child request header, the `subagent/start`/`subagent/end` lifecycle (`local: true`,
-  `stopReason: "completed"`, duration), token usage, and the Codex thread-store record. It needs the
-  owner's Codex login and the installed DSH CLI (`DSH_CLI` overrides the discovery).
+  and runs `dsh --profile probe --json` from a temp workspace; the scripted call gives the child its
+  own working directory, distinct from the parent's. The decisive assertions are the child Session's
+  `assistant/message` source (`provider: "codex-cli"`, `model: "codex-default"`) with a completed
+  `turn/end`, the retained answer in the parent's native `subagent-settled` notice, and the Codex
+  thread rollout recording the child working directory `thread/start` received. The report also
+  records the native catalog row, the descriptor route, the child request header, the
+  `subagent/start`/`subagent/end` lifecycle (`local: true`, `stopReason: "completed"`, duration),
+  token usage, and the Codex thread-store record. It needs the owner's Codex login and the installed
+  DSH CLI (`DSH_CLI` overrides the discovery).
 
 ## Cost
 

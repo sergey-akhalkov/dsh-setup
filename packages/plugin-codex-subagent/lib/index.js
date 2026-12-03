@@ -834,10 +834,11 @@ function commandExecutionText(item) {
 */
 function fileChangeText(item) {
 	const parts = [];
+	const status = typeof item.status === "string" && item.status.length > 0 ? item.status : "completed";
 	for (const change of Array.isArray(item.changes) ? item.changes : []) {
 		if (change === null || typeof change !== "object" || Array.isArray(change) || typeof change.path !== "string") continue;
 		const kind = change.kind !== null && typeof change.kind === "object" && !Array.isArray(change.kind) && typeof change.kind.type === "string" ? change.kind.type : "changed";
-		const header = `file change (${kind}): ${change.path}`;
+		const header = `file change (${kind}${status === "completed" ? "" : `, ${status}`}): ${change.path}`;
 		const diff = typeof change.diff === "string" ? change.diff.trimEnd() : "";
 		parts.push(diff.length === 0 ? header : `${header}\n${diff}`);
 	}
@@ -878,11 +879,13 @@ var CodexAppServerWire = class {
 	lastPartialAnswer;
 	lastUnphasedAnswer;
 	transcript = [];
+	pendingAssistant = new Map();
 	recordTranscript = false;
 	diagnostic;
 	failure;
 	terminalStatus;
 	lastUsage;
+	lastUsageSnapshot;
 	diagnosticOrder = 0;
 	observationOrder = 0;
 	pendingDiagnostic;
@@ -1036,22 +1039,14 @@ var CodexAppServerWire = class {
 			});
 			if (parsed.sandboxFailure) this.recordDiagnostic("sandbox execution", "failed", "Codex reported a sandbox failure", completed.order);
 			if (parsed.maxTokens) return {
-				output: this.collectOutput(),
+				output: this.requireAnswer(),
 				stopReason: "max-tokens"
 			};
 			const detail = status === "failed" ? `: ${parsed.category}` : "";
 			throw new Error(`subagent-codex: Codex turn ended with status ${String(status)}${detail}`);
 		}
-		const output = this.collectOutput();
-		if (output.length === 0) {
-			this.recordFailure({
-				stage: "turn",
-				category: "invalid-result"
-			});
-			throw new Error("subagent-codex: Codex completed without an answer");
-		}
 		return {
-			output,
+			output: this.requireAnswer(),
 			stopReason: "completed"
 		};
 	}
@@ -1080,18 +1075,41 @@ var CodexAppServerWire = class {
 		}] : [];
 	}
 	/**
+	* Select the non-blank answer or fail the turn as an invalid result. Both the
+	* completed and the max-tokens terminal paths share this check so a context
+	* limit cannot return a blank answer.
+	* @returns the selected text block.
+	*/
+	requireAnswer() {
+		const output = this.collectOutput();
+		if (output.length === 0) {
+			this.recordFailure({
+				stage: "turn",
+				category: "invalid-result"
+			});
+			throw new Error("subagent-codex: Codex completed without an answer");
+		}
+		return output;
+	}
+	/**
 	* The adapter-only readable turn transcript: assistant messages, terminal
 	* command executions, file changes, and reasoning in observation order, with
-	* the selected answer last and exactly once. A blank line separates items; a
-	* single newline separates an item's own lines. Empty when the wire was
-	* created without transcript recording.
+	* the selected answer last and exactly once. Only assistant-answer entries are
+	* reconciled; a command or file entry is never filtered by its text. A blank
+	* line separates items; a single newline separates an item's own lines. Empty
+	* when the wire was created without transcript recording.
 	* @returns the joined transcript text.
 	*/
 	collectTranscript() {
 		if (!this.recordTranscript) return "";
 		const selected = this.lastFinalAnswer ?? this.lastPartialAnswer ?? this.lastUnphasedAnswer;
-		const items = selected !== void 0 && selected.trim().length > 0 ? [...this.transcript.filter((item) => item !== selected), selected] : [...this.transcript];
-		return items.join("\n\n");
+		const entries = [...this.transcript];
+		for (const text of this.pendingAssistant.values()) if (text.trim().length > 0) entries.push({
+			text,
+			answer: true
+		});
+		const ordered = selected !== void 0 && selected.trim().length > 0 ? [...entries.filter((entry) => !entry.answer || entry.text !== selected).map((entry) => entry.text), selected] : entries.map((entry) => entry.text);
+		return ordered.join("\n\n");
 	}
 	/**
 	* The latest safe unattended permission fact observed for this run.
@@ -1264,6 +1282,26 @@ var CodexAppServerWire = class {
 			if (this.turnCompleted !== void 0 && this.turnId === void 0) this.observePendingTurnId(string(turn.id, "turn/started turn id"));
 			return;
 		}
+		if (method === "item/agentMessage/delta") {
+			if (string(params.threadId, "item/agentMessage/delta thread id") !== this.threadId) return;
+			const turnId = string(params.turnId, "item/agentMessage/delta turn id");
+			if (this.turnId === void 0) {
+				if (this.turnCompleted !== void 0) {
+					this.observePendingTurnId(turnId);
+					this.earlyTurnNotifications.push({
+						method,
+						params,
+						order: this.nextObservationOrder()
+					});
+				}
+				return;
+			}
+			if (turnId !== this.turnId) return;
+			const itemId = string(params.itemId, "item/agentMessage/delta item id");
+			const delta = string(params.delta, "item/agentMessage/delta text");
+			this.pendingAssistant.set(itemId, `${this.pendingAssistant.get(itemId) ?? ""}${delta}`);
+			return;
+		}
 		if (method === "item/completed") {
 			if (string(params.threadId, "item/completed thread id") !== this.threadId) return;
 			const id = string(params.turnId, "item/completed turn id");
@@ -1285,7 +1323,11 @@ var CodexAppServerWire = class {
 				const text = typeof item.text === "string" ? item.text : (() => {
 					throw new Error("subagent-codex: app-server returned an invalid agent message");
 				})();
-				if (this.recordTranscript && text.trim().length > 0) this.transcript.push(text);
+				if (typeof item.id === "string") this.pendingAssistant.delete(item.id);
+				if (this.recordTranscript && text.trim().length > 0) this.transcript.push({
+					text,
+					answer: true
+				});
 				if (item.phase === "final_answer") this.lastFinalAnswer = text;
 				else if (item.phase === "partial_answer") this.lastPartialAnswer = text;
 				else if (item.phase === null) this.lastUnphasedAnswer = text;
@@ -1294,7 +1336,10 @@ var CodexAppServerWire = class {
 			}
 			if (this.recordTranscript) {
 				const projected = item.type === "commandExecution" ? commandExecutionText(item) : item.type === "fileChange" ? fileChangeText(item) : item.type === "reasoning" ? reasoningText(item) : void 0;
-				if (projected !== void 0) this.transcript.push(projected);
+				if (projected !== void 0) this.transcript.push({
+					text: projected,
+					answer: false
+				});
 			}
 			return;
 		}
@@ -1313,8 +1358,15 @@ var CodexAppServerWire = class {
 				return;
 			}
 			if (id !== this.turnId) return;
-			const delta = tokenUsageFromBreakdown(object(params.tokenUsage, "thread/tokenUsage/updated token usage").last);
-			if (delta !== void 0) this.lastUsage = this.lastUsage === void 0 ? delta : addUsage(this.lastUsage, delta);
+			const tokenUsage = object(params.tokenUsage, "thread/tokenUsage/updated token usage");
+			const total = tokenUsage.total;
+			const snapshot = total !== null && typeof total === "object" && !Array.isArray(total) ? JSON.stringify(total) : void 0;
+			// shortcut: replay dedupe needs the cumulative total; a snapshot without one is counted as before.
+			if (snapshot !== void 0 && snapshot === this.lastUsageSnapshot) return;
+			const delta = tokenUsageFromBreakdown(tokenUsage.last);
+			if (delta === void 0) return;
+			if (snapshot !== void 0) this.lastUsageSnapshot = snapshot;
+			this.lastUsage = this.lastUsage === void 0 ? delta : addUsage(this.lastUsage, delta);
 			return;
 		}
 		if (method !== "turn/completed") return;
@@ -1539,7 +1591,8 @@ async function startCodexRun(request, spec) {
 			});
 		} finally {
 			child.stderr?.off("data", onStderr);
-			child.stderr?.off("error", onStderrError);
+			// Keep the error listener: a queued stream error after disposal would
+			// otherwise be unhandled and crash the host process.
 			shimCleanup();
 		}
 	};
@@ -1972,7 +2025,10 @@ const VISIBLE_CODEX_SANDBOX = "read-only";
  */
 function adapterTaskText(options) {
 	const messages = Array.isArray(options.messages) ? options.messages : [];
-	const user = [...messages].reverse().find((message) => message !== null && typeof message === "object" && message.role === "user");
+	const users = messages.filter((message) => message !== null && typeof message === "object" && message.role === "user");
+	// DSH appends runtime context and the skill catalog as later user-role
+	// messages; only the actual user prompt is the child's task.
+	const user = [...users].reverse().find((message) => message.source !== null && typeof message.source === "object" && !Array.isArray(message.source) && message.source.kind === "user") ?? users.at(-1);
 	const content = user?.content;
 	if (!Array.isArray(content)) throw new Error(`${CODEX_ERROR_PREFIX}the model request carries no user task text`);
 	const texts = content.filter((block) => block !== null && typeof block === "object" && block.type === "text" && typeof block.text === "string").map((block) => block.text);
@@ -2182,7 +2238,8 @@ async function* streamCodexAdapter(options, spec) {
 			await disposeCodexChild(wire, child, codex.version);
 		} finally {
 			child.stderr?.off("data", onStderr);
-			child.stderr?.off("error", onStderrError);
+			// Keep the error listener: a queued stream error after disposal would
+			// otherwise be unhandled and crash the host process.
 			shimCleanup();
 		}
 	};
@@ -2197,12 +2254,12 @@ async function* streamCodexAdapter(options, spec) {
 	let stage = "initialize";
 	try {
 		wire.start();
-		await Promise.race([wire.initialize(runAbort.signal), processFailure]);
+		await Promise.race([wire.initialize(runAbort.signal), processFailure, stderrFailure.promise]);
 		stage = "thread-start";
 		if (spec.threadId === void 0) {
-			const threadId = await Promise.race([wire.startThread(spec.cwd, runAbort.signal, false), processFailure]);
+			const threadId = await Promise.race([wire.startThread(spec.cwd, runAbort.signal, false), processFailure, stderrFailure.promise]);
 			spec.rememberThread?.(threadId);
-		} else await Promise.race([wire.resumeThread(spec.threadId, spec.cwd, runAbort.signal), processFailure]);
+		} else await Promise.race([wire.resumeThread(spec.threadId, spec.cwd, runAbort.signal), processFailure, stderrFailure.promise]);
 		stage = "turn";
 		const terminal = await Promise.race([wire.runTurn(texts, runAbort.signal), publishedProcessFailure, stderrFailure.promise]);
 		const usage = wire.collectUsage();
@@ -2221,6 +2278,10 @@ async function* streamCodexAdapter(options, spec) {
 		if (disposeFailure !== void 0) {
 			const facts = teardownFacts(disposeFailure);
 			yield adapterErrorFinish(adapterFailureDiagnostic(facts, codex.path, wire.collectDiagnostic()), facts.httpStatus, "UNKNOWN");
+			return;
+		}
+		if (signal?.aborted || runAbort.signal.aborted) {
+			yield adapterAbortedFinish("subagent-codex: the Codex turn was aborted");
 			return;
 		}
 		yield {

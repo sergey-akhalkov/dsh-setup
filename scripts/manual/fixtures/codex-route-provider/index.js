@@ -19,9 +19,11 @@ function log(entry) {
   appendFileSync(logFile, `${JSON.stringify(entry)}\n`)
 }
 
+const childCwd = process.env.DSH_ACCEPT_CHILD_CWD
 const TOOL_CALL = JSON.stringify({
   prompt: 'Reply with exactly the token CODEX-ROUTE-OK and nothing else.',
   description: 'codex route acceptance',
+  ...(childCwd === undefined || childCwd === '' ? {} : { cwd: childCwd }),
 })
 
 let mainRequests = 0

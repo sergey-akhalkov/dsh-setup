@@ -9,7 +9,7 @@
  * @module @dsh-setup/plugin-codex-subagent/wire
  */
 import type { Readable, Writable } from 'node:stream'
-import type { ContentBlock } from '@deepseek-ai/dsh-llm'
+import type { ContentBlock, TokenUsage } from '@deepseek-ai/dsh-llm'
 import type { SubagentResult } from '@deepseek-ai/dsh-subagent'
 import { type CodexPermissionMode, type CodexSandboxMode } from './run.js'
 /** Product facts owned by the Codex wire after publication. */
@@ -50,6 +50,8 @@ export declare class CodexAppServerWire {
   private lastPartialAnswer
   private lastUnphasedAnswer
   private readonly recordTranscript
+  private readonly pendingAssistant
+  private lastUsageSnapshot
   private diagnostic
   private failure
   private diagnosticOrder
@@ -80,11 +82,22 @@ export declare class CodexAppServerWire {
    */
   initialize(signal: AbortSignal): Promise<void>
   /**
-   * Create the run's private ephemeral thread and retain its identity.
+   * Create a thread for the run and retain its identity.
    * @param cwd - selected child working directory.
    * @param signal - unpublished-start cancellation.
+   * @param ephemeral - whether the thread is private to this run.
+   * @returns the created thread id.
    */
-  startThread(cwd: string, signal: AbortSignal): Promise<void>
+  startThread(cwd: string, signal: AbortSignal, ephemeral?: boolean | undefined): Promise<string>
+  /**
+   * Resume a persisted review thread under this run's cwd, sandbox, model, and
+   * effort.
+   * @param threadId - persisted thread id.
+   * @param cwd - selected child working directory.
+   * @param signal - unpublished-start cancellation.
+   * @returns the resumed thread id.
+   */
+  resumeThread(threadId: string, cwd: string, signal: AbortSignal): Promise<string>
   /**
    * Submit the one text-only task and wait for this thread/turn's authoritative
    * terminal notification.
@@ -121,7 +134,17 @@ export declare class CodexAppServerWire {
    * Call only after a non-completed return or rejection from {@link runTurn}.
    * @returns the fixed stage/category pair and optional HTTP status.
    */
-  collectFailure(): CodexWireFailureFacts
+  collectFailure(): CodexWireFailureFacts | undefined
+  /**
+   * The validated terminal turn status, when a terminal notification arrived.
+   * @returns `completed`, `interrupted`, or `failed`.
+   */
+  collectTerminalStatus(): 'completed' | 'interrupted' | 'failed' | undefined
+  /**
+   * The accumulated usable token usage for this turn.
+   * @returns the mapped DSH usage, when the app-server reported counts.
+   */
+  collectUsage(): TokenUsage | undefined
   /** Detach JSON-RPC listeners and reject outstanding requests. Idempotent. */
   close(): void
   private guarded
