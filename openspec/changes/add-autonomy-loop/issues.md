@@ -117,3 +117,5 @@ Post-alignment note: the delta retry scenarios now match the published policy (r
 Round-close note: the two latest section rounds reproduce the same P0 set; the change stays parked for the design pass, and the deltas are aligned with the published retry policy.
 
 Status note: while this change waits for the design pass, the campaign finalized nine other changes and continued add-telegram-assistant-stream section 13; the parked backlog stays authoritative.
+
+Close note: the autonomy spec round is restarted on the current tree; the parked backlog is unchanged.
