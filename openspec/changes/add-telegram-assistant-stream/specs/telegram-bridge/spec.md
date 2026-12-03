@@ -285,6 +285,36 @@ behavior.
 - **WHEN** one assistant message is split into several parts
 - **THEN** every part occupies one slot of the shared group queue
 
+### Requirement: Multipart delivery outcomes
+
+A split delivery SHALL report one of three outcomes. **Complete** means every part was accepted and
+nothing is retained. **Partial** means a prefix was accepted and a later part failed: the accepted
+prefix MUST NOT replay, a terminal definitive rejection SHALL retain only the undelivered suffix and
+warn about the accepted count, and an unknown outcome MUST report the accepted prefix only. **Zero**
+means no part was accepted; the completion MAY be retained once while the topic is not active, and a
+suspension refusal MUST NOT retain or replay anything.
+
+#### Scenario: Partial delivery retains only the suffix
+
+- **WHEN** part one is accepted and part two is definitively rejected
+- **THEN** the undelivered suffix is retained for that turn, one warning names the accepted count, and
+  the completion never resends part one
+
+#### Scenario: Unknown outcome reports the prefix only
+
+- **WHEN** part one is accepted and part two returns a network error
+- **THEN** only the accepted prefix is reported and the turn-end completion sends nothing more
+
+#### Scenario: Suspension refuses the whole delivery once
+
+- **WHEN** delivery is suspended before part one and resumes before turn end
+- **THEN** the delivery is refused with a warning and the turn-end completion sends nothing
+
+#### Scenario: Complete delivery retains nothing
+
+- **WHEN** every part is accepted
+- **THEN** no retained completion exists for that turn and recovery sends nothing
+
 ### Requirement: Streaming under suspension
 
 Delivery eligibility SHALL be checked at arrival and again before the handler awaits the first topic
