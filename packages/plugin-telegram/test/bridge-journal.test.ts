@@ -3605,6 +3605,40 @@ describe('new session from Telegram', () => {
     expect(harness.state.state.inbox).toEqual([])
   })
 
+  it('falls back to General when the new topic mapping disappears before the confirmation', async () => {
+    const harness = await started()
+    harness.sessions.add(new FakeSession('created-7'))
+    harness.controller.items.push({ sessionId: 'created-7' })
+    await harness.topics.ensure('created-7', 'Created')
+    const threadId = topicThreadId(harness, 'created-7')
+    harness.state.stage([
+      stagedNew(7, {
+        sessionId: 'created-7',
+        requestId: 'telegram-new-900-0-7',
+        args: { creation: 'created' },
+      }),
+    ])
+    const flush = harness.sessions.flush.bind(harness.sessions)
+    harness.sessions.flush = async (session) => {
+      const result = await flush(session)
+      // The mapping vanishes after the idea flush but before the confirmation.
+      harness.workspace.archivedSessionIds = ['created-7']
+      return result
+    }
+    await harness.bridge.drain()
+    expect(
+      harness.telegram.sent.some(
+        (message) => message.text === OUTCOME.newConfirmed && message.threadId === undefined,
+      ),
+    ).toBe(true)
+    expect(
+      harness.telegram.sent.some(
+        (message) => message.text === OUTCOME.newConfirmed && message.threadId === threadId,
+      ),
+    ).toBe(false)
+    expect(harness.state.state.inbox).toEqual([])
+  })
+
   it('records an unknown confirmation outcome and never resends it', async () => {
     const harness = await started()
     harness.telegram.sendErrors.push(networkError())
