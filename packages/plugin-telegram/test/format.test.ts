@@ -119,6 +119,21 @@ describe('Telegram assistant formatting', () => {
     expect(parts.join('')).toBe(emoji.repeat(2049))
   })
 
+  it('never issues a whitespace-only part at a boundary', () => {
+    // A blank-line run longer than the budget after a full part would otherwise
+    // become its own whitespace-only message.
+    const plain = `${'a'.repeat(40)}\n\n${' '.repeat(45)}${'b'.repeat(40)}`
+    const parts = splitPlainText(plain, 50)
+    expect(parts.filter((part) => part.trim() === '')).toEqual([])
+    expect(parts.join('').replace(/\s/g, '')).toBe('a'.repeat(40) + 'b'.repeat(40))
+    const html = `<b>${'a'.repeat(40)}</b>\n\n${' '.repeat(45)}<b>${'b'.repeat(40)}</b>`
+    const formatted = splitFormattedHtml(html, 50)
+    expect(formatted.filter((part) => stripTelegramHtml(part).trim() === '')).toEqual([])
+    expect(formatted.map((part) => stripTelegramHtml(part).replace(/\s/g, '')).join('')).toBe(
+      'a'.repeat(40) + 'b'.repeat(40),
+    )
+  })
+
   it('leaves text within the cap untouched and splits plain text at boundaries', () => {
     const html = '<b>alpha</b> &amp; beta'
     expect(splitFormattedHtml(html, 50)).toEqual([html])

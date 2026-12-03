@@ -502,7 +502,15 @@ export function splitFormattedHtml(html: string, maxChars: number): string[] {
     const chosen = paragraph ?? line
     const end = chosen?.end ?? fitEnd
     if (end <= start) break
-    parts.push(renderHtmlPart(tokens, start, end, openAtStart, chosen?.open ?? fitOpen))
+    // A part holding only whitespace is a separator, not a message: skip it
+    // without a send and carry its open tags into the next part.
+    const text = tokens
+      .slice(start, end)
+      .map((token) => token.text)
+      .join('')
+    if (text.trim() !== '') {
+      parts.push(renderHtmlPart(tokens, start, end, openAtStart, chosen?.open ?? fitOpen))
+    }
     start = end
     openAtStart = [...(chosen?.open ?? fitOpen)]
   }
@@ -539,7 +547,10 @@ export function splitPlainText(text: string, maxChars: number): string[] {
       }
     }
     const cut = paragraph > start ? paragraph : line > start ? line : Math.max(index, start + 1)
-    parts.push(text.slice(start, cut))
+    const part = text.slice(start, cut)
+    // A part holding only whitespace is a separator, not a message: skip it
+    // without a send.
+    if (part.trim() !== '') parts.push(part)
     start = cut
   }
   return parts
