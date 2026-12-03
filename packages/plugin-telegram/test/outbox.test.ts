@@ -468,6 +468,15 @@ describe('outbound queue', () => {
     expect(oldAcknowledged).toBe(0)
   })
 
+  it('refuses the whole delivery when the epoch changes before the first part', async () => {
+    let epoch = 0
+    const { outbox, telegram } = makeOutbox(0, undefined, () => (epoch += 1))
+    await expect(
+      outbox.sendResolved(() => 1, 'alpha '.repeat(20), { maxChars: 20 }),
+    ).rejects.toMatchObject({ code: 'suspended' })
+    expect(telegram.sent).toHaveLength(0)
+  })
+
   it('stops the multipart delivery when the suspension epoch changes between parts', async () => {
     let epoch = 0
     const { outbox, telegram } = makeOutbox(0, undefined, () => epoch)

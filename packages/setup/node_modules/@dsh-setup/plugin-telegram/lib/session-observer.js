@@ -2,6 +2,7 @@
  * Root-session observation: topic lifecycle, completion and error
  * notifications, turn tracking for /stop, and archive reconciliation input.
  */
+import { formatTelegramHtml, stripTelegramHtml } from './format.js';
 import { PartialSendError } from './outbox.js';
 import { assistantTextMessageOf, assistantTextMessageOfTurn, errorMessageOf, isRootSession, openTurnsOf, turnEndOf, } from './surfaces.js';
 import { TelegramError } from './telegram-client.js';
@@ -231,6 +232,15 @@ export class SessionObserver {
                 const attempted = queue[0];
                 if (attempted === undefined)
                     return;
+                // A completion with no visible text is a formatting artifact, not a
+                // message: consume it so it cannot block the following turns.
+                const visible = attempted.format
+                    ? stripTelegramHtml(formatTelegramHtml(attempted.text))
+                    : attempted.text;
+                if (visible.trim() === '') {
+                    this.removeRetained(queue, attempted);
+                    continue;
+                }
                 let sent;
                 try {
                     sent = await this.options.outbox.sendResolved(() => this.options.topics.currentThreadId(sessionId), attempted.text, {

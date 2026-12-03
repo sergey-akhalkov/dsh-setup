@@ -2479,6 +2479,84 @@ describe('assistant text streaming', () => {
     expect(harness.telegram.sent.map((sent) => sent.text)).toEqual(['repair one', 'repair two'])
   })
 
+  it('consumes a whitespace-only retained completion and drains the next turn', async () => {
+    const harness = createHarness()
+    const session = harness.sessions.add(new FakeSession('session-a'))
+    harness.titles.titles.set('session-a', 'Blank first')
+    harness.state.save((state) => {
+      state.topics['session-a'] = {
+        sessionId: 'session-a',
+        threadId: null,
+        title: 'Blank first',
+        status: 'creating',
+        retryConsumed: false,
+        replacements: 0,
+        archived: false,
+        messageId: null,
+        createdAt: 0,
+        updatedAt: 0,
+      }
+    })
+    session.push(
+      turnStart(1),
+      assistant(1, '` `', 15, 'blank'),
+      turnEnd(1),
+      turnStart(2),
+      assistant(2, 'ready', 25, 'ready'),
+      turnEnd(2),
+    )
+    for (const event of session.events) harness.observer.observe(session, event)
+    await harness.observer.idle()
+    harness.state.save((state) => {
+      const record = state.topics['session-a']
+      if (record === undefined) return
+      record.status = 'active'
+      record.threadId = 10
+    })
+    harness.observer.flushCompletion('session-a')
+    await harness.outbox.idle()
+    expect(harness.telegram.sent.map((sent) => sent.text)).toEqual(['ready'])
+  })
+
+  it('refuses the whole stream when delivery toggles before the first part', async () => {
+    const harness = createHarness({ maxTextChars: 4 })
+    const session = harness.sessions.add(new FakeSession('session-a'))
+    harness.titles.titles.set('session-a', 'Held first')
+    const record = await harness.topics.ensure('session-a', 'Held first')
+    expect(record?.threadId).toBeDefined()
+    // Hold the queue with an unrelated send so the target captures its epoch
+    // before the first part dispatches.
+    const original = harness.telegram.sendMessage.bind(harness.telegram)
+    let release: (() => void) | undefined
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    let held = false
+    harness.telegram.sendMessage = async (...args) => {
+      if (!held) {
+        held = true
+        await gate
+      }
+      return original(...args)
+    }
+    void harness.outbox.send(record?.threadId ?? 0, 'blocker')
+    const message = assistant(1, 'abcdefgh')
+    session.push(turnStart(1), message)
+    harness.observer.observe(session, turnStart(1))
+    harness.observer.observe(session, message)
+    harness.state.setAudience(false, 'closed during the first slot')
+    harness.state.setAudience(true)
+    release?.()
+    await harness.observer.idle()
+    await harness.outbox.idle()
+    session.push(turnEnd(1))
+    harness.observer.observe(session, turnEnd(1))
+    await harness.observer.idle()
+    await harness.outbox.idle()
+    expect(harness.telegram.sent.filter((sent) => sent.text === 'abcdefgh')).toHaveLength(0)
+    expect(harness.warnings.some((line) => line.includes('suspended'))).toBe(true)
+  })
+
   it('keeps a retained completion when dispatch is cancelled by an inactive mapping', async () => {
     const harness = createHarness()
     const session = harness.sessions.add(new FakeSession('session-a'))

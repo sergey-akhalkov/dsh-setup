@@ -336,13 +336,19 @@ export class Outbox {
           if (options.shouldRun !== undefined && !options.shouldRun()) return delivered
           // A suspension that ended during the rate wait still stops the rest of
           // this delivery: the epoch, not the current gate state, is the contract.
+          // Before any part lands the whole delivery is refused, so the caller
+          // records it instead of replaying it at turn end.
           if (epoch !== undefined && this.deliveryEpoch?.() !== epoch) {
             if (delivered > 0) {
               this.onWarning?.(
                 `message delivery stopped after ${String(delivered)} accepted part(s): delivery was suspended`,
               )
+              return delivered
             }
-            return delivered
+            throw new TelegramError(
+              'suspended',
+              'delivery was suspended before the first part; the send was refused',
+            )
           }
           const last = index === prepared.length - 1
           let sent: TelegramMessage | undefined

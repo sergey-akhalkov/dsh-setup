@@ -551,6 +551,7 @@ export function createHarness(
     now: clock.now,
     sleep: options.sleep ?? clock.sleep,
     isEnabled: () => state.isDeliveryEnabled(),
+    deliveryEpoch: () => state.deliveryEpoch(),
     onForbidden: () => bridgeRef?.onForbidden(),
     onWarning: (message) => warnings.push(message),
     onThreadMissing: async (threadId) => {
