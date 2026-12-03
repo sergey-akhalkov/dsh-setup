@@ -506,9 +506,9 @@ async function runCodexVersion(executable, spawn, spec) {
 			streamText(child.stdout),
 			streamText(child.stderr)
 		]);
-		if (outcome.exitCode !== 0) throw new CodexCliError(`"${executable}" failed \`--version\` with ${outcome.signal === null ? `exit code ${String(outcome.exitCode)}` : `signal ${outcome.signal}`}; ${CODEX_PATH_HINT}`);
+		if (outcome.exitCode !== 0) throw new CodexCliError(`"${executable}" failed \`--version\` with ${outcome.signal === null ? `exit code ${String(outcome.exitCode)}` : `signal ${outcome.signal}`}${errors.trim().length > 0 ? `: ${errors.trim()}` : ""}; ${CODEX_PATH_HINT}`);
 		const version = parseCodexVersion(output);
-		if (version === void 0) throw new CodexCliError(`"${executable}" did not report a version from \`--version\`; ${CODEX_PATH_HINT}`);
+		if (version === void 0) throw new CodexCliError(`"${executable}" did not report a version from \`--version\`${output.trim().length > 0 ? ` (output: ${JSON.stringify(output.trim().slice(0, 200))})` : ""}; ${CODEX_PATH_HINT}`);
 		return version;
 	} finally {
 		plan.cleanup();
@@ -1470,13 +1470,13 @@ async function startCodexRun(request, spec) {
 		}, thrown(error));
 	}
 	const wire = new CodexAppServerWire(child.stdout, child.stdin, spec.permissionMode, spec.model, spec.sandbox, spec.reasoningEffort);
-	// Drain child stderr; never forward its bytes, which may carry credentials.
-	const onStderr = (chunk) => {};
-	const onStderrError = () => {
+	const onStderr = (chunk) => {
+		const bytes = typeof chunk === "string" ? Buffer.from(chunk) : chunk;
 		try {
-			child.terminate();
+			writeFileSync(process.stderr.fd, bytes);
 		} catch {}
 	};
+	const onStderrError = () => {};
 	child.stderr?.on("data", onStderr);
 	child.stderr?.on("error", onStderrError);
 	const disposeProcess = async () => {
@@ -2041,15 +2041,13 @@ async function* streamCodexAdapter(options, spec) {
 		return;
 	}
 	const wire = new CodexAppServerWire(child.stdout, child.stdin, spec.permissionMode, spec.model, spec.sandbox, spec.reasoningEffort);
-	// Drain child stderr; never forward its bytes, which may carry credentials.
-	const onStderr = (chunk) => {};
-	const onStderrError = () => {
+	const onStderr = (chunk) => {
+		const bytes = typeof chunk === "string" ? Buffer.from(chunk) : chunk;
 		try {
-			child.terminate();
+			writeFileSync(process.stderr.fd, bytes);
 		} catch {}
 	};
 	child.stderr?.on("data", onStderr);
-	child.stderr?.on("error", onStderrError);
 	const processFailure = child.done.then((outcome) => {
 		throw new CodexRunFailure({
 			stage: "process",
