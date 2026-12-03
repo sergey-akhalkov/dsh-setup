@@ -27,7 +27,10 @@ commits no Codex binary or platform executable.
   instances; the `codex_subagent_status` tool; the hidden internal `codex-cli`
   LLM adapter (empty public catalog, exact route, text projection for assistant
   messages, commands, file changes, and reasoning, conditional usage mapping,
-  zero-retry policy) and its child-keyed thread store; and the visible
+  zero-retry policy, cold-resume turn-id bookkeeping that ignores a resumed
+  thread's replayed previous-turn notifications, and latest actionable user or
+  relayed agent message task selection) and its child-keyed thread store; and
+  the visible
   `codex_subagent` tool that starts a native local spawn child on that adapter.
   The app-server protocol adapter, subprocess lifecycle, cancellation, and
   teardown code are retained from upstream.

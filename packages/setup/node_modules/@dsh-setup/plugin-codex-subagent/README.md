@@ -234,7 +234,8 @@ tests plus the live acceptance.
   `ComSpec` spawning, fixed read-only/workspace-write sandboxes, two provider
   registrations, the `codex_subagent_status` tool, the hidden `codex-cli` LLM
   adapter (empty public catalog, exact route, text projection, conditional usage,
-  zero-retry policy) with its child-keyed thread store, the native visible
+  zero-retry policy, cold-resume turn-id bookkeeping, latest-actionable user or
+  relayed agent message task selection) with its child-keyed thread store, the native visible
   `codex_subagent` tool, `Config` fields (`codexPath`, `model`,
   `reasoningEffort`, no `providerName`/`permissionMode`), the `llm`, `sessions`,
   and `workingDirectory` injects plus the `@deepseek-ai/dsh-session` and
