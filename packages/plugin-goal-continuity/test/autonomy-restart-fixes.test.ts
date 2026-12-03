@@ -864,6 +864,57 @@ describe('armed restart durable gates', () => {
     })
   })
 
+  it('blocks a claim-less armed restart on a done or decision hold naming the goal', async () => {
+    for (const reason of ['done', 'user_decision', 'pending-decision'] as const) {
+      const goalId = `goal-armed-${reason}`
+      const detail = `the ${reason} hold names this goal`
+      const harness = createHarness({
+        restart: true,
+        knownClear: true,
+        initialGoal: { id: goalId, revision: 2, activation: 'armed', roundsStarted: 2 },
+      })
+      writeState(harness, 'withholding.json', {
+        version: 1,
+        reason,
+        detail,
+        goalId,
+        revision: 2,
+        at: 'seeded',
+      })
+      await settle(harness)
+      expect(countCalls(harness, 'resume')).toBe(0)
+      expect(harness.goals.goal?.blockedReason?.code).toBe('continuity-stopped')
+      expect(harness.goals.goal?.blockedReason?.message).toContain(detail)
+      expect(harness.goals.goal?.activation).toBe('disarmed')
+      // The hold survives as the visible reason; the stop does not overwrite it.
+      expect(readState(harness, 'withholding.json')).toMatchObject({ reason, detail })
+    }
+  })
+
+  it('blocks a claim-less armed restart when withholding.json is unreadable', async () => {
+    const harness = createHarness({
+      restart: true,
+      knownClear: true,
+      initialGoal: {
+        id: 'goal-armed-unreadable-hold',
+        revision: 2,
+        activation: 'armed',
+        roundsStarted: 2,
+      },
+    })
+    // A directory at the record path stands in for a locked or corrupt record.
+    rmSync(statePath(harness, 'withholding.json'), { force: true })
+    mkdirSync(statePath(harness, 'withholding.json'), { recursive: true })
+    await settle(harness)
+    expect(countCalls(harness, 'resume')).toBe(0)
+    expect(harness.goals.goal?.blockedReason?.code).toBe('continuity-stopped')
+    expect(harness.goals.goal?.blockedReason?.message).toContain(
+      'the withholding record is unreadable',
+    )
+    // The unreadable record is not treated as absent: known-clear is dropped.
+    expect(exists(harness, 'known-clear.json')).toBe(false)
+  })
+
   it('blocks an armed restart left armed by a failed Stop-marker write', async () => {
     const goalId = 'goal-armed-stop-fault'
     const first = createHarness({
@@ -943,6 +994,26 @@ describe('armed restart durable gates', () => {
       goalId: 'goal-cleared',
       revision: 4,
       seq: 10,
+      at: 'seeded',
+    })
+    await settle(harness)
+    expect(countCalls(harness, 'resume')).toBe(0)
+    expect(harness.goals.goal?.blockedReason).toBeUndefined()
+    expect(harness.goals.goal?.activation).toBe('armed')
+  })
+
+  it('does not let a replaced goal done hold block the armed replacement', async () => {
+    const harness = createHarness({
+      restart: true,
+      knownClear: true,
+      initialGoal: { id: 'goal-replacement', revision: 3, activation: 'armed', roundsStarted: 2 },
+    })
+    writeState(harness, 'withholding.json', {
+      version: 1,
+      reason: 'done',
+      detail: 'the cleared goal was finished',
+      goalId: 'goal-cleared',
+      revision: 4,
       at: 'seeded',
     })
     await settle(harness)

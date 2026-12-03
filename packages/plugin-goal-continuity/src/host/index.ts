@@ -12294,13 +12294,51 @@ export function apply(ctx: Context, config?: Config): void {
           }
         }
       }
-      // A claim-less armed goal continues on the return below: a durable fault
-      // naming this goal or a missing known-clear must block it instead.
+      // A claim-less armed goal continues on the return below only when every
+      // safety record is readable and no hold keeps it stopped.
       if (claim === undefined) {
+        // An unreadable safety record is not evidence of safety: name it and block
+        // before the driver can reuse the armed goal.
+        const invalid = invalidStateRecord(workspace, sessionId)
+        if (invalid !== undefined) {
+          withholdUnreadableRecord(agent, goal, workspace, invalid)
+          terminate(
+            agent,
+            state,
+            goal,
+            'restart',
+            `the ${invalid} record is unreadable`,
+            'review the goal and resume with /goal resume',
+          )
+          return
+        }
         const withholding = readWithholding(workspace, sessionId)
+        // A durable fault naming this goal blocks; a fault left by a cleared or
+        // replaced goal does not.
         if (
           withholding?.reason === 'fault' &&
           (withholding.goalId === undefined || withholding.goalId === goal.id)
+        ) {
+          terminate(
+            agent,
+            state,
+            goal,
+            'restart',
+            withholding.detail,
+            'review the goal and resume with /goal resume',
+          )
+          return
+        }
+        // A durable done or decision wait must not be continued past. The gate
+        // only reads the hold; a replayable acknowledgment releases its own
+        // decision already, as on the disarmed restart table.
+        if (
+          withholding !== undefined &&
+          (withholding.goalId === undefined || withholding.goalId === goal.id) &&
+          (withholding.reason === 'done' ||
+            withholding.reason === 'user_decision' ||
+            withholding.reason === 'pending-decision') &&
+          !releaseAckedHold(agent, state, goal, withholding)
         ) {
           terminate(
             agent,
