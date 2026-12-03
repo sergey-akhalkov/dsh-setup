@@ -9630,13 +9630,24 @@ export function apply(ctx, config) {
             // A review that exists is re-evaluated live; a receipt without a review is a
             // legacy fixture that the receipt digest itself has already authenticated.
             const reviewed = goal !== undefined && readQuestionReview(workspace, goal.id, callId) !== undefined;
-            return checkpoints.some((checkpoint) => checkpoint.index > index &&
-                checkpoint.index < before &&
-                receiptDecisionsFor(checkpoint.receipt, epoch).some((decision) => decision.askCallId === callId &&
-                    decision.id === id &&
-                    (decision.kind !== 'assumed' ||
-                        !reviewed ||
-                        (goal !== undefined && liveAssumptionEligible(agent, goal, callId, workspace)))));
+            const covers = (checkpoint) => {
+                const decisions = receiptDecisionsFor(checkpoint.receipt, epoch);
+                const keys = receiptDecisionKeysFor(checkpoint.receipt, epoch);
+                return decisions.some((decision, position) => {
+                    const key = keys[position];
+                    // The stored identity is clipped and redacted; the fixed-length key is
+                    // the authority that still names this complete ask and question.
+                    const names = (decision.askCallId === callId && decision.id === id) ||
+                        (key !== undefined &&
+                            key.askCallId === decisionIdentity(callId) &&
+                            key.id === decisionIdentity(id));
+                    return (names &&
+                        (decision.kind !== 'assumed' ||
+                            !reviewed ||
+                            (goal !== undefined && liveAssumptionEligible(agent, goal, callId, workspace))));
+                });
+            };
+            return checkpoints.some((checkpoint) => checkpoint.index > index && checkpoint.index < before && covers(checkpoint));
         };
         /**
          * Coverage the bounded ledger evicted, rebuilt from the session log: replay
@@ -10266,7 +10277,6 @@ export function apply(ctx, config) {
                 }
             }
         }
-        const ask = unsettledAsk(agent, turn);
         const stateWorkspace = stateWorkspaceFor(ctx, agent);
         const goalForWall = goalOf();
         const wallActive = goalForWall !== undefined && wallSteersFor(ctx).get(goalForWall.id) !== undefined;
@@ -10274,13 +10284,16 @@ export function apply(ctx, config) {
             const goal = goalOf();
             return goal === undefined ? undefined : currentEpoch(ctx, goal, stateWorkspace);
         });
-        const covered = ask !== undefined &&
-            (plan?.decisions?.some((decision) => decision.askCallId === ask.askCallId &&
-                (ask.questions.length === 0 || ask.questions.includes(decision.id))) === true ||
-                plan?.decisionKeys?.some((key) => key.askCallId === decisionIdentity(ask.askCallId) &&
-                    (ask.questions.length === 0 ||
-                        ask.questions.some((id) => key.id === decisionIdentity(id)))) === true);
-        const stop = ask !== undefined && !covered
+        // A covered first wait must not hide a second decision that is still unanswered.
+        const ask = unsettledAsks(agent, turn).find((wait) => {
+            const covered = plan?.decisions?.some((decision) => decision.askCallId === wait.askCallId &&
+                (wait.questions.length === 0 || wait.questions.includes(decision.id))) === true ||
+                plan?.decisionKeys?.some((key) => key.askCallId === decisionIdentity(wait.askCallId) &&
+                    (wait.questions.length === 0 ||
+                        wait.questions.some((id) => key.id === decisionIdentity(id)))) === true;
+            return !covered;
+        });
+        const stop = ask !== undefined
             ? {
                 cause: ask.kind === 'pending'
                     ? 'pending-decision'
