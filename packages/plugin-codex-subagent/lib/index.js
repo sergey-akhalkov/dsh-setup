@@ -1173,8 +1173,8 @@ var CodexAppServerWire = class {
 	/**
 	* Remember the provisional current turn before `turn/start` answers. A
 	* notification never calls this: a cold-resumed thread replays the previous
-	* turn's notifications, so only `turn/started`, a pre-response server
-	* request, or the `turn/start` response may name the new turn.
+	* turn's notifications, so only a pre-response server request or the
+	* `turn/start` response may name the new turn.
 	*/
 	observePendingTurnId(id) {
 		if (this.turnCompleted === void 0) throw new Error("subagent-codex: app-server referenced a turn before turn/start");
@@ -1284,8 +1284,14 @@ var CodexAppServerWire = class {
 	handleNotification(method, params, order) {
 		if (method === "turn/started") {
 			if (string(params.threadId, "turn/started thread id") !== this.threadId) return;
-			const turn = object(params.turn, "turn/started turn");
-			if (this.turnCompleted !== void 0 && this.turnId === void 0) this.observePendingTurnId(string(turn.id, "turn/started turn id"));
+			object(params.turn, "turn/started turn");
+			if (this.turnCompleted !== void 0 && this.turnId === void 0) {
+				this.earlyTurnNotifications.push({
+					method,
+					params,
+					order: this.nextObservationOrder()
+				});
+			}
 			return;
 		}
 		if (method === "item/agentMessage/delta") {

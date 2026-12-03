@@ -323,6 +323,8 @@ interface FakeAppServerOptions {
   usageTotals?: readonly number[]
   /** Usage notifications sent before the `turn/start` response, as a resume replays them. */
   earlyUsageReplay?: readonly { turnId: string; counts: FakeUsageCounts }[]
+  /** A previous-turn `turn/started` sent before the `turn/start` response, as a resume replays it. */
+  earlyTurnStartedReplay?: readonly { turnId: string }[]
   /** Scripted completed items; when set, they replace the default final answer. */
   items?: readonly Record<string, unknown>[]
   /** Scripted in-progress assistant deltas sent around the turn start. */
@@ -494,6 +496,13 @@ function createAppServer(mode: AppServerMode, options: FakeAppServerOptions = {}
       return
     }
     if (request.method === 'turn/start' && request.id !== undefined) {
+      for (const replay of options.earlyTurnStartedReplay ?? []) {
+        send({
+          jsonrpc: '2.0',
+          method: 'turn/started',
+          params: { threadId: activeThreadId, turn: { id: replay.turnId } },
+        })
+      }
       for (const replay of options.earlyUsageReplay ?? []) {
         sendUsageAt(replay.turnId, replay.counts)
       }
@@ -2029,6 +2038,16 @@ describe('codex-cli LLM adapter stream', () => {
 
     expect(finishOf(chunks).reason).toEqual({ kind: 'stop' })
     expect(chunks).toContainEqual({ type: 'usage', usage: ADAPTER_USAGE })
+  })
+
+  it('buffers a replayed previous-turn turn/started before the turn/start response', async () => {
+    const { adapter } = await adapterFor(['success'], {
+      earlyTurnStartedReplay: [{ turnId: 'turn-previous' }],
+    })
+    const chunks = await collectAdapterChunks(adapter.stream(createAdapterRequest()))
+
+    expect(finishOf(chunks).reason).toEqual({ kind: 'stop' })
+    expect(chunks).toContainEqual({ type: 'text-delta', index: 0, text: 'review passed' })
   })
 
   it('counts a replayed usage snapshot once and two distinct responses separately', async () => {
