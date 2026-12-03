@@ -79,3 +79,14 @@ predicate listed above; the concrete repros are recorded here so the design pass
   authorizes the close; the digest comparison is skipped when the host supplies none.
 - Replay releases an answer that arrived after the owner started /goal resume, although
   ownerResumeEvidence rejects that same command as the acknowledgment.
+
+### Deferred reviewer verdict (section 4, 2026-12-03)
+
+- A recovery retry deletes its paid reservation before the payment check, so unavailable or rejected
+  compaction can issue a resume and persist two charges (or delete a paid final slot and block).
+- A failed counter rollback after a refused resume permanently charges an unused slot: the journal
+  is deleted before the rollback lands, so restart blocks the goal.
+- A transient read failure of consumed.json substitutes zero counters and refills an exhausted
+  budget; direct input releases the failed-write hold before the charge is durable.
+- A paid legacy extension is charged twice across the crash window, and an owner resume leaves the
+  next guard follow-up disarmed because the policy hold survives it.
