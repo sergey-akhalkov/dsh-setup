@@ -13,6 +13,7 @@ import { join } from 'node:path'
 import { PassThrough } from 'node:stream'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import type { CodexAppServerWire as DeclaredCodexWire } from '../lib/index.js'
 
 /** Must match the runtime constants; a CMD shim carries its wrapper here. */
 const SHIM_WRAPPER_ENV = 'CODEX_SHIM_WRAPPER'
@@ -322,6 +323,8 @@ interface FakeAppServerOptions {
   usageTotals?: readonly number[]
   /** Scripted completed items; when set, they replace the default final answer. */
   items?: readonly Record<string, unknown>[]
+  /** Scripted in-progress assistant deltas sent around the turn start. */
+  assistantDeltas?: readonly { itemId: string; delta: string }[]
   /** Text written to child stderr once the turn starts. */
   stderrText?: string
   /** Throw from the handle's `waitForExit` to simulate unconfirmed quiescence. */
@@ -386,6 +389,15 @@ function createAppServer(mode: AppServerMode, options: FakeAppServerOptions = {}
           turnId: 'turn-1',
           tokenUsage: { total, last: delta, modelContextWindow: 200000 },
         },
+      })
+    }
+  }
+  const sendAssistantDeltas = (): void => {
+    for (const { itemId, delta } of options.assistantDeltas ?? []) {
+      send({
+        jsonrpc: '2.0',
+        method: 'item/agentMessage/delta',
+        params: { threadId: activeThreadId, turnId: 'turn-1', itemId, delta },
       })
     }
   }
@@ -481,6 +493,7 @@ function createAppServer(mode: AppServerMode, options: FakeAppServerOptions = {}
           method: 'turn/started',
           params: { threadId: activeThreadId, turn: { id: 'turn-1' } },
         })
+        sendAssistantDeltas()
         // Let the adapter commit the turn id before the test can abort it.
         setTimeout(resolveTurnActive, 0)
         return
@@ -498,6 +511,7 @@ function createAppServer(mode: AppServerMode, options: FakeAppServerOptions = {}
             { type: 'agentMessage', phase: 'final_answer', text: 'review passed' },
           ]
           if (options.stderrText !== undefined) stderr.write(options.stderrText)
+          sendAssistantDeltas()
           for (const item of items) {
             send({
               jsonrpc: '2.0',
@@ -512,15 +526,16 @@ function createAppServer(mode: AppServerMode, options: FakeAppServerOptions = {}
             params: { threadId: activeThreadId, turn: { id: 'turn-1', status: 'completed' } },
           })
         } else if (mode === 'max-tokens') {
-          send({
-            jsonrpc: '2.0',
-            method: 'item/completed',
-            params: {
-              threadId: activeThreadId,
-              turnId: 'turn-1',
-              item: { type: 'agentMessage', phase: 'partial_answer', text: 'partial answer' },
-            },
-          })
+          const items = options.items ?? [
+            { type: 'agentMessage', phase: 'partial_answer', text: 'partial answer' },
+          ]
+          for (const item of items) {
+            send({
+              jsonrpc: '2.0',
+              method: 'item/completed',
+              params: { threadId: activeThreadId, turnId: 'turn-1', item },
+            })
+          }
           sendUsage()
           send({
             jsonrpc: '2.0',
@@ -1450,7 +1465,17 @@ const CODEX_CLI_CONTRACT = {
   retryPolicy: { mode: 'normal', maxRetries: 0 },
 } as const
 
+/** Compile-time check that the package declaration matches the adapter's wire calls. */
+function assertDeclaredWireContract(wire: DeclaredCodexWire): void {
+  void wire.startThread('/tmp', new AbortController().signal, false)
+  void wire.resumeThread('thread-id', '/tmp', new AbortController().signal)
+}
+
 describe('codex-cli LLM adapter contract', () => {
+  it('declares the persistent wire start and resume calls the adapter uses', () => {
+    expect(assertDeclaredWireContract).toBeTypeOf('function')
+  })
+
   it('registers the exact provider with metadata and an empty public catalog', async () => {
     const plugin = await loadPlugin()
     const spawn = createSpawn({})
@@ -1563,6 +1588,18 @@ const SCRIPTED_TURN_ITEMS: readonly Record<string, unknown>[] = [
       },
     ],
   },
+  {
+    type: 'fileChange',
+    id: 'change-2',
+    status: 'declined',
+    changes: [{ path: 'src/declined.ts', kind: { type: 'update' }, diff: '+refused\n' }],
+  },
+  {
+    type: 'fileChange',
+    id: 'change-3',
+    status: 'failed',
+    changes: [{ path: 'src/failed.ts', kind: { type: 'delete' }, diff: '-gone\n' }],
+  },
   { type: 'reasoning', id: 'reason-1', summary: ['Checked the failing test.'], content: [] },
   { type: 'agentMessage', id: 'message-1', phase: 'final_answer', text: 'review passed' },
 ]
@@ -1579,6 +1616,12 @@ const SCRIPTED_TRANSCRIPT = [
   '@@ -1 +1 @@',
   '-old',
   '+new',
+  '',
+  'file change (update, declined): src/declined.ts',
+  '+refused',
+  '',
+  'file change (delete, failed): src/failed.ts',
+  '-gone',
   '',
   'reasoning:',
   'Checked the failing test.',
@@ -1675,6 +1718,48 @@ describe('codex-cli LLM adapter stream', () => {
     })
   })
 
+  it('selects the actual user task, not later injected runtime context', async () => {
+    const { adapter, spawn } = await adapterFor(['success'])
+    await collectAdapterChunks(
+      adapter.stream(
+        createAdapterRequest({
+          messages: [
+            {
+              id: 'system-message',
+              role: 'system',
+              source: { kind: 'system-prompt' },
+              content: [{ type: 'text', text: 'You are a child agent.' }],
+            },
+            {
+              id: 'task-message',
+              role: 'user',
+              source: { kind: 'user' },
+              content: [{ type: 'text', text: 'Do the task.' }],
+            },
+            {
+              id: 'working-directory-message',
+              role: 'user',
+              source: { kind: 'working-directory' },
+              content: [{ type: 'text', text: 'The working directory changed.' }],
+            },
+            {
+              id: 'skill-catalog-message',
+              role: 'user',
+              source: { kind: 'skill-catalog' },
+              content: [{ type: 'text', text: '<available_skills></available_skills>' }],
+            },
+          ],
+        }),
+      ),
+    )
+    const turnStart = spawn.appServers[0]?.requests.find(
+      (request) => request.method === 'turn/start',
+    )
+    expect(turnStart?.params).toMatchObject({
+      input: [{ type: 'text', text: 'Do the task.', text_elements: [] }],
+    })
+  })
+
   it('projects commands, a file change, reasoning, and the final answer into one text stream', async () => {
     const { adapter } = await adapterFor(['success'], { items: SCRIPTED_TURN_ITEMS })
     const chunks = await collectAdapterChunks(adapter.stream(createAdapterRequest()))
@@ -1719,6 +1804,48 @@ describe('codex-cli LLM adapter stream', () => {
 
     expect(text).toBe(`$ npm test\nok 1 passed\nexit code: 0\n\n${answer}`)
     expect(text.match(/final answer/gu)).toHaveLength(1)
+  })
+
+  it('keeps a command whose rendered text equals the answer in place', async () => {
+    const rendered = '$ echo review passed'
+    const { adapter } = await adapterFor(['success'], {
+      items: [
+        {
+          type: 'commandExecution',
+          id: 'command-1',
+          command: 'echo review passed',
+          status: 'completed',
+        },
+        { type: 'agentMessage', id: 'message-1', phase: 'final_answer', text: rendered },
+      ],
+    })
+    const chunks = await collectAdapterChunks(adapter.stream(createAdapterRequest()))
+    const text = (
+      chunks.find((chunk) => (chunk as { type: string }).type === 'text-delta') as {
+        text: string
+      }
+    ).text
+
+    expect(text).toBe(`${rendered}\n\n${rendered}`)
+    expect(text.split(rendered)).toHaveLength(3)
+  })
+
+  it('reconciles an item delta with its completed message exactly once', async () => {
+    const { adapter } = await adapterFor(['success'], {
+      assistantDeltas: [{ itemId: 'message-1', delta: 'review ' }],
+      items: [
+        { type: 'agentMessage', id: 'message-1', phase: 'final_answer', text: 'review passed' },
+      ],
+    })
+    const chunks = await collectAdapterChunks(adapter.stream(createAdapterRequest()))
+    const text = (
+      chunks.find((chunk) => (chunk as { type: string }).type === 'text-delta') as {
+        text: string
+      }
+    ).text
+
+    expect(text).toBe('review passed')
+    expect(text.match(/review passed/gu)).toHaveLength(1)
   })
 
   it('fails a completed turn with a blank final answer despite projected command text', async () => {
@@ -1791,6 +1918,42 @@ describe('codex-cli LLM adapter stream', () => {
         },
       ],
       usageTotals: [9000, 9105],
+    })
+    const chunks = await collectAdapterChunks(adapter.stream(createAdapterRequest()))
+
+    expect(chunks).toContainEqual({
+      type: 'usage',
+      usage: {
+        inputTokens: 180,
+        outputTokens: 15,
+        totalTokens: 315,
+        cacheReadTokens: 100,
+        cacheWriteTokens: 20,
+        reasoningTokens: 5,
+      },
+    })
+  })
+
+  it('counts a replayed usage snapshot once and two distinct responses separately', async () => {
+    const first = {
+      totalTokens: 210,
+      inputTokens: 200,
+      cachedInputTokens: 100,
+      cacheWriteInputTokens: 20,
+      outputTokens: 10,
+      reasoningOutputTokens: 4,
+    }
+    const second = {
+      totalTokens: 105,
+      inputTokens: 100,
+      cachedInputTokens: 0,
+      cacheWriteInputTokens: 0,
+      outputTokens: 5,
+      reasoningOutputTokens: 1,
+    }
+    const { adapter } = await adapterFor(['success'], {
+      usageDeltas: [first, first, second],
+      usageTotals: [210, 210, 315],
     })
     const chunks = await collectAdapterChunks(adapter.stream(createAdapterRequest()))
 
@@ -1883,6 +2046,22 @@ describe('codex-cli LLM adapter stream', () => {
       'finish',
     ])
     expect(finishOf(chunks).reason).toEqual({ kind: 'max-tokens' })
+  })
+
+  it('fails a max-tokens turn whose selected answer is blank despite a usable partial answer', async () => {
+    const { adapter } = await adapterFor(['max-tokens'], {
+      items: [
+        { type: 'agentMessage', id: 'partial-1', phase: 'partial_answer', text: 'usable partial' },
+        { type: 'agentMessage', id: 'final-1', phase: 'final_answer', text: '   \n' },
+      ],
+    })
+    const chunks = await collectAdapterChunks(adapter.stream(createAdapterRequest()))
+    const finish = finishOf(chunks)
+    const failure = (finish.reason as { failure: { message: string } }).failure
+
+    expect(finish.reason).toMatchObject({ kind: 'error', failure: { code: 'UNKNOWN' } })
+    expect(failure.message).toContain('category: invalid-result')
+    expect(chunks).toContainEqual({ type: 'text-delta', index: 0, text: 'usable partial' })
   })
 
   it('maps an interrupted turn to an aborted finish', async () => {
@@ -1987,6 +2166,31 @@ describe('codex-cli LLM adapter stream', () => {
     expect(failure.message).toContain('category: transport')
     expect(failure.message).not.toContain('EIO canary')
     expect(appServer.terminated()).toBe(true)
+  })
+
+  it('survives a stderr error delivered after the completed stream was disposed', async () => {
+    const { adapter, spawn } = await adapterFor(['active'])
+    const streaming = collectAdapterChunks(adapter.stream(createAdapterRequest()))
+    await waitFor(() => spawn.appServers.length === 1, 'one app-server')
+    const appServer = spawn.appServers[0]
+    if (appServer === undefined) throw new Error('app-server missing')
+    await appServer.turnActive
+    const stderr = appServer.handle.stderr
+    const destroyStderr = stderr.destroy.bind(stderr)
+    // Deliver the queued destroy error after disposal has detached its listeners.
+    stderr.destroy = ((error?: Error) => {
+      setTimeout(() => {
+        destroyStderr(error)
+      }, 20)
+      return stderr
+    }) as typeof stderr.destroy
+
+    stderr.destroy(new Error('EIO canary'))
+    appServer.completeTurn()
+    const chunks = await streaming
+
+    expect(finishOf(chunks).reason).toEqual({ kind: 'stop' })
+    await new Promise((resolve) => setTimeout(resolve, 40))
   })
 
   it('publishes a teardown failure instead of a stop finish', async () => {
@@ -2380,6 +2584,30 @@ describe('codex-cli LLM adapter stream', () => {
     expect(appServer.requests.filter((request) => request.method === 'turn/start')).toHaveLength(1)
   })
 
+  it('emits retained in-progress assistant text once before an aborted finish', async () => {
+    const controller = new AbortController()
+    const { adapter, spawn } = await adapterFor(['active'], {
+      assistantDeltas: [{ itemId: 'message-delta', delta: 'retained answer' }],
+    })
+    const streaming = collectAdapterChunks(
+      adapter.stream(createAdapterRequest({ signal: controller.signal })),
+    )
+    await waitFor(() => spawn.appServers.length === 1, 'one app-server')
+    const appServer = spawn.appServers[0]
+    if (appServer === undefined) throw new Error('app-server missing')
+    await appServer.turnActive
+
+    controller.abort(new Error('stop requested'))
+    const chunks = await streaming
+    const finish = finishOf(chunks)
+    const textDelta = chunks.find((chunk) => (chunk as { type: string }).type === 'text-delta')
+
+    expect(finish.reason).toMatchObject({ kind: 'aborted', failure: { code: 'ABORTED' } })
+    expect(textDelta).toEqual({ type: 'text-delta', index: 0, text: 'retained answer' })
+    expect(chunks.indexOf(textDelta)).toBeLessThan(chunks.indexOf(finish))
+    expect((textDelta as { text: string }).text.match(/retained answer/gu)).toHaveLength(1)
+  })
+
   it('aborts before the handshake with no interrupt and no orphan', async () => {
     const controller = new AbortController()
     const { adapter, spawn } = await adapterFor(['stall'])
@@ -2403,6 +2631,60 @@ describe('codex-cli LLM adapter stream', () => {
       signal: 'SIGTERM',
     })
     expect(spawn.specs.filter((spec) => spec.argv.includes('app-server'))).toHaveLength(1)
+  })
+
+  it('aborts startup on a stderr error before initialization completes', async () => {
+    const { adapter, spawn } = await adapterFor(['stall'])
+    const streaming = collectAdapterChunks(adapter.stream(createAdapterRequest()))
+    await waitFor(() => spawn.appServers.length === 1, 'one stalled app-server')
+    const appServer = spawn.appServers[0]
+    if (appServer === undefined) throw new Error('app-server missing')
+
+    appServer.handle.stderr.destroy(new Error('EIO canary'))
+    const chunks = await streaming
+    const finish = finishOf(chunks)
+    const failure = (finish.reason as { failure: { message: string } }).failure
+
+    expect(finish.reason).toMatchObject({ kind: 'error', failure: { code: 'UNKNOWN' } })
+    expect(failure.message).toContain('category: transport')
+    expect(appServer.terminated()).toBe(true)
+    expect(
+      appServer.requests.some((request) =>
+        ['initialized', 'thread/start', 'thread/resume', 'turn/start'].includes(
+          String(request.method),
+        ),
+      ),
+    ).toBe(false)
+  })
+
+  it('does not publish stop when the request aborts during disposal and keeps the transcript', async () => {
+    const controller = new AbortController()
+    const { adapter, spawn } = await adapterFor(['active'])
+    const streaming = collectAdapterChunks(
+      adapter.stream(createAdapterRequest({ signal: controller.signal })),
+    )
+    await waitFor(() => spawn.appServers.length === 1, 'one app-server')
+    const appServer = spawn.appServers[0]
+    if (appServer === undefined) throw new Error('app-server missing')
+    await appServer.turnActive
+    const waitForExit = appServer.handle.waitForExit
+    let releaseWait: () => void = () => {}
+    const gate = new Promise<void>((resolve) => {
+      releaseWait = resolve
+    })
+    appServer.handle.waitForExit = async () => {
+      await gate
+      await waitForExit()
+    }
+
+    appServer.completeTurn()
+    await waitFor(() => appServer.terminated(), 'disposal to start')
+    controller.abort(new Error('stop during disposal'))
+    releaseWait()
+    const chunks = await streaming
+
+    expect(finishOf(chunks).reason).toMatchObject({ kind: 'aborted', failure: { code: 'ABORTED' } })
+    expect(chunks).toContainEqual({ type: 'text-delta', index: 0, text: 'review passed' })
   })
 
   it('runs two visible children concurrently on separate app-server processes and thread entries', async () => {

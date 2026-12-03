@@ -26,14 +26,17 @@
  */
 import { spawnSync } from 'node:child_process'
 import {
+  closeSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
+  openSync,
   readdirSync,
   readFileSync,
+  readSync,
   writeFileSync,
 } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { homedir, tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { zstdDecompressSync } from 'node:zlib'
@@ -63,6 +66,7 @@ const report = {
   runRoot: null,
   home: null,
   workspace: null,
+  childWorkspace: null,
   parentSessionId: null,
   childSessionId: null,
   parentSessionFile: null,
@@ -71,9 +75,11 @@ const report = {
   descriptor: null,
   requestHeader: null,
   assistantMessage: null,
+  parentSettlement: null,
   turnEnd: null,
   subagentLifecycle: null,
   threadStore: null,
+  codexRollout: null,
   headless: null,
   checks,
 }
@@ -209,6 +215,52 @@ function findSessionFiles(root) {
   return found
 }
 
+/** Read one text file's first line without loading a large rollout. */
+function readFirstLine(path) {
+  const descriptor = openSync(path, 'r')
+  try {
+    let text = ''
+    let position = 0
+    const buffer = Buffer.alloc(64 * 1024)
+    while (!text.includes('\n') && position < 4 * 1024 * 1024) {
+      const read = readSync(descriptor, buffer, 0, buffer.length, position)
+      if (read === 0) break
+      text += buffer.toString('utf8', 0, read)
+      position += read
+    }
+    return text.split('\n')[0]
+  } finally {
+    closeSync(descriptor)
+  }
+}
+
+/**
+ * Find the Codex rollout for one persistent thread and return the cwd its
+ * app-server recorded, the direct proof that thread/start received it.
+ * shortcut: assumes Codex keeps persistent rollouts under ~/.codex/sessions
+ * with the thread id in the file name; upgrade if that layout changes.
+ */
+function codexRollout(threadId) {
+  const root = join(homedir(), '.codex', 'sessions')
+  if (!existsSync(root)) return undefined
+  let found
+  const walk = (directory) => {
+    if (found !== undefined) return
+    for (const entry of readdirSync(directory, { withFileTypes: true })) {
+      const path = join(directory, entry.name)
+      if (entry.isDirectory()) walk(path)
+      else if (entry.name.startsWith('rollout-') && entry.name.endsWith(`${threadId}.jsonl`)) {
+        found = path
+        return
+      }
+    }
+  }
+  walk(root)
+  if (found === undefined) return undefined
+  const header = JSON.parse(readFirstLine(found))
+  return { path: found, cwd: header?.payload?.cwd }
+}
+
 function payload(records, type) {
   return records.find((record) => record.type === type)?.data
 }
@@ -243,11 +295,14 @@ function main() {
   report.runRoot = runRoot
   const home = join(runRoot, 'home')
   const workspace = join(runRoot, 'workspace')
+  const childWorkspace = join(runRoot, 'child-workspace')
   const eventsLog = process.env.DSH_ACCEPT_LOG ?? join(runRoot, 'events.jsonl')
   report.home = home
   report.workspace = workspace
+  report.childWorkspace = childWorkspace
   mkdirSync(home, { recursive: true })
   mkdirSync(workspace, { recursive: true })
+  mkdirSync(childWorkspace, { recursive: true })
   writeFileSync(
     join(workspace, 'fake-task.md'),
     '# Fake acceptance task\n\nProve the hidden codex-cli route.\n',
@@ -259,6 +314,7 @@ function main() {
     DSH_TELEMETRY_DISABLED: '1',
     DSH_TELEMETRY_MODE: 'OFF',
     DSH_ACCEPT_LOG: eventsLog,
+    DSH_ACCEPT_CHILD_CWD: childWorkspace,
   }
   for (const key of ['DSH_PROFILE', 'DSH_PROFILE_DIR', 'DSH_SESSION_ID', 'DSH_WEB_URL']) {
     delete env[key]
@@ -413,6 +469,28 @@ function main() {
     `${String(assistant?.message?.source?.provider)}/${String(assistant?.message?.source?.model)}`,
   )
   check('child assistant/message has text', assistantText.length > 0, assistantText.length)
+  check(
+    'child answer is the distinctive route token',
+    assistantText.includes('CODEX-ROUTE-OK'),
+    assistantText.slice(0, 2000),
+  )
+
+  const settlements = payloads(parent.records, 'user/message').filter(
+    (message) =>
+      message?.source?.kind === 'subagent-settled' && message?.source?.senderSessionId === childId,
+  )
+  const settlementText = settlements.map(messageText).join('\n')
+  report.parentSettlement =
+    settlements.length === 0
+      ? null
+      : { source: settlements[0]?.source ?? null, text: settlementText.slice(0, 2000) }
+  check('parent received one child settlement notice', settlements.length === 1, settlements.length)
+  const distinctAnswer = assistantText.trim()
+  check(
+    'settlement notice carries the child answer',
+    distinctAnswer.length > 0 && settlementText.includes(distinctAnswer),
+    settlementText.slice(0, 2000),
+  )
 
   const turnEnd = payload(child.records, 'turn/end')
   report.turnEnd = turnEnd ?? null
@@ -441,10 +519,16 @@ function main() {
     end?.durationMs,
   )
 
-  const threadFile = join(workspace, '.dsh', 'delegation', 'codex-visible-threads.json')
+  const threadFile = join(childWorkspace, '.dsh', 'delegation', 'codex-visible-threads.json')
   const threadStore = existsSync(threadFile) ? JSON.parse(readFileSync(threadFile, 'utf8')) : null
   const thread = threadStore?.threads?.find((entry) => entry.sessionId === childId)
   report.threadStore = thread ?? null
+  check(
+    'thread store lives under the child workspace, not the parent workspace',
+    existsSync(threadFile) &&
+      !existsSync(join(workspace, '.dsh', 'delegation', 'codex-visible-threads.json')),
+    threadFile,
+  )
   check(
     'thread store records the child Codex thread',
     typeof thread?.threadId === 'string',
@@ -452,11 +536,19 @@ function main() {
   )
   check(
     'thread ran read-only in the child workspace',
-    thread?.sandbox === 'read-only' && thread?.cwd === workspace,
+    thread?.sandbox === 'read-only' && thread?.cwd === childWorkspace,
     `${String(thread?.sandbox)} ${String(thread?.cwd)}`,
   )
   check('thread sentinel omitted the Codex model', thread?.model === null, thread?.model)
   check('thread store records no inherited parent effort', thread?.effort === null, thread?.effort)
+
+  const rollout = typeof thread?.threadId === 'string' ? codexRollout(thread.threadId) : undefined
+  report.codexRollout = rollout === undefined ? null : { path: rollout.path, cwd: rollout.cwd }
+  check(
+    'Codex thread/start received the child workspace',
+    typeof rollout?.cwd === 'string' && resolve(rollout.cwd) === resolve(childWorkspace),
+    rollout?.cwd,
+  )
 }
 
 try {
