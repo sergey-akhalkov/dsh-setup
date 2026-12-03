@@ -36,8 +36,8 @@ non-physical stop.
 - **Recovery with one owner**: a `loop-guard` reset is owned by its automatic follow-up turn; the
   supervisor does not resume on a reset and clears the reset suppression when the follow-up settles
   with a resumable checkpoint. A `loop-guard` final, `max-tokens`, agent error, or exhausted transport
-  compacts and resumes once; if compaction or the resume fails, the goal blocks with
-  `continuity-stopped`. Budget and round-cap exhaustion block and are not bypassed; the consumed
+  compacts and resumes once; an initial resume refusal enters the retry ladder, and a refused retry
+  blocks with `continuity-stopped`. Budget and round-cap exhaustion block and are not bypassed; the consumed
   resumes survive a restart. `recovery.enabled: false` restores the block.
 - **Visible status**: every adoption, resume, recovery step, assumption, pending decision, and stop
   writes one bounded status line and one non-waking notice; the effective `defaultOnPending` is a
