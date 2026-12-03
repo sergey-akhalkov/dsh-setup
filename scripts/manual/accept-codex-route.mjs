@@ -5,16 +5,23 @@
  * The acceptance boots the real installed DSH CLI on a throwaway `DSH_HOME`,
  * installs the built `@dsh-setup/plugin-codex-subagent` package plus the
  * scripted parent adapter in `scripts/manual/fixtures/codex-route-provider`,
- * and runs `dsh --profile probe --json "<task>"` from a temp workspace. The
- * scripted parent emits exactly one `codex_subagent` tool call; the native
- * child then runs the real Codex app-server with the owner's `~/.codex` login.
+ * and runs `dsh --profile probe --json` from a temp workspace:
  *
- * The decisive evidence is the child Session's `assistant/message` source:
- * `provider: "codex-cli"`, `model: "codex-default"`, with a completed
- * `turn/end`. Catalog rows and request headers are recorded but never treated
- * as proof on their own. The harness also records the subagent lifecycle
- * events (`local: true`, `stopReason: "completed"`, duration) through a small
- * observer in the fixture, and the Codex thread-store record.
+ * - Phase A starts one `codex_subagent` child with a codeword prompt and
+ *   records the complete child evidence plus the parent settlement notice.
+ * - Phase B cold-resumes the same parent Session in a second CLI process and
+ *   sends the child one `send_message`, proving the same child Session and
+ *   Codex thread continue with a `resume` request header.
+ * - Phase C starts a fresh stop scenario whose long-running child turn is
+ *   interrupted through the fixture's `interruptByUser` call; the harness
+ *   snapshots and polls the Codex app-server PIDs to prove Stop hit a live
+ *   process and none survived.
+ *
+ * The decisive evidence is the child Session's `assistant/message` source
+ * (`provider: "codex-cli"`, `model: "codex-default"`) plus the parent's native
+ * `subagent-settled` notice. Catalog rows and request headers are recorded but
+ * never treated as proof on their own. The fixture logs the subagent lifecycle
+ * (`local`, `stopReason`, duration) and the interrupt receipt.
  *
  * Requirements: the real DSH CLI (`DSH_CLI`, PATH, or the installed Desktop
  * CLI), the built plugin package, the owner's Codex login, and network/pnpm
@@ -24,7 +31,7 @@
  * Env: `DSH_CLI` overrides the CLI command (quote a path with spaces);
  *      `DSH_ACCEPT_LOG` overrides the observer log path.
  */
-import { spawnSync } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
 import {
   closeSync,
   existsSync,
@@ -46,6 +53,9 @@ const pluginDir = join(repoRoot, 'packages', 'plugin-codex-subagent')
 const fixtureDir = join(repoRoot, 'scripts', 'manual', 'fixtures', 'codex-route-provider')
 const PROFILE = 'probe'
 const DEFAULT_ROUTE = { provider: 'codex-cli', model: 'codex-default' }
+const CODEWORD = 'ORCHID-7'
+const STOPPED_WORDING = 'was stopped before it finished'
+const PID_WAIT_MS = 20_000
 const PROFILE_PATCH = [
   '- id: agent-default-model',
   '  config:',
@@ -81,6 +91,8 @@ const report = {
   threadStore: null,
   codexRollout: null,
   headless: null,
+  resume: null,
+  stop: null,
   checks,
 }
 
@@ -99,10 +111,14 @@ function quote(arg) {
   return `"${arg.replaceAll('"', '\\"')}"`
 }
 
+function commandLine(base, args) {
+  const baseCommand = base.includes(' ') && !base.startsWith('"') ? quote(base) : base
+  return [baseCommand, ...args.map(quote)].join(' ')
+}
+
 /** Run one CLI command through the shell so the Windows `.cmd` shim works. */
 function run(base, args, options = {}) {
-  const baseCommand = base.includes(' ') && !base.startsWith('"') ? quote(base) : base
-  const command = [baseCommand, ...args.map(quote)].join(' ')
+  const command = commandLine(base, args)
   const result = spawnSync(command, {
     shell: true,
     cwd: options.cwd ?? repoRoot,
@@ -120,6 +136,59 @@ function run(base, args, options = {}) {
   }
 }
 
+/**
+ * Run one CLI command while streaming its output and sampling a poll callback.
+ * The stop phase uses the samples to see the child app-server appear and go.
+ */
+function runStreaming(base, args, options = {}) {
+  const command = commandLine(base, args)
+  return new Promise((resolveStream) => {
+    const child = spawn(command, {
+      shell: true,
+      cwd: options.cwd ?? repoRoot,
+      env: options.env ?? process.env,
+      windowsHide: true,
+    })
+    let stdout = ''
+    let stderr = ''
+    let timedOut = false
+    let pollError
+    const samples = []
+    child.stdout.setEncoding('utf8')
+    child.stderr.setEncoding('utf8')
+    child.stdout.on('data', (chunk) => {
+      stdout += chunk
+    })
+    child.stderr.on('data', (chunk) => {
+      stderr += chunk
+    })
+    const sample = () => {
+      const at = Date.now()
+      try {
+        samples.push({ at, pids: [...options.poll()] })
+      } catch (error) {
+        pollError = error instanceof Error ? error.message : String(error)
+      }
+    }
+    if (options.poll !== undefined) sample()
+    const pollTimer =
+      options.poll === undefined ? undefined : setInterval(sample, options.pollMs ?? 1_000)
+    const timer = setTimeout(() => {
+      timedOut = true
+      child.kill()
+    }, options.timeout ?? 600_000)
+    child.on('error', (error) => {
+      stderr += `${String(error)}\n`
+    })
+    child.on('close', (status) => {
+      clearTimeout(timer)
+      if (pollTimer !== undefined) clearInterval(pollTimer)
+      if (options.poll !== undefined) sample()
+      resolveStream({ command, status, stdout, stderr, timedOut, samples, pollError })
+    })
+  })
+}
+
 function tail(text, lines = 12) {
   return text.trim().split('\n').slice(-lines).join('\n')
 }
@@ -128,6 +197,20 @@ function failure(command, result) {
   return new Error(
     `${command} exited ${String(result.status)}\n${tail(result.stdout)}\n${tail(result.stderr)}`.trim(),
   )
+}
+
+/** Decode a `--json` NDJSON stream; non-JSON diagnostics are ignored. */
+function jsonEvents(text) {
+  return text
+    .split(/\r?\n/)
+    .filter((line) => line.trim() !== '')
+    .flatMap((line) => {
+      try {
+        return [JSON.parse(line)]
+      } catch {
+        return []
+      }
+    })
 }
 
 /** Locate the real installed CLI without hard-coding a machine path. */
@@ -159,6 +242,54 @@ function resolveDshCli() {
 
 function fileSpec(path) {
   return `file:${path.replaceAll('\\', '/')}`
+}
+
+/**
+ * Snapshot the live Codex app-server PIDs. The app-server is the only Codex
+ * process this acceptance starts of its own, and the command line keeps
+ * unrelated Codex CLI processes out.
+ * shortcut: matches `codex` processes whose command line says `app-server`;
+ * upgrade if Codex renames the subcommand or runs it through another image.
+ */
+function appServerPids() {
+  if (process.platform === 'win32') {
+    const command =
+      "Get-CimInstance Win32_Process -Filter \"Name='codex.exe'\" | Where-Object { $_.CommandLine -match 'app-server' } | ForEach-Object { $_.ProcessId }"
+    const result = spawnSync(
+      'powershell.exe',
+      ['-NoProfile', '-NonInteractive', '-Command', command],
+      { encoding: 'utf8', timeout: 30_000 },
+    )
+    if (result.error !== undefined) throw result.error
+    if (result.status !== 0)
+      throw new Error(`app-server PID snapshot failed: ${tail(result.stderr)}`)
+    return new Set(
+      result.stdout.split(/\s+/u).filter(Boolean).map(Number).filter(Number.isSafeInteger),
+    )
+  }
+  const result = spawnSync('ps', ['-Ao', 'pid=,command='], { encoding: 'utf8', timeout: 30_000 })
+  if (result.error !== undefined) throw result.error
+  if (result.status !== 0) throw new Error(`app-server PID snapshot failed: ${tail(result.stderr)}`)
+  return new Set(
+    result.stdout
+      .split('\n')
+      .map((line) => line.trim())
+      .filter((line) => line.includes('codex') && line.includes('app-server'))
+      .map((line) => Number.parseInt(line, 10))
+      .filter(Number.isSafeInteger),
+  )
+}
+
+/** Wait until every named app-server PID is gone, or the timeout expires. */
+async function waitForPidsGone(pids, timeoutMs) {
+  const deadline = Date.now() + timeoutMs
+  let survivors = [...pids]
+  while (survivors.length > 0 && Date.now() < deadline) {
+    await new Promise((resolveDelay) => setTimeout(resolveDelay, 500))
+    const live = appServerPids()
+    survivors = survivors.filter((pid) => live.has(pid))
+  }
+  return survivors
 }
 
 /**
@@ -202,7 +333,8 @@ function readSessionFile(path) {
   return { path, header, records: records.slice(1) }
 }
 
-function findSessionFiles(root) {
+function readSessions(home) {
+  const root = join(home, 'sessions')
   const found = []
   const walk = (directory) => {
     for (const entry of readdirSync(directory, { withFileTypes: true })) {
@@ -212,7 +344,7 @@ function findSessionFiles(root) {
     }
   }
   if (existsSync(root)) walk(root)
-  return found
+  return found.map(readSessionFile)
 }
 
 /** Read one text file's first line without loading a large rollout. */
@@ -284,7 +416,39 @@ function messageText(message) {
     .join('')
 }
 
-function main() {
+/** All parent settlement notices attributed to one child. */
+function childSettlements(parent, childId) {
+  return payloads(parent.records, 'user/message').filter(
+    (message) =>
+      message?.source?.kind === 'subagent-settled' && message?.source?.senderSessionId === childId,
+  )
+}
+
+/** The parent settlement check shared by the baseline and resume phases. */
+function checkSettlement(phase, settlement, childId, stopReason, text) {
+  check(
+    `${phase}: settlement source is a subagent-settled notice`,
+    settlement?.source?.kind === 'subagent-settled' && settlement?.source?.form === 'notice',
+    `${String(settlement?.source?.kind)}/${String(settlement?.source?.form)}`,
+  )
+  check(
+    `${phase}: settlement records stopReason ${stopReason}`,
+    settlement?.source?.stopReason === stopReason,
+    settlement?.source?.stopReason,
+  )
+  check(
+    `${phase}: settlement sender is the child Session`,
+    settlement?.source?.senderSessionId === childId,
+    settlement?.source?.senderSessionId,
+  )
+  check(
+    `${phase}: settlement notice carries the codeword`,
+    text.includes(CODEWORD),
+    text.slice(0, 2000),
+  )
+}
+
+async function main() {
   const cli = resolveDshCli()
   report.dshCli = cli
   const version = run(cli, ['--version'])
@@ -342,37 +506,32 @@ function main() {
   if (fixtureInstall.status !== 0) throw failure(fixtureInstall.command, fixtureInstall)
   writeFileSync(join(home, 'profiles', PROFILE, 'cordis.patch.yml'), PROFILE_PATCH)
 
-  const startedAt = Date.now()
-  const headless = run(cli, ['--profile', PROFILE, '--json', 'Run the fake acceptance task.'], {
+  // Phase A: one baseline child carrying the codeword.
+  const baselineStartedAt = Date.now()
+  const baseline = run(cli, ['--profile', PROFILE, '--json', 'Run the fake acceptance task.'], {
     env,
     cwd: workspace,
   })
-  const elapsedMs = Date.now() - startedAt
   report.headless = {
-    command: headless.command,
-    exitCode: headless.status,
-    durationMs: elapsedMs,
-    stderrTail: tail(headless.stderr),
+    command: baseline.command,
+    exitCode: baseline.status,
+    durationMs: Date.now() - baselineStartedAt,
+    stderrTail: tail(baseline.stderr),
   }
-  check('headless run exits 0', headless.status === 0, `exit ${String(headless.status)}`)
+  check('baseline run exits 0', baseline.status === 0, `exit ${String(baseline.status)}`)
 
-  const events = headless.stdout
-    .split(/\r?\n/)
-    .filter((line) => line.trim() !== '')
-    .flatMap((line) => {
-      try {
-        return [JSON.parse(line)]
-      } catch {
-        return []
-      }
-    })
+  const events = jsonEvents(baseline.stdout)
   const parentSessionId = events.find((event) => event.type === 'session')?.sessionId
   report.parentSessionId = parentSessionId ?? null
   if (parentSessionId === undefined) {
-    throw new Error(`the --json stream carried no parent session id\n${tail(headless.stdout)}`)
+    throw new Error(`the --json stream carried no parent session id\n${tail(baseline.stdout)}`)
   }
   const final = events.find((event) => event.type === 'final')
-  check('parent final turn completed', final?.reason?.kind === 'completed', final?.reason?.kind)
+  check(
+    'baseline parent final turn completed',
+    final?.reason?.kind === 'completed',
+    final?.reason?.kind,
+  )
   const toolCalls = events.filter(
     (event) => event.type === 'tool_call' && event.tool === 'codex_subagent',
   )
@@ -386,7 +545,7 @@ function main() {
     toolResult?.result,
   )
 
-  const sessions = findSessionFiles(join(home, 'sessions')).map(readSessionFile)
+  const sessions = readSessions(home)
   const parent = sessions.find((session) => session.header.id === parentSessionId)
   if (parent === undefined) throw new Error('the parent Session log was not found')
   report.parentSessionFile = parent.path
@@ -470,35 +629,30 @@ function main() {
   )
   check('child assistant/message has text', assistantText.length > 0, assistantText.length)
   check(
-    'child answer is the distinctive route token',
-    assistantText.includes('CODEX-ROUTE-OK'),
+    'child answer is the codeword',
+    assistantText.includes(CODEWORD),
     assistantText.slice(0, 2000),
   )
 
-  const settlements = payloads(parent.records, 'user/message').filter(
-    (message) =>
-      message?.source?.kind === 'subagent-settled' && message?.source?.senderSessionId === childId,
-  )
-  const settlementText = settlements.map(messageText).join('\n')
+  const settlements = childSettlements(parent, childId)
+  const settlement = settlements.at(-1)
+  const settlementText = messageText(settlement)
   report.parentSettlement =
-    settlements.length === 0
+    settlement === undefined
       ? null
-      : { source: settlements[0]?.source ?? null, text: settlementText.slice(0, 2000) }
+      : { source: settlement.source ?? null, text: settlementText.slice(0, 2000) }
   check('parent received one child settlement notice', settlements.length === 1, settlements.length)
-  const distinctAnswer = assistantText.trim()
-  check(
-    'settlement notice carries the child answer',
-    distinctAnswer.length > 0 && settlementText.includes(distinctAnswer),
-    settlementText.slice(0, 2000),
-  )
+  checkSettlement('baseline', settlement, childId, 'completed', settlementText)
 
   const turnEnd = payload(child.records, 'turn/end')
   report.turnEnd = turnEnd ?? null
   check('child turn/end completed', turnEnd?.reason?.kind === 'completed', turnEnd?.reason?.kind)
 
-  const observer = readJsonLines(eventsLog)
-  const start = observer.find((entry) => entry.type === 'subagent/start' && entry.id === childId)
-  const end = observer.find(
+  const baselineObserver = readJsonLines(eventsLog)
+  const start = baselineObserver.find(
+    (entry) => entry.type === 'subagent/start' && entry.id === childId,
+  )
+  const end = baselineObserver.find(
     (entry) =>
       entry.type === 'subagent/end' && entry.id === childId && entry.runId === start?.runId,
   )
@@ -520,8 +674,11 @@ function main() {
   )
 
   const threadFile = join(childWorkspace, '.dsh', 'delegation', 'codex-visible-threads.json')
-  const threadStore = existsSync(threadFile) ? JSON.parse(readFileSync(threadFile, 'utf8')) : null
-  const thread = threadStore?.threads?.find((entry) => entry.sessionId === childId)
+  const readThread = () => {
+    const threadStore = existsSync(threadFile) ? JSON.parse(readFileSync(threadFile, 'utf8')) : null
+    return threadStore?.threads?.find((entry) => entry.sessionId === childId)
+  }
+  const thread = readThread()
   report.threadStore = thread ?? null
   check(
     'thread store lives under the child workspace, not the parent workspace',
@@ -549,10 +706,302 @@ function main() {
     typeof rollout?.cwd === 'string' && resolve(rollout.cwd) === resolve(childWorkspace),
     rollout?.cwd,
   )
+
+  // Phase B: cold-resume the same parent Session and ask the child for the codeword.
+  const resumeEnv = {
+    ...env,
+    DSH_ACCEPT_SCENARIO: 'resume',
+    DSH_ACCEPT_CHILD_ID: childId,
+  }
+  const resumeStartedAt = Date.now()
+  const resumed = run(
+    cli,
+    [
+      '--profile',
+      PROFILE,
+      '--json',
+      '--session-id',
+      parentSessionId,
+      'Ask the child to repeat the codeword.',
+    ],
+    { env: resumeEnv, cwd: workspace },
+  )
+  report.resume = {
+    command: resumed.command,
+    exitCode: resumed.status,
+    durationMs: Date.now() - resumeStartedAt,
+    stderrTail: tail(resumed.stderr),
+  }
+  check('cold resume run exits 0', resumed.status === 0, `exit ${String(resumed.status)}`)
+
+  const resumeEvents = jsonEvents(resumed.stdout)
+  const resumedSession = resumeEvents.find((event) => event.type === 'session')
+  check(
+    'cold resume adopted the same parent Session',
+    resumedSession?.sessionId === parentSessionId,
+    `${String(resumedSession?.sessionId)}/${parentSessionId}`,
+  )
+  const resumeFinal = resumeEvents.find((event) => event.type === 'final')
+  check(
+    'resumed parent final turn completed',
+    resumeFinal?.reason?.kind === 'completed',
+    resumeFinal?.reason?.kind,
+  )
+  const sendCalls = resumeEvents.filter(
+    (event) => event.type === 'tool_call' && event.tool === 'send_message',
+  )
+  check(
+    'resumed parent emitted exactly one send_message call',
+    sendCalls.length === 1,
+    sendCalls.length,
+  )
+  const sendResult = resumeEvents.find(
+    (event) => event.type === 'tool_result' && event.callId === sendCalls[0]?.callId,
+  )
+  check('send_message call completed', sendResult?.status === 'completed', sendResult?.result)
+
+  const resumedSessions = readSessions(home)
+  const resumedParent = resumedSessions.find((session) => session.header.id === parentSessionId)
+  const resumedChild = resumedSessions.find((session) => session.header.id === childId)
+  if (resumedParent === undefined) throw new Error('the resumed parent Session log was not found')
+  if (resumedChild === undefined) throw new Error('the resumed child Session log was not found')
+  const resumedCatalog = payloads(resumedParent.records, 'subagent/catalog')
+  check(
+    'cold resume kept the child Session id in the parent catalog',
+    resumedCatalog.length === 1 && resumedCatalog[0]?.childId === childId,
+    resumedCatalog.map((entry) => entry?.childId),
+  )
+
+  const resumeSettlements = childSettlements(resumedParent, childId)
+  const resumeSettlement = resumeSettlements.at(-1)
+  const resumeSettlementText = messageText(resumeSettlement)
+  report.resume.settlement =
+    resumeSettlement === undefined
+      ? null
+      : { source: resumeSettlement.source ?? null, text: resumeSettlementText.slice(0, 2000) }
+  check(
+    'resumed parent received the child settlement',
+    resumeSettlements.length === 2,
+    resumeSettlements.length,
+  )
+  checkSettlement('resume', resumeSettlement, childId, 'completed', resumeSettlementText)
+
+  const childHeaders = payloads(resumedChild.records, 'request/header')
+  const latestChildHeader = childHeaders.at(-1)
+  report.resume.latestChildHeader = latestChildHeader ?? null
+  check(
+    'latest child request/header reason is resume',
+    latestChildHeader?.reason === 'resume',
+    latestChildHeader?.reason,
+  )
+  check(
+    'resumed child request header carries the exact hidden route',
+    latestChildHeader?.header?.config?.provider === DEFAULT_ROUTE.provider &&
+      latestChildHeader?.header?.config?.model === DEFAULT_ROUTE.model,
+    `${String(latestChildHeader?.header?.config?.provider)}/${String(latestChildHeader?.header?.config?.model)}`,
+  )
+  const childTurnEnds = payloads(resumedChild.records, 'turn/end')
+  const lastChildTurnEnd = childTurnEnds.at(-1)
+  report.resume.childTurnEnds = childTurnEnds
+  check('child completed a second turn', childTurnEnds.length === 2, childTurnEnds.length)
+  check(
+    'child last turn/end completed',
+    lastChildTurnEnd?.reason?.kind === 'completed',
+    lastChildTurnEnd?.reason?.kind,
+  )
+
+  const resumedThread = readThread()
+  report.resume.threadStore = resumedThread ?? null
+  check(
+    'thread store entry kept the same threadId',
+    resumedThread?.threadId === thread?.threadId,
+    `${String(resumedThread?.threadId)}/${String(thread?.threadId)}`,
+  )
+  check(
+    'thread store entry kept the same timestamp',
+    resumedThread?.timestamp === thread?.timestamp,
+    `${String(resumedThread?.timestamp)}/${String(thread?.timestamp)}`,
+  )
+
+  const resumeObserver = readJsonLines(eventsLog)
+  const resumeStarts = resumeObserver.filter(
+    (entry) => entry.type === 'subagent/start' && entry.id === childId,
+  )
+  const resumeEnds = resumeObserver.filter(
+    (entry) => entry.type === 'subagent/end' && entry.id === childId,
+  )
+  const secondStart = resumeStarts[1]
+  const secondEnd = resumeEnds.find((entry) => entry.runId === secondStart?.runId)
+  report.resume.lifecycle = {
+    starts: resumeStarts.length,
+    ends: resumeEnds.length,
+    secondEnd: secondEnd ?? null,
+  }
+  check(
+    'cold resume published a second subagent/start',
+    resumeStarts.length === 2 && secondStart?.runId !== resumeStarts[0]?.runId,
+    `${resumeStarts.length} starts`,
+  )
+  check(
+    'cold resume published a second subagent/end completed',
+    resumeEnds.length === 2 && secondEnd?.stopReason === 'completed',
+    `${resumeEnds.length} ends, ${String(secondEnd?.stopReason)}`,
+  )
+
+  // Phase C: a fresh stop scenario; Stop must interrupt a live app-server.
+  let baselinePids = new Set()
+  let pidSnapshotError
+  try {
+    baselinePids = appServerPids()
+  } catch (error) {
+    pidSnapshotError = error instanceof Error ? error.message : String(error)
+  }
+  const stopStartedAt = Date.now()
+  const stopped = await runStreaming(
+    cli,
+    ['--profile', PROFILE, '--json', 'Run the stop acceptance task.'],
+    {
+      env: { ...env, DSH_ACCEPT_SCENARIO: 'stop' },
+      cwd: workspace,
+      poll: appServerPids,
+      pollMs: 1_000,
+    },
+  )
+  report.stop = {
+    command: stopped.command,
+    exitCode: stopped.status,
+    durationMs: Date.now() - stopStartedAt,
+    stderrTail: tail(stopped.stderr),
+    timedOut: stopped.timedOut,
+    pollError: stopped.pollError ?? null,
+    baselinePids: [...baselinePids],
+    samples: stopped.samples,
+  }
+  check('stop run exits 0', stopped.status === 0, `exit ${String(stopped.status)}`)
+
+  const stopEvents = jsonEvents(stopped.stdout)
+  const stopParentSessionId = stopEvents.find((event) => event.type === 'session')?.sessionId
+  const stopFinal = stopEvents.find((event) => event.type === 'final')
+  check(
+    'stop parent final turn completed',
+    stopFinal?.reason?.kind === 'completed',
+    stopFinal?.reason?.kind,
+  )
+  if (stopParentSessionId === undefined) {
+    throw new Error(`the stop --json stream carried no parent session id\n${tail(stopped.stdout)}`)
+  }
+
+  const stopSessions = readSessions(home)
+  const stopParent = stopSessions.find((session) => session.header.id === stopParentSessionId)
+  if (stopParent === undefined) throw new Error('the stop parent Session log was not found')
+  const stopCatalogRows = payloads(stopParent.records, 'subagent/catalog')
+  const stopCatalog = stopCatalogRows[0]
+  check(
+    'stop parent recorded exactly one subagent/catalog row',
+    stopCatalogRows.length === 1,
+    stopCatalogRows.length,
+  )
+  const stopChildId = stopCatalog?.childId
+  report.stop.parentSessionId = stopParentSessionId
+  report.stop.childSessionId = stopChildId ?? null
+  if (typeof stopChildId !== 'string') throw new Error('the stop catalog row carried no child id')
+
+  const stopChild = stopSessions.find((session) => session.header.id === stopChildId)
+  if (stopChild === undefined)
+    throw new Error(`the stop child Session ${stopChildId} was not found`)
+  const stopTurnEnds = payloads(stopChild.records, 'turn/end')
+  const stopTurnEnd = stopTurnEnds.at(-1)
+  report.stop.turnEnds = stopTurnEnds
+  check(
+    'stop child turn/end reason is aborted with reason.user',
+    stopTurnEnd?.reason?.kind === 'aborted' && stopTurnEnd?.reason?.reason?.kind === 'user',
+    stopTurnEnd?.reason,
+  )
+
+  const stopSettlements = childSettlements(stopParent, stopChildId)
+  const stopSettlement = stopSettlements.at(-1)
+  const stopSettlementText = messageText(stopSettlement)
+  report.stop.settlement =
+    stopSettlement === undefined
+      ? null
+      : { source: stopSettlement.source ?? null, text: stopSettlementText.slice(0, 2000) }
+  check(
+    'stop parent received one child settlement notice',
+    stopSettlements.length === 1,
+    stopSettlements.length,
+  )
+  check(
+    'stop settlement records stopReason aborted',
+    stopSettlement?.source?.stopReason === 'aborted',
+    stopSettlement?.source?.stopReason,
+  )
+  check(
+    'stop settlement wording says the child was stopped before it finished',
+    stopSettlementText.includes(STOPPED_WORDING),
+    stopSettlementText.slice(0, 2000),
+  )
+
+  const stopObserver = readJsonLines(eventsLog)
+  const stopStart = stopObserver.find(
+    (entry) => entry.type === 'subagent/start' && entry.id === stopChildId,
+  )
+  const stopEnd = stopObserver.find(
+    (entry) =>
+      entry.type === 'subagent/end' && entry.id === stopChildId && entry.runId === stopStart?.runId,
+  )
+  const stopInterrupt = stopObserver.find(
+    (entry) => entry.type === 'subagent/interrupt' && entry.id === stopChildId,
+  )
+  report.stop.lifecycle = {
+    start: stopStart ?? null,
+    end: stopEnd ?? null,
+    interrupt: stopInterrupt ?? null,
+  }
+  check(
+    'fixture recorded one accepted interrupt',
+    stopInterrupt?.accepted === true,
+    stopInterrupt ?? 'no interrupt entry',
+  )
+  check(
+    'fixture subagent/end stopReason aborted',
+    stopEnd?.stopReason === 'aborted',
+    stopEnd?.stopReason,
+  )
+
+  const observedPids = new Set()
+  for (const sample of stopped.samples) {
+    for (const pid of sample.pids) {
+      if (!baselinePids.has(pid)) observedPids.add(pid)
+    }
+  }
+  const observed = [...observedPids]
+  const interruptAt = typeof stopInterrupt?.at === 'number' ? stopInterrupt.at : undefined
+  const liveBeforeInterrupt =
+    interruptAt !== undefined &&
+    stopped.samples.some(
+      (sample) => sample.at <= interruptAt && observed.some((pid) => sample.pids.includes(pid)),
+    )
+  const survivors = observed.length === 0 ? [] : await waitForPidsGone(observed, PID_WAIT_MS)
+  report.stop.appServer = {
+    observedPids: observed,
+    sampledCount: stopped.samples.length,
+    liveBeforeInterrupt,
+    survivors,
+    interruptAt: interruptAt ?? null,
+    snapshotError: pidSnapshotError ?? null,
+  }
+  check('app-server PID snapshot succeeded', pidSnapshotError === undefined, pidSnapshotError)
+  check('stop run observed a live Codex app-server', observed.length > 0, observed)
+  check(
+    'app-server was live when the fixture requested Stop',
+    liveBeforeInterrupt,
+    `${String(interruptAt)} vs ${String(stopped.samples.at(-1)?.at)}`,
+  )
+  check('no observed Codex app-server survives Stop', survivors.length === 0, survivors)
 }
 
 try {
-  main()
+  await main()
 } catch (error) {
   fail('acceptance completed', error)
 } finally {
