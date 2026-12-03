@@ -194,8 +194,10 @@ request. Both paths cost a Codex request and tokens, and reviews are slow by nat
 multiply the runs; the rules engine's task progress note is the cheap alternative. The user's Codex
 sandbox and config govern the target's permissions; the fork adds no approval UI and grants nothing
 interactively. The visible child is read-only; write work uses the external
-`codex-subagent-write` provider in an isolated worktree. Stderr from Codex is forwarded to the
-Harness process stderr. Spawn argv is fixed; prompt text only travels over stdin. The visible child's
+`codex-subagent-write` provider in an isolated worktree. Child `stderr` is drained and never
+forwarded, so credential-bearing CLI diagnostics stay out of the Harness process logs; failures
+report structured stage/category facts and the login remedy only. Spawn argv is fixed; prompt text
+only travels over stdin. The visible child's
 thread store holds no prompt text or credentials, and its durable Session transcript is as sensitive
 as any native tool transcript.
 

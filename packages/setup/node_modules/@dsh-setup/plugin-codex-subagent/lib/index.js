@@ -464,6 +464,20 @@ function streamText(stream) {
 	});
 }
 /**
+* Consume a stream without retaining or forwarding its bytes.
+* @param stream - child stderr, when the process exposes one.
+* @returns a promise settling when the stream ends, closes, or errors.
+*/
+function drainStream(stream) {
+	if (stream === void 0) return Promise.resolve();
+	return new Promise((resolve) => {
+		stream.on("data", () => {});
+		stream.once("error", resolve);
+		stream.once("end", resolve);
+		stream.once("close", resolve);
+	});
+}
+/**
 * Run `codex --version` against one resolved executable and return its version.
 * @param executable - resolved CLI path.
 * @param spawn - subprocess service spawn operation.
@@ -501,14 +515,14 @@ async function runCodexVersion(executable, spawn, spec) {
 		throw new CodexCliError(`could not start "${executable}" for \`--version\`: ${error instanceof Error ? error.message : String(error)}; ${CODEX_PATH_HINT}`);
 	}
 	try {
-		const [outcome, output, errors] = await Promise.all([
+		const [outcome, output] = await Promise.all([
 			child.done,
 			streamText(child.stdout),
-			streamText(child.stderr)
+			drainStream(child.stderr)
 		]);
-		if (outcome.exitCode !== 0) throw new CodexCliError(`"${executable}" failed \`--version\` with ${outcome.signal === null ? `exit code ${String(outcome.exitCode)}` : `signal ${outcome.signal}`}${errors.trim().length > 0 ? `: ${errors.trim()}` : ""}; ${CODEX_PATH_HINT}`);
+		if (outcome.exitCode !== 0) throw new CodexCliError(`"${executable}" failed \`--version\` with ${outcome.signal === null ? `exit code ${String(outcome.exitCode)}` : `signal ${outcome.signal}`}; ${CODEX_PATH_HINT}`);
 		const version = parseCodexVersion(output);
-		if (version === void 0) throw new CodexCliError(`"${executable}" did not report a version from \`--version\`${output.trim().length > 0 ? ` (output: ${JSON.stringify(output.trim().slice(0, 200))})` : ""}; ${CODEX_PATH_HINT}`);
+		if (version === void 0) throw new CodexCliError(`"${executable}" did not report a version from \`--version\`; ${CODEX_PATH_HINT}`);
 		return version;
 	} finally {
 		plan.cleanup();
@@ -704,8 +718,11 @@ function failureInfo(turn) {
 		case "serverOverloaded":
 		case "internalServerError": return { category: "service" };
 		case "cyberPolicy":
-		case "misalignmentPolicyViolation":
-		case "unauthorized": return { category: "access-policy" };
+		case "misalignmentPolicyViolation": return { category: "access-policy" };
+		case "unauthorized": return {
+			category: "access-policy",
+			unauthorized: true
+		};
 		case "badRequest":
 		case "threadRollbackFailed":
 		case "other": return { category: "product-error" };
@@ -718,11 +735,11 @@ function failureInfo(turn) {
 	return info !== null && typeof info === "object" && !Array.isArray(info) ? objectFailureInfo(info) : { category: "unknown" };
 }
 /**
- * Map one Codex token breakdown to DSH usage counts. Codex `inputTokens`
- * includes cache reads and cache writes; DSH input counts only uncached input,
- * so both cache classes are subtracted out. Uses the final per-response `last`
- * breakdown, never the cumulative thread `total`: a resumed thread's total
- * includes earlier turns and would double-count them.
+ * Map one Codex per-response token breakdown to DSH usage counts. Codex
+ * `inputTokens` includes cache reads and cache writes; DSH input counts only
+ * uncached input, so both cache classes are subtracted out. The wire sums the
+ * per-response `last` breakdowns across the turn and never the cumulative
+ * thread `total`: a resumed thread's total includes earlier turns.
  * @param value - `ThreadTokenUsage.last` from `thread/tokenUsage/updated`.
  * @returns the mapped usage, or undefined when the counts are unusable.
  */
@@ -745,6 +762,23 @@ function tokenUsageFromBreakdown(value) {
 		cacheReadTokens: cached,
 		cacheWriteTokens: cacheWrite,
 		reasoningTokens: reasoning
+	};
+}
+/**
+* Add one per-response usage delta to the turn's aggregate.
+* @param left - accumulated DSH usage for the current turn.
+* @param right - next per-response DSH usage delta.
+* @returns the summed usage; `totalTokens` survives only when both sides carry it.
+*/
+function addUsage(left, right) {
+	const total = left.totalTokens === void 0 || right.totalTokens === void 0 ? void 0 : left.totalTokens + right.totalTokens;
+	return {
+		inputTokens: left.inputTokens + right.inputTokens,
+		outputTokens: left.outputTokens + right.outputTokens,
+		...total === void 0 ? {} : { totalTokens: total },
+		cacheReadTokens: left.cacheReadTokens + right.cacheReadTokens,
+		cacheWriteTokens: left.cacheWriteTokens + right.cacheWriteTokens,
+		reasoningTokens: left.reasoningTokens + right.reasoningTokens
 	};
 }
 function unattendedDiagnostic(mode, request, decision, reason) {
@@ -844,6 +878,7 @@ var CodexAppServerWire = class {
 	lastPartialAnswer;
 	lastUnphasedAnswer;
 	transcript = [];
+	recordTranscript = false;
 	diagnostic;
 	failure;
 	terminalStatus;
@@ -854,12 +889,13 @@ var CodexAppServerWire = class {
 	inputEnded = false;
 	terminalObserved = false;
 	closed = false;
-	constructor(input, output, permissionMode, model, sandbox, reasoningEffort) {
+	constructor(input, output, permissionMode, model, sandbox, reasoningEffort, recordTranscript = false) {
 		this.input = input;
 		this.permissionMode = permissionMode;
 		this.model = model;
 		this.sandbox = sandbox;
 		this.reasoningEffort = reasoningEffort;
+		this.recordTranscript = recordTranscript;
 		this.transport = new JsonRpcLineTransport(input, output);
 		this.fatal.promise.catch(() => {});
 		this.transport.onRequest((method, params) => this.handleServerRequest(method, params));
@@ -992,13 +1028,11 @@ var CodexAppServerWire = class {
 		this.terminalStatus = String(status);
 		if (status !== "completed") {
 			const parsed = failureInfo(terminal);
-			this.recordFailure(parsed.httpStatus === void 0 ? {
-				stage: "turn",
-				category: parsed.category
-			} : {
+			this.recordFailure({
 				stage: "turn",
 				category: parsed.category,
-				httpStatus: parsed.httpStatus
+				...parsed.httpStatus === void 0 ? {} : { httpStatus: parsed.httpStatus },
+				...parsed.unauthorized === void 0 ? {} : { unauthorized: parsed.unauthorized }
 			});
 			if (parsed.sandboxFailure) this.recordDiagnostic("sandbox execution", "failed", "Codex reported a sandbox failure", completed.order);
 			if (parsed.maxTokens) return {
@@ -1046,13 +1080,18 @@ var CodexAppServerWire = class {
 		}] : [];
 	}
 	/**
-	* The readable turn transcript: assistant messages, terminal command
-	* executions, file changes, and reasoning in observation order. A blank line
-	* separates items; a single newline separates an item's own lines.
-	* @returns the joined transcript text, possibly empty before any item.
+	* The adapter-only readable turn transcript: assistant messages, terminal
+	* command executions, file changes, and reasoning in observation order, with
+	* the selected answer last and exactly once. A blank line separates items; a
+	* single newline separates an item's own lines. Empty when the wire was
+	* created without transcript recording.
+	* @returns the joined transcript text.
 	*/
 	collectTranscript() {
-		return this.transcript.join("\n\n");
+		if (!this.recordTranscript) return "";
+		const selected = this.lastFinalAnswer ?? this.lastPartialAnswer ?? this.lastUnphasedAnswer;
+		const items = selected !== void 0 && selected.trim().length > 0 ? [...this.transcript.filter((item) => item !== selected), selected] : [...this.transcript];
+		return items.join("\n\n");
 	}
 	/**
 	* The latest safe unattended permission fact observed for this run.
@@ -1077,11 +1116,18 @@ var CodexAppServerWire = class {
 		return this.terminalStatus;
 	}
 	/**
-	* The last usable token usage reported for this turn.
+	* The accumulated usable token usage for this turn. A provider total is
+	* preserved only when it equals the aggregate billed input plus output.
 	* @returns the mapped DSH usage, when the app-server reported counts.
 	*/
 	collectUsage() {
-		return this.lastUsage;
+		const usage = this.lastUsage;
+		if (usage === void 0) return void 0;
+		if (usage.totalTokens === void 0) return usage;
+		const billedInput = usage.inputTokens + usage.cacheReadTokens + usage.cacheWriteTokens;
+		if (usage.totalTokens === billedInput + usage.outputTokens) return usage;
+		const { totalTokens: _total, ...withoutTotal } = usage;
+		return withoutTotal;
 	}
 	/** Detach JSON-RPC listeners and reject outstanding requests. Idempotent. */
 	close() {
@@ -1239,15 +1285,17 @@ var CodexAppServerWire = class {
 				const text = typeof item.text === "string" ? item.text : (() => {
 					throw new Error("subagent-codex: app-server returned an invalid agent message");
 				})();
-				if (text.trim().length > 0) this.transcript.push(text);
+				if (this.recordTranscript && text.trim().length > 0) this.transcript.push(text);
 				if (item.phase === "final_answer") this.lastFinalAnswer = text;
 				else if (item.phase === "partial_answer") this.lastPartialAnswer = text;
 				else if (item.phase === null) this.lastUnphasedAnswer = text;
 				else if (item.phase !== "commentary") throw new Error(`subagent-codex: app-server returned an unknown agent message phase ${JSON.stringify(item.phase)}`);
 				return;
 			}
-			const projected = item.type === "commandExecution" ? commandExecutionText(item) : item.type === "fileChange" ? fileChangeText(item) : item.type === "reasoning" ? reasoningText(item) : void 0;
-			if (projected !== void 0) this.transcript.push(projected);
+			if (this.recordTranscript) {
+				const projected = item.type === "commandExecution" ? commandExecutionText(item) : item.type === "fileChange" ? fileChangeText(item) : item.type === "reasoning" ? reasoningText(item) : void 0;
+				if (projected !== void 0) this.transcript.push(projected);
+			}
 			return;
 		}
 		if (method === "thread/tokenUsage/updated") {
@@ -1265,7 +1313,8 @@ var CodexAppServerWire = class {
 				return;
 			}
 			if (id !== this.turnId) return;
-			this.lastUsage = tokenUsageFromBreakdown(object(params.tokenUsage, "thread/tokenUsage/updated token usage").last);
+			const delta = tokenUsageFromBreakdown(object(params.tokenUsage, "thread/tokenUsage/updated token usage").last);
+			if (delta !== void 0) this.lastUsage = this.lastUsage === void 0 ? delta : addUsage(this.lastUsage, delta);
 			return;
 		}
 		if (method !== "turn/completed") return;
@@ -1470,13 +1519,16 @@ async function startCodexRun(request, spec) {
 		}, thrown(error));
 	}
 	const wire = new CodexAppServerWire(child.stdout, child.stdin, spec.permissionMode, spec.model, spec.sandbox, spec.reasoningEffort);
-	const onStderr = (chunk) => {
-		const bytes = typeof chunk === "string" ? Buffer.from(chunk) : chunk;
-		try {
-			writeFileSync(process.stderr.fd, bytes);
-		} catch {}
+	const stderrFailure = Promise.withResolvers();
+	stderrFailure.promise.catch(() => {});
+	const onStderr = () => {};
+	const onStderrError = (error) => {
+		stderrFailure.reject(new CodexRunFailure({
+			stage: "process",
+			category: "transport",
+			codexVersion: spec.codexVersion
+		}, thrown(error)));
 	};
-	const onStderrError = () => {};
 	child.stderr?.on("data", onStderr);
 	child.stderr?.on("error", onStderrError);
 	const disposeProcess = async () => {
@@ -1607,7 +1659,7 @@ async function startCodexRun(request, spec) {
 	const result = settleRunResult({
 		attempt: async () => {
 			try {
-				const terminal = await Promise.race([wire.runTurn(texts, runAbort.signal), publishedProcessFailure]);
+				const terminal = await Promise.race([wire.runTurn(texts, runAbort.signal), publishedProcessFailure, stderrFailure.promise]);
 				if (terminal.stopReason === "completed") return {
 					...terminal,
 					...reviewMeta
@@ -1965,6 +2017,41 @@ function adapterAbortedFinish(message) {
 	};
 }
 /**
+* Whether failure facts identify a rejected credential rather than another
+* access-policy refusal.
+* @param facts - structured failure facts.
+* @returns `true` for HTTP 401 or Codex `unauthorized`.
+*/
+function isInvalidCredential(facts) {
+	return facts.httpStatus === 401 || facts.unauthorized === true;
+}
+/**
+* Project observed transcript text as one DSH text block.
+* @param text - joined transcript text, possibly empty.
+* @returns the ordered block chunks.
+*/
+function* transcriptTextChunks(text) {
+	if (text.length === 0) return;
+	yield {
+		type: "block-start",
+		index: 0,
+		blockType: "text"
+	};
+	yield {
+		type: "text-delta",
+		index: 0,
+		text
+	};
+	yield {
+		type: "block-end",
+		index: 0,
+		block: {
+			type: "text",
+			text
+		}
+	};
+}
+/**
  * Compose the external provider's failure facts, login remedy, and unattended
  * permission diagnostic for one adapter turn.
  * @param facts - stage/category/status facts.
@@ -1973,7 +2060,7 @@ function adapterAbortedFinish(message) {
  * @returns the multi-line diagnostic.
  */
 function adapterFailureDiagnostic(facts, executable, permission) {
-	const login = facts.httpStatus === 401 ? codexLoginHint(executable) : void 0;
+	const login = isInvalidCredential(facts) ? codexLoginHint(executable) : void 0;
 	return [
 		failureDiagnostic(facts),
 		...login === void 0 ? [] : [login],
@@ -2040,14 +2127,19 @@ async function* streamCodexAdapter(options, spec) {
 		yield adapterErrorFinish(`subagent-codex: could not start the Codex app-server: ${thrown(error).message}`);
 		return;
 	}
-	const wire = new CodexAppServerWire(child.stdout, child.stdin, spec.permissionMode, spec.model, spec.sandbox, spec.reasoningEffort);
-	const onStderr = (chunk) => {
-		const bytes = typeof chunk === "string" ? Buffer.from(chunk) : chunk;
-		try {
-			writeFileSync(process.stderr.fd, bytes);
-		} catch {}
+	const wire = new CodexAppServerWire(child.stdout, child.stdin, spec.permissionMode, spec.model, spec.sandbox, spec.reasoningEffort, true);
+	const stderrFailure = Promise.withResolvers();
+	stderrFailure.promise.catch(() => {});
+	const onStderr = () => {};
+	const onStderrError = (error) => {
+		stderrFailure.reject(new CodexRunFailure({
+			stage: "process",
+			category: "transport",
+			codexVersion: codex.version
+		}, thrown(error)));
 	};
 	child.stderr?.on("data", onStderr);
+	child.stderr?.on("error", onStderrError);
 	const processFailure = child.done.then((outcome) => {
 		throw new CodexRunFailure({
 			stage: "process",
@@ -2081,6 +2173,27 @@ async function* streamCodexAdapter(options, spec) {
 		throw error;
 	});
 	publishedProcessFailure.catch(() => {});
+	let disposed = false;
+	const dispose = async () => {
+		if (disposed) return;
+		disposed = true;
+		signal?.removeEventListener("abort", onAbort);
+		try {
+			await disposeCodexChild(wire, child, codex.version);
+		} finally {
+			child.stderr?.off("data", onStderr);
+			child.stderr?.off("error", onStderrError);
+			shimCleanup();
+		}
+	};
+	const teardownFacts = (error) => error instanceof CodexRunFailure ? {
+		...error.facts,
+		codexVersion: codex.version
+	} : {
+		stage: "teardown",
+		category: "unknown",
+		codexVersion: codex.version
+	};
 	let stage = "initialize";
 	try {
 		wire.start();
@@ -2091,52 +2204,53 @@ async function* streamCodexAdapter(options, spec) {
 			spec.rememberThread?.(threadId);
 		} else await Promise.race([wire.resumeThread(spec.threadId, spec.cwd, runAbort.signal), processFailure]);
 		stage = "turn";
-		const terminal = await Promise.race([wire.runTurn(texts, runAbort.signal), publishedProcessFailure]);
+		const terminal = await Promise.race([wire.runTurn(texts, runAbort.signal), publishedProcessFailure, stderrFailure.promise]);
 		const usage = wire.collectUsage();
 		const text = wire.collectTranscript();
-		if (text.length > 0) {
-			yield {
-				type: "block-start",
-				index: 0,
-				blockType: "text"
-			};
-			yield {
-				type: "text-delta",
-				index: 0,
-				text
-			};
-			yield {
-				type: "block-end",
-				index: 0,
-				block: {
-					type: "text",
-					text
-				}
-			};
+		let disposeFailure;
+		try {
+			await dispose();
+		} catch (error) {
+			disposeFailure = error;
 		}
+		yield* transcriptTextChunks(text);
 		if (usage !== void 0) yield {
 			type: "usage",
 			usage
 		};
+		if (disposeFailure !== void 0) {
+			const facts = teardownFacts(disposeFailure);
+			yield adapterErrorFinish(adapterFailureDiagnostic(facts, codex.path, wire.collectDiagnostic()), facts.httpStatus, "UNKNOWN");
+			return;
+		}
 		yield {
 			type: "finish",
 			reason: { kind: terminal.stopReason === "max-tokens" ? "max-tokens" : "stop" }
 		};
 	} catch (error) {
 		const usage = wire.collectUsage();
+		const text = wire.collectTranscript();
+		let disposeFailure;
+		try {
+			await dispose();
+		} catch (disposeError) {
+			disposeFailure = disposeError;
+		}
+		yield* transcriptTextChunks(text);
+		if (usage !== void 0) yield {
+			type: "usage",
+			usage
+		};
+		if (disposeFailure !== void 0) {
+			const facts = teardownFacts(disposeFailure);
+			yield adapterErrorFinish(adapterFailureDiagnostic(facts, codex.path, wire.collectDiagnostic()), facts.httpStatus, "UNKNOWN");
+			return;
+		}
 		if (signal?.aborted || runAbort.signal.aborted) {
-			if (usage !== void 0) yield {
-				type: "usage",
-				usage
-			};
 			yield adapterAbortedFinish("subagent-codex: the Codex turn was aborted");
 			return;
 		}
 		if (wire.collectTerminalStatus() === "interrupted") {
-			if (usage !== void 0) yield {
-				type: "usage",
-				usage
-			};
 			yield adapterAbortedFinish("subagent-codex: the Codex turn was interrupted");
 			return;
 		}
@@ -2150,18 +2264,13 @@ async function* streamCodexAdapter(options, spec) {
 			}),
 			codexVersion: codex.version
 		};
-		if (usage !== void 0) yield {
-			type: "usage",
-			usage
-		};
-		yield adapterErrorFinish(adapterFailureDiagnostic(facts, codex.path, wire.collectDiagnostic()), facts.httpStatus, facts.httpStatus === 401 ? "INVALID_CREDENTIAL" : "UNKNOWN");
+		yield adapterErrorFinish(adapterFailureDiagnostic(facts, codex.path, wire.collectDiagnostic()), facts.httpStatus, isInvalidCredential(facts) ? "INVALID_CREDENTIAL" : "UNKNOWN");
 	} finally {
-		signal?.removeEventListener("abort", onAbort);
-		child.stderr?.off("data", onStderr);
-		try {
-			await disposeCodexChild(wire, child, codex.version);
-		} catch {}
-		shimCleanup();
+		if (!disposed) {
+			try {
+				await dispose();
+			} catch {}
+		}
 	}
 }
 /**
@@ -2381,5 +2490,5 @@ function apply(ctx, config = {}) {
 	ctx.tools.register(codexSubagentTool(ctx, resolved));
 }
 //#endregion
-export { BUNDLED_CODEX_PACKAGE, CODEX_PERMISSION_MODES, CODEX_SANDBOX_MODES, CodexCliError, Config, DEFAULT_CODEX_PERMISSION_MODE, DEFAULT_DISPOSE_GRACE_MS, apply, bundledCodexInfo, codexAppServerArgs, codexLoginCommand, codexSpawnPlan, codexSubagentStatus, codexTargetTriple, discoverCodexPath, inject, name, parseCodexVersion, resolveCodexCli };
+export { BUNDLED_CODEX_PACKAGE, CODEX_PERMISSION_MODES, CODEX_SANDBOX_MODES, CodexAppServerWire, CodexCliError, Config, DEFAULT_CODEX_PERMISSION_MODE, DEFAULT_DISPOSE_GRACE_MS, apply, bundledCodexInfo, codexAppServerArgs, codexLoginCommand, codexSpawnPlan, codexSubagentStatus, codexTargetTriple, discoverCodexPath, inject, name, parseCodexVersion, resolveCodexCli };
 

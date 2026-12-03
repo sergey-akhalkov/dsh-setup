@@ -110,3 +110,4 @@ export declare function codexSubagentStatus(
  */
 export declare function apply(ctx: Context, config?: Config): void
 export type { CodexPermissionMode, CodexSandboxMode }
+export * from './wire.js'
