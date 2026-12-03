@@ -53,3 +53,5 @@ older host that does not.
 ## Implementation notes (2026-12-03)
 
 Docs surface for the instanceId field: locale/en.json line 4 (market description), docs/telegram.md configuration table (insert after chatId, re-pad to the 138-char Meaning width), packages/plugin-telegram/README.md configuration table (insert after chatId, 121-char width), docs/plugins.md duplicate table, packages/setup/defaults.yml comment, docs/setup-composition.md; generated vendored copies refresh with pnpm gen only. Validation style: silent-normalize then an inert reason with one info line (config.ts:77-116, index.ts:180-183); no ru.json exists for this plugin.
+
+Close note: task 1.1 implementation is in flight on lane-telegram-owner-1; the merge checklist is the two surface reports above.
