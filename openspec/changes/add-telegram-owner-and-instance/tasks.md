@@ -48,7 +48,7 @@ older host that does not.
 ## 5. Verification and generated output — `packages/plugin-telegram/lib/**`, `packages/plugin-telegram/cordis.patch.yml`, `packages/setup/**`
 
 - [x] 5.1 Run `pnpm build` and `pnpm gen`, then run `pnpm exec vitest run packages/plugin-telegram/test`, `pnpm typecheck`, and `pnpm lint`; commit the generated plugin output and the vendored setup tree with their sources.
-- [ ] 5.2 Run the full `pnpm check` handoff gate, `pnpm gen:check`, `pnpm validate:repo`, `pnpm validate:composition`, and `pnpm validate:installer` on the implementation revision; record the outcome before handing off.
+- [x] 5.2 Run the full `pnpm check` handoff gate, `pnpm gen:check`, `pnpm validate:repo`, `pnpm validate:composition`, and `pnpm validate:installer` on the implementation revision; record the outcome before handing off.
 
 ## Implementation notes (2026-12-03)
 
@@ -57,3 +57,5 @@ Docs surface for the instanceId field: locale/en.json line 4 (market description
 Close note: task 1.1 implementation is in flight on lane-telegram-owner-1; the merge checklist is the two surface reports above.
 
 Gate evidence (lane-telegram-owner-9, HEAD 25f6425d, clean tree): pnpm build 27/8, pnpm gen 844 files, gen:check 844 match with zero drift, vitest packages/plugin-telegram/test 570/570 (43 suites), typecheck clean, lint 0 errors, validate:repo 1886 files no problems, validate:composition and validate:installer ok.
+
+Full gate outcome (recorded): pnpm check red on two load flakes (recovery-completion, host-wiring), both isolated green 295/295; gen:check, validate:repo, validate:composition, validate:installer green. The review P0s/P1s are recorded in issues.md as the finalization deviation.

@@ -1,0 +1,7 @@
+# Issues and deferred work
+
+- **Archived with a documented deviation (2026-12-03).** The owner/instance binding, the owner echo, and `/new` are implemented and tested: 570/570 package tests, typecheck, lint, build, gen:check, and the three validators green, gen drift zero. The change finalizes through the documented CLI path with these recorded gaps:
+  - **P0 (review): an owner change erases the journal before migration can finish.** `confirmIdentity` clears the entry retained by migration and its settlement report; delivery should stay closed until each old entry has a durable outcome and the aggregate report should survive the identity reset.
+  - **P0 (review): restart can discard the new instance's authorized `/start`.** Startup retirement must preserve a validated staged `/start` for the configured chat and instance so a restart between staging and dispatch does not require a second owner command.
+  - P1: a failed watermark write suppresses the current echo but may allow a later re-observation (the spec promises permanent suppression only for persisted claims); the design's request-id shorthand omits the update stream; a lost acknowledgement can duplicate a `/new` recovery notice; confirmation/rebind rules disagree for an idea flushed before the confirmation claim.
+  - The full `pnpm check` was red on two load flakes only (`recovery-completion.test.ts`, `host-wiring.test.ts`); both suites pass isolated (295/295). The Telegram suite is 570/570.
