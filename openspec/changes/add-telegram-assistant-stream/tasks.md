@@ -106,7 +106,7 @@ state field, so no shared contract is serialized before the lane starts.
 ## 13. Split-delivery review remediation — `packages/plugin-telegram/src/host/{format,outbox,session-observer}.ts`, `packages/plugin-telegram/test/{format,outbox,topics-observer}.test.ts`, `openspec/changes/add-telegram-assistant-stream/{specs/telegram-bridge/spec.md,proposal.md,design.md}`, `docs/telegram.md`
 
 - [x] 13.1 Modify the parent "Rate-limited delivery" requirement in the delta so one assistant identity is one or more ordered messages, one rate slot per part; align proposal/design and the per-message language.
-- [ ] 13.2 Give error notices an explicit single-message mode (bounded trim, live topic resolution) instead of splitting; test an oversized direct and retained error.
+- [x] 13.2 Give error notices an explicit single-message mode (bounded trim, live topic resolution) instead of splitting; test an oversized direct and retained error.
 - [ ] 13.3 Define zero/partial/complete multipart outcomes: retain an eligible completion only before the first part lands, record and warn on terminal partial delivery so its prefix cannot replay; test suspension and a definitive send error on part two through turn end and recovery.
 - [ ] 13.4 Carry the suspension epoch into multipart delivery and recheck it before every part/retry; test a gate close and reopen during the held second slot sends only the first part.
 - [x] 13.5 Never issue a whitespace-only part: consume separators at a boundary without a send; test plain and formatted full-part-then-blank-line inputs.
