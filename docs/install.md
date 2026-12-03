@@ -296,6 +296,12 @@ changing it**:
    patched keeps its effective config;
 5. proves the live profile files are byte-identical afterwards.
 
+When the copied Desktop profile still depends on or selects `@dsh-setup/setup` or a standalone
+`@dsh-setup/plugin-*` bundle, the command refuses before composing or installing, names those bundles,
+leaves the copied and live profile files unchanged, and points to the copy-only rehearsal in
+[Migrate from the dsh-setup identity](#migrate-from-the-dsh-setup-identity). It never removes the
+legacy bundle or edits the copied patch.
+
 The running app is never stopped or restarted and the live profile is never written, so the command is
 safe from an agent session or the in-app terminal. It exits non-zero on a failed check, keeps the live
 snapshot for recovery, and keeps the throwaway home with `DSH_KEEP=1` for inspection. The owner home
@@ -312,8 +318,215 @@ current one, and fails the verification when the installed version is not the re
 resolved version is already current, the run changes nothing and reports that version. The Hindsight
 phase is skipped when the runtime is configured and healthy; `-RepairHindsight` forces it.
 
+A profile that still depends on or selects `@dsh-setup/setup` or a standalone `@dsh-setup/plugin-*`
+bundle is not updated: the installer refuses it as a legacy identity. Use
+[Migrate from the dsh-setup identity](#migrate-from-the-dsh-setup-identity) once, then return here.
+
 To pin an exact version or install a checkout, use the downloaded-file form with `-SetupVersion` or
 `-SetupSpec`; older listed versions remain installable if you need to pin back.
+
+## Migrate from the dsh-setup identity
+
+Version 1.x shipped `@dsh-setup/setup` and standalone `@dsh-setup/plugin-*` bundles. The 2.0.0 release
+moves the repository, package scope, row ids, and prompt sections to `dsh-studio`. A 1.x profile is a
+different package identity, not an update target: the installer detects any remaining legacy bundle
+before it writes and refuses, in normal and `-DryRun` modes alike. Migration is a one-time manual
+procedure; after it, the [Update](#update) path applies again.
+
+The old repository name, installer URL, and market source are retired. GitHub may redirect the old
+raw URL (`https://raw.githubusercontent.com/sergey-akhalkov/dsh-setup/main/install.ps1`) to the renamed
+repository instead of returning 404, so do not treat a redirect as a working legacy path; use the
+commands below and the [new market source](#re-add-the-market-source-and-install). Close DeepSeek
+Harness for every profile-writing step and run the installer from an external PowerShell window.
+
+1. **Snapshot the profile.** Copy the `desktop` profile directory, which carries the manifest and the
+   patch, somewhere outside the Harness home. This copy is the rollback source; the installer's own
+   `.dsh-studio-backups` directory covers only its own run. Adjust the path if `DSH_HOME` is not
+   `%USERPROFILE%\.dsh`:
+
+   ```powershell
+   $snapshot = Join-Path $env:USERPROFILE 'dsh-setup-profile-backup'
+   New-Item -ItemType Directory $snapshot -Force | Out-Null
+   Copy-Item "$env:USERPROFILE\.dsh\profiles\desktop" (Join-Path $snapshot 'desktop') -Recurse
+   ```
+
+2. **Confirm the refusal.** Download the installer as shown under [One command](#one-command), then run
+   it once in each mode with the app closed:
+
+   ```powershell
+   $installer = Join-Path $env:TEMP 'dsh-studio-install.ps1'
+   Invoke-WebRequest https://raw.githubusercontent.com/sergey-akhalkov/dsh-studio/main/install.ps1 -OutFile $installer
+   & $installer -DryRun
+   & $installer
+   ```
+
+   Both runs stop before the plan or any profile write, name every legacy bundle, and print the
+   matching `dsh plugin --profile desktop remove …` commands. A mixed profile that already selects
+   `@dsh-studio/setup` is refused the same way: legacy detection takes precedence.
+
+3. **Rehearse on a throwaway copy.** Keep this work in one PowerShell window so the earlier variables
+   stay in scope. Copy the same profile into a temporary Harness home, point `DSH_HOME` at it, and
+   perform the removals, patch retargeting, and install there first. `-NoHindsight` and
+   `-NoDesktopShortcut` keep the rehearsal away from the machine's Hindsight runtime and Desktop, and
+   `-NoStopApp -NoRestart` keep the live app out of it:
+
+   ```powershell
+   $rehearsal = Join-Path $env:TEMP 'dsh-studio-migration'
+   New-Item -ItemType Directory (Join-Path $rehearsal 'profiles') -Force | Out-Null
+   Copy-Item (Join-Path $snapshot 'desktop') (Join-Path $rehearsal 'profiles\desktop') -Recurse
+   $env:DSH_HOME = $rehearsal
+   ```
+
+   The rehearsal copy still carries the legacy bundles, so remove them there as step 4 describes
+   (with `DSH_HOME` pointing at the copy) and retarget its patch as described under
+   [Retarget profile-patch overrides](#retarget-profile-patch-overrides). Then run
+   `& $installer -DshHome $rehearsal -Profile desktop -NoHindsight -NoDesktopShortcut -NoStopApp -NoRestart`
+   and run the verification below against the copy before switching back. Restore `DSH_HOME` to its
+   previous value (or `Remove-Item Env:DSH_HOME` if it was unset) when moving to the live profile.
+   `pnpm dogfood` is not this rehearsal: against a copied legacy Desktop profile it refuses before
+   composing or installing, names the bundles, leaves the copied and live files unchanged, and points
+   to this copy-only rehearsal.
+
+4. **Remove every legacy bundle.** With the app closed, run the removal command the refusal printed for
+   each `@dsh-setup/setup` or `@dsh-setup/plugin-*` bundle; removal drops both the dependency and the
+   selection:
+
+   ```powershell
+   dsh plugin --profile desktop remove @dsh-setup/setup
+   dsh plugin --profile desktop remove @dsh-setup/plugin-<name>
+   ```
+
+   Repeat for every bundle the refusal named — a standalone legacy plugin is refused even when no
+   legacy setup is installed. If you plan to install the full new setup and `dsh.profile.bundles`
+   already selects a standalone `@dsh-studio/plugin-*`, remove that too; the full setup mounts the same
+   rows:
+
+   ```powershell
+   dsh plugin --profile desktop remove @dsh-studio/plugin-<name>
+   ```
+
+5. **Choose one replacement.** Install either the full `@dsh-studio/setup` or, for each standalone
+   legacy plugin you want to keep on its own, the matching `@dsh-studio/plugin-*` bundle. Never install
+   both for the same plugin: the full setup already mounts every plugin row, and a second standalone
+   selection duplicates it. A Discover/market installation and a direct `dsh plugin add` bypass the
+   installer and its legacy guard, so remove every legacy bundle before installing anything; otherwise
+   nothing stops the profile from carrying both identities.
+
+### Retarget profile-patch overrides
+
+The installer never rewrites the profile patch, and an override keyed to an old row id silently stops
+applying. In `profiles/desktop/cordis.patch.yml`, change only the ids below; leave any `dsh-setup-…`
+id not listed here in its old spelling.
+
+| Old profile-patch id            | Current id                       |
+| ------------------------------- | -------------------------------- |
+| `dsh-setup-admin-indicator`     | `dsh-studio-admin-indicator`     |
+| `dsh-setup-answer-page`         | `dsh-studio-answer-page`         |
+| `dsh-setup-codex-subagent`      | `dsh-studio-codex-subagent`      |
+| `dsh-setup-dependencies`        | `dsh-studio-dependencies`        |
+| `dsh-setup-exploratory-testing` | `dsh-studio-exploratory-testing` |
+| `dsh-setup-goal-continuity`     | `dsh-studio-goal-continuity`     |
+| `dsh-setup-hindsight`           | `dsh-studio-hindsight`           |
+| `dsh-setup-huashu-design`       | `dsh-studio-huashu-design`       |
+| `dsh-setup-issue-triage`        | `dsh-studio-issue-triage`        |
+| `dsh-setup-loop-guard`          | `dsh-studio-loop-guard`          |
+| `dsh-setup-mcp-lazy`            | `dsh-studio-mcp-lazy`            |
+| `dsh-setup-notifications`       | `dsh-studio-notifications`       |
+| `dsh-setup-nuphus-guidance`     | `dsh-studio-nuphus-guidance`     |
+| `dsh-setup-observability`       | `dsh-studio-observability`       |
+| `dsh-setup-openspec`            | `dsh-studio-openspec`            |
+| `dsh-setup-ponytail`            | `dsh-studio-ponytail`            |
+| `dsh-setup-question-timeout`    | `dsh-studio-question-timeout`    |
+| `dsh-setup-refactoring`         | `dsh-studio-refactoring`         |
+| `dsh-setup-rtk`                 | `dsh-studio-rtk`                 |
+| `dsh-setup-rust`                | `dsh-studio-rust`                |
+| `dsh-setup-serena-guidance`     | `dsh-studio-serena-guidance`     |
+| `dsh-setup-settings`            | `dsh-studio-settings`            |
+| `dsh-setup-telegram`            | `dsh-studio-telegram`            |
+| `dsh-setup-verification-gate`   | `dsh-studio-verification-gate`   |
+| `dsh-setup-workflows`           | `dsh-studio-workflows`           |
+| `dsh-setup-working-principles`  | `dsh-studio-working-principles`  |
+| `dsh-setup-worktrees`           | `dsh-studio-worktrees`           |
+
+If the patch copies the shipped observability map, also replace its four `mounted.section` values:
+`dsh-setup:ponytail` → `dsh-studio:ponytail`, `dsh-setup:working-principles` →
+`dsh-studio:working-principles`, `dsh-setup:rtk` → `dsh-studio:rtk`, and `dsh-setup:serena` →
+`dsh-studio:serena`. A copied map that keeps an old section reports that signal as `not mounted` in
+the Observability view.
+
+Three retired ids have no current counterpart and keep their old spelling. Leave them where they are;
+they load as no-ops:
+
+- `dsh-setup-nuphus-mcp` and `dsh-setup-serena` configure nothing. Control the servers with the
+  `dsh-studio-mcp-lazy` `servers` list or a static `@deepseek-ai/dsh-mcp-client` row, as
+  [Nuphus MCP](#nuphus-mcp) and [Serena MCP](#serena-mcp) describe. Selecting both the lazy entry and
+  a static adapter row for one server makes the lazy call fail with the one-home error, so keep one;
+  an old opt-out on these rows no longer disables the server, and the lazy list is where the server is
+  removed.
+- `dsh-setup-delegation-rules` was removed without a replacement plugin. Move its intent to the
+  workflows `reviewers` map and the shipped review definitions in
+  [workflows.md](workflows.md#migration-and-rollback); the composed profile ignores the old entry.
+
+### Re-add the market source and install
+
+For the full setup, rerun the [one command](#one-command) after the removals and the patch edits. For a
+matching standalone plugin, install its `@dsh-studio/plugin-*` entry from the market, or use the direct
+commit-pinned spec in [Install without the market](#install-without-the-market). The market and direct
+paths bypass the installer guard, so the legacy bundles must already be gone before either one.
+
+The market source moved. In **Discover**, remove the retired `dsh-setup` source if it remains, select
+**Add index source**, and enter:
+
+```text
+https://sergey-akhalkov.github.io/dsh-studio/index.json
+```
+
+The renamed **dsh-studio** market lists the current setup and plugin entries. The old
+`https://sergey-akhalkov.github.io/dsh-setup/index.json` is retired.
+
+### Verify the migration
+
+With the app closed again (the installer may have restarted it), compose the profile and inspect each
+retargeted row's id and values:
+
+```powershell
+dsh --profile desktop --dump-config
+```
+
+The installer verifies the setup selection, order, version, and patch preservation; the dump is where a
+retargeted override and the four renamed sections are proven. In `profiles/desktop/package.json`,
+confirm no `@dsh-setup/` dependency or selection remains. In the dump, check exactly one `dsh-studio-*`
+row set, no `dsh-setup-*` rows, every retargeted override at its expected effective value, and every
+copied observability section reporting mounted. Start the app again afterwards.
+
+After the new setup is installed, later releases follow the ordinary [Update](#update) path; the
+one-time migration above is not repeated.
+
+### Saved Settings exports
+
+A saved Settings export, `dsh-setup-settings.json`, is a version-1 document keyed by full row id. The
+filename is unchanged, but after the migration the Settings page lists only `dsh-studio-*` rows, so an
+old key imports nothing and is reported as `missing`. Copy the export and, in the copy, replace every
+`settings` key that has a current counterpart with the current id from the table above; keep retired
+ids in the old spelling. Import is apply-only and leaves rows the document does not name untouched, so
+the retargeted copy is the safe way to restore the values. Keep the original export as it is.
+
+### Rollback
+
+The snapshot from step 1 is the rollback. Quit the app, restore the snapshot's `package.json` and
+`cordis.patch.yml` into `profiles/desktop`, then reinstall the pinned legacy commit from the renamed
+repository with the app still closed:
+
+```powershell
+dsh plugin --profile desktop add "git+https://github.com/sergey-akhalkov/dsh-studio.git#ea463392807ae91f1326de53f1c085521e322e24&path:/packages/setup"
+```
+
+That commit is the `v1.1.0` release, the last `@dsh-setup/setup`; its own `enginesDsh` range still
+applies. The current installer refuses a legacy source by design, so the direct `dsh plugin add` is
+the rollback path. If the commit is not
+reachable from the renamed repository, keep your own clone of the last 1.x commit and add its
+`packages/setup` directory through the same `dsh plugin add` command. Rehearse the rollback on the
+throwaway copy. The old market index is not a rollback source; the pinned commit is the recovery.
 
 ## Apply local changes from a linked checkout
 
