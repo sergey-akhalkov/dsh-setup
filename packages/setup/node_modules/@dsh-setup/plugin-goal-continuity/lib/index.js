@@ -9389,8 +9389,12 @@ export function apply(ctx, config) {
             }
             if (claim !== undefined) {
                 // An armed goal with an open claim means a compaction recovery was
-                // interrupted before its resume; settle it or block visibly.
-                const committed = claim.goalId === goal.id &&
+                // interrupted before its resume; settle it or block visibly. Only the
+                // exact goal revision and settled turn may settle a compacted claim.
+                const settledTurn = settledTurnOf(agent);
+                const committed = claim.revision === goal.revision &&
+                    settledTurn !== undefined &&
+                    claim.turn === settledTurn &&
                     claim.phase === 'compacted' &&
                     resumeEventCommitted(agent, goal.id, claim.revision);
                 if (committed) {
@@ -9404,6 +9408,22 @@ export function apply(ctx, config) {
                     if (terminate(agent, state, goal, 'restart', 'an interrupted compaction recovery could not be verified after the restart', 'review the goal and resume with /goal resume')) {
                         removeStateRecord(claimPath);
                     }
+                }
+            }
+            // A claim-less armed goal continues on the return below: a durable fault
+            // naming this goal or a missing known-clear must block it instead.
+            if (claim === undefined) {
+                const withholding = readWithholding(workspace, sessionId);
+                if (withholding?.reason === 'fault' &&
+                    (withholding.goalId === undefined || withholding.goalId === goal.id)) {
+                    terminate(agent, state, goal, 'restart', withholding.detail, 'review the goal and resume with /goal resume');
+                    return;
+                }
+                if (readKnownClear(workspace, sessionId) === undefined) {
+                    writeWithholding(workspace, sessionId, 'fault', 'a restored session had no known-clear state', { goalId: goal.id, revision: goal.revision });
+                    appendStatus(workspace, sessionId, 'withholding', 'missing state on restart');
+                    terminate(agent, state, goal, 'restart', 'a restored session had no known-clear state', 'review the goal and resume with /goal resume');
+                    return;
                 }
             }
             return;

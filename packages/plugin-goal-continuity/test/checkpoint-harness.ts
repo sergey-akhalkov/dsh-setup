@@ -1,5 +1,6 @@
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
+import { mkdirSync, writeFileSync } from 'node:fs'
 import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -8,7 +9,7 @@ import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { MessageId, UserMessage } from '@deepseek-ai/dsh-llm'
 import type { Session, SessionEvent } from '@deepseek-ai/dsh-session'
 import type { ToolDefinition } from '@deepseek-ai/dsh-tools'
-import { apply, type Config } from '../lib/index.js'
+import { apply, type Config, goalContinuityStateDirectory } from '../lib/index.js'
 
 /** The tool the plugin registers for the checkpoint decision. */
 export const CHECKPOINT_TOOL = 'work_checkpoint'
@@ -169,6 +170,17 @@ export class CheckpointHarness {
       },
       schemas: () => [...this.tools.values()],
     } as never)
+    if (options.goal !== undefined) {
+      // A supplied goal is a live in-process goal; the harness carries no
+      // continuity history, so seed the safe record a live session would have.
+      const directory = goalContinuityStateDirectory(this.workspace, this.sessionId)
+      mkdirSync(directory, { recursive: true })
+      writeFileSync(
+        join(directory, 'known-clear.json'),
+        `${JSON.stringify({ version: 1, at: 'seeded' })}\n`,
+        'utf8',
+      )
+    }
     apply(this.ctx, options.config)
     this.ctx.emit('agent/created', { agent: this.agent, source: 'startup' })
   }

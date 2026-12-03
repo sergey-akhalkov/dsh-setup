@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
@@ -30,6 +30,7 @@ const FINAL = {
   kind: 'aborted',
   reason: { kind: 'hook', reason: 'loop-guard:final: repeated reasoning line' },
 }
+const USER_ABORT = { kind: 'aborted', reason: { kind: 'user' } }
 const CONTINUE_PLAN = {
   outcome: 'continue',
   verified: [],
@@ -833,6 +834,168 @@ describe('shipped recovery block', () => {
     await settle(harness)
     expect(harness.goals.goal?.blockedReason?.code).toBe('continuity-stopped')
     expect(readState(harness, 'withholding.json').reason).toBe('fault')
+  })
+})
+
+describe('armed restart durable gates', () => {
+  it('blocks a claim-less armed restart while a fault withholding names the goal', async () => {
+    const goalId = 'goal-armed-fault'
+    const harness = createHarness({
+      restart: true,
+      knownClear: true,
+      initialGoal: { id: goalId, revision: 2, activation: 'armed', roundsStarted: 2 },
+    })
+    writeState(harness, 'withholding.json', {
+      version: 1,
+      reason: 'fault',
+      detail: 'the idle watchdog could not resume the goal',
+      goalId,
+      revision: 2,
+      at: 'seeded',
+    })
+    await settle(harness)
+    expect(countCalls(harness, 'resume')).toBe(0)
+    expect(harness.goals.goal?.blockedReason?.code).toBe('continuity-stopped')
+    expect(harness.goals.goal?.activation).toBe('disarmed')
+    // The durable reason stays visible instead of being replaced by the stop.
+    expect(readState(harness, 'withholding.json')).toMatchObject({
+      reason: 'fault',
+      detail: 'the idle watchdog could not resume the goal',
+    })
+  })
+
+  it('blocks an armed restart left armed by a failed Stop-marker write', async () => {
+    const goalId = 'goal-armed-stop-fault'
+    const first = createHarness({
+      knownClear: true,
+      initialGoal: { id: goalId, revision: 2, activation: 'armed', roundsStarted: 1 },
+    })
+    // A directory where the marker file belongs makes the atomic write fail.
+    mkdirSync(statePath(first, 'stop-marker.json'), { recursive: true })
+    const goal = first.goals.goal
+    if (goal === undefined) throw new Error('test goal missing')
+    turnStart(first, 1)
+    goalMessage(first, goal, 1)
+    turnEnd(first, USER_ABORT, 1)
+    await settle(first)
+    expect(readState(first, 'withholding.json')).toMatchObject({
+      reason: 'fault',
+      goalId,
+      revision: 2,
+    })
+    expect(exists(first, 'known-clear.json')).toBe(false)
+    expect(first.goals.goal?.activation).toBe('armed')
+    // The failed write left no marker behind; the fault is the durable evidence.
+    rmSync(statePath(first, 'stop-marker.json'), { recursive: true, force: true })
+
+    const restarted = createHarness({
+      restart: true,
+      workspace: first.workspace,
+      sessionId: first.session.id,
+      events: [...first.session.snapshotEvents()],
+      initialGoal: { ...first.goals.goal, activation: 'armed' },
+    })
+    await settle(restarted)
+    expect(countCalls(restarted, 'resume')).toBe(0)
+    expect(restarted.goals.goal?.blockedReason?.code).toBe('continuity-stopped')
+    expect(restarted.goals.goal?.activation).toBe('disarmed')
+    expect(readState(restarted, 'withholding.json')).toMatchObject({
+      reason: 'fault',
+      detail: 'the Stop marker could not be written',
+    })
+  })
+
+  it('blocks a claim-less armed restart when the known-clear record is missing', async () => {
+    const goalId = 'goal-armed-missing-clear'
+    const harness = createHarness({
+      restart: true,
+      initialGoal: { id: goalId, revision: 2, activation: 'armed', roundsStarted: 2 },
+    })
+    // The first observation writes its own fault for the missing state; remove it
+    // before the deferred restart so the known-clear gate itself must withhold.
+    rmSync(statePath(harness, 'withholding.json'), { force: true })
+    await settle(harness)
+    expect(countCalls(harness, 'resume')).toBe(0)
+    expect(harness.goals.goal?.blockedReason?.code).toBe('continuity-stopped')
+    expect(harness.goals.goal?.activation).toBe('disarmed')
+    expect(readState(harness, 'withholding.json')).toMatchObject({
+      reason: 'fault',
+      detail: 'a restored session had no known-clear state',
+    })
+  })
+
+  it('does not let a replaced goal hold block the armed replacement', async () => {
+    const harness = createHarness({
+      restart: true,
+      knownClear: true,
+      initialGoal: { id: 'goal-replacement', revision: 3, activation: 'armed', roundsStarted: 2 },
+    })
+    writeState(harness, 'withholding.json', {
+      version: 1,
+      reason: 'fault',
+      detail: 'a stale fault names the cleared goal',
+      goalId: 'goal-cleared',
+      revision: 4,
+      at: 'seeded',
+    })
+    writeState(harness, 'stop-marker.json', {
+      version: 1,
+      goalId: 'goal-cleared',
+      revision: 4,
+      seq: 10,
+      at: 'seeded',
+    })
+    await settle(harness)
+    expect(countCalls(harness, 'resume')).toBe(0)
+    expect(harness.goals.goal?.blockedReason).toBeUndefined()
+    expect(harness.goals.goal?.activation).toBe('armed')
+  })
+
+  it('continues a claim-less armed restart with clean records', async () => {
+    const harness = createHarness({
+      restart: true,
+      knownClear: true,
+      initialGoal: {
+        id: 'goal-armed-clean',
+        revision: 2,
+        activation: 'armed',
+        roundsStarted: 2,
+      },
+    })
+    await settle(harness)
+    expect(countCalls(harness, 'resume')).toBe(0)
+    expect(harness.goals.goal?.blockedReason).toBeUndefined()
+    expect(harness.goals.goal?.activation).toBe('armed')
+    expect(exists(harness, 'withholding.json')).toBe(false)
+  })
+
+  it('continues an armed restart with clean records and a committed claim', async () => {
+    const goalId = 'goal-armed-committed'
+    const harness = createHarness({
+      restart: true,
+      knownClear: true,
+      events: [
+        { type: 'turn/start', data: { turn: 1 }, seq: 1 },
+        { type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } }, seq: 2 },
+        committedResumeEvent(goalId, 3),
+      ],
+      initialGoal: { id: goalId, revision: 2, activation: 'armed', roundsStarted: 2 },
+    })
+    writeState(harness, 'recovery.json', {
+      version: 1,
+      goalId,
+      revision: 2,
+      turn: 1,
+      cause: 'final-hook',
+      phase: 'compacted',
+      at: 'seeded',
+    })
+    await settle(harness)
+    expect(countCalls(harness, 'resume')).toBe(0)
+    expect(harness.goals.goal?.blockedReason).toBeUndefined()
+    expect(harness.goals.goal?.activation).toBe('armed')
+    expect(exists(harness, 'recovery.json')).toBe(false)
+    expect(exists(harness, 'withholding.json')).toBe(false)
   })
 })
 
