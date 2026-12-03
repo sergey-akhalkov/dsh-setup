@@ -271,12 +271,25 @@ non-completed run with the login next action. If a future bundled Codex version
 changes the protocol, patch the fork's adapter and re-run its tests and the live
 acceptance. Do not fall back to another Codex version silently.
 
-The live acceptance is the manual harness
-[`packages/plugin-codex-subagent/test/live-acceptance.manual.ts`](../packages/plugin-codex-subagent/test/live-acceptance.manual.ts),
-run with `pnpm exec vitest run --config scripts/manual/vitest.config.ts`. It drives
-the shipped external provider and status tool against the real bundled binary with the owner's
-login, plus a signed-out case on an isolated `CODEX_HOME`; it is not part of
-`pnpm test` or CI.
+The live acceptance has two paths, neither part of `pnpm test` or CI:
+
+- The manual adapter harness
+  [`packages/plugin-codex-subagent/test/live-acceptance.manual.ts`](../packages/plugin-codex-subagent/test/live-acceptance.manual.ts),
+  run with `pnpm exec vitest run --config scripts/manual/vitest.config.ts`. It drives the shipped
+  external provider and status tool against the real bundled binary with the owner's login, plus a
+  signed-out case on an isolated `CODEX_HOME`. It records the adapter-level turn, usage,
+  authentication, and abort behavior.
+- The host acceptance [`scripts/manual/accept-codex-route.mjs`](../scripts/manual/accept-codex-route.mjs),
+  run with `node scripts/manual/accept-codex-route.mjs`. It creates a throwaway `DSH_HOME`, installs
+  the built `@dsh-setup/plugin-codex-subagent` package into a profile from the shipped `headless`
+  template, installs the scripted parent adapter
+  [`scripts/manual/fixtures/codex-route-provider`](../scripts/manual/fixtures/codex-route-provider),
+  and runs `dsh --profile probe --json` from a temp workspace. The decisive assertion is the child
+  Session's `assistant/message` source: `provider: "codex-cli"`, `model: "codex-default"`, with a
+  completed `turn/end`; the report also records the native catalog row, the descriptor route, the
+  child request header, the `subagent/start`/`subagent/end` lifecycle (`local: true`,
+  `stopReason: "completed"`, duration), token usage, and the Codex thread-store record. It needs the
+  owner's Codex login and the installed DSH CLI (`DSH_CLI` overrides the discovery).
 
 ## Cost
 
