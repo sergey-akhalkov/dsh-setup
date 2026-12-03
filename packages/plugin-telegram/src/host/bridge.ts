@@ -580,16 +580,16 @@ export class Bridge {
   private bindingOnlyBlocks(entry: InboxEntry): boolean {
     const state = this.options.state.state
     const bound = state.boundChatId
-    if (bound === undefined) return false
     const instanceChanged =
       state.instanceId !== undefined && state.instanceId !== this.options.config.instanceId
     if (bound === this.options.config.chatId && !instanceChanged) return false
-    // A pre-instance `/start` is accepted only while the stored binding already
-    // names this instance; a command from another binding is never replayed.
+    // A pre-instance `/start` carries no instance id and cannot prove this
+    // instance's binding was adopted; only a current-version command naming the
+    // configured instance may bind. The chat id stays the security check.
     const stagedInstance = entry.args?.instanceId
     const instanceMatches =
       stagedInstance === undefined
-        ? state.instanceId === this.options.config.instanceId
+        ? bound !== undefined && state.instanceId === this.options.config.instanceId
         : stagedInstance === this.options.config.instanceId
     return !(
       entry.kind === 'command' &&
@@ -1449,7 +1449,8 @@ export class Bridge {
       this.options.logger.warn('telegram bridge: a staged /start belongs to another chat; ignored')
       return
     }
-    // A pre-instance staged /start carries no instance id; the chat id stays the check.
+    // A pre-instance staged /start carries no instance id; `bindingOnlyBlocks`
+    // only lets one through when the stored binding already names this instance.
     const stagedInstance = entry.args?.instanceId
     if (stagedInstance !== undefined && stagedInstance !== instanceId) {
       this.options.logger.warn(

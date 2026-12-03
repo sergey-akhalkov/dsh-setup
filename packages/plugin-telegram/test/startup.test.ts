@@ -400,7 +400,7 @@ describe('telegram plugin entry point', () => {
     }
   })
 
-  it('keeps a bound foreign instance binding-only without overwriting it', async () => {
+  it('keeps a bound foreign instance binding-only across restarts without overwriting it', async () => {
     const home = mkdtempSync(join(tmpdir(), 'dsh-telegram-foreign-'))
     process.env.DSH_HOME = home
     const statePath = join(home, '.dsh-setup-telegram.json')
@@ -425,26 +425,28 @@ describe('telegram plugin entry point', () => {
     const calls: string[] = []
     const inFlight = new Promise<Response>(() => undefined)
     vi.stubGlobal('fetch', migrationFetch(calls, inFlight))
-    const host = fakeHost()
-    try {
-      apply(host.ctx, {
-        token: 'secret',
-        ownerId: 42,
-        chatId: -100,
-        instanceId: 'instance-a',
-      })
-      // The positive barrier: binding-only still starts polling, but never
-      // reaches the audience check that would open delivery.
-      await waitFor(() => calls.includes('getUpdates'))
-      const state = readState(statePath)
-      expect(state.instanceId).toBe('instance-b')
-      expect(state.boundChatId).toBe(-100)
-      expect(state.deliverySuspended).toBe(true)
-      expect(calls).not.toContain('getChatMemberCount')
-      expect(host.warn).toEqual([])
-    } finally {
-      for (const disposer of host.disposers) disposer()
+    for (let start = 1; start <= 2; start += 1) {
+      const host = fakeHost()
+      try {
+        apply(host.ctx, {
+          token: 'secret',
+          ownerId: 42,
+          chatId: -100,
+          instanceId: 'instance-a',
+        })
+        // The positive barrier: binding-only still starts polling, but never
+        // reaches the audience check that would open delivery.
+        await waitFor(() => calls.filter((method) => method === 'getUpdates').length >= start)
+        const state = readState(statePath)
+        expect(state.instanceId).toBe('instance-b')
+        expect(state.boundChatId).toBe(-100)
+        expect(state.deliverySuspended).toBe(true)
+        expect(host.warn).toEqual([])
+      } finally {
+        for (const disposer of host.disposers) disposer()
+      }
     }
+    expect(calls).not.toContain('getChatMemberCount')
   })
 
   it('retires an unadoptable legacy binding from durable receipts and stays suspended', async () => {
@@ -541,6 +543,80 @@ describe('telegram plugin entry point', () => {
       expect(host.warn).toEqual([])
     } finally {
       for (const disposer of host.disposers) disposer()
+    }
+  })
+
+  it('keeps a missing-identity legacy binding retired across starts without a duplicate report', async () => {
+    for (const overrides of [{ botId: undefined }, { ownerId: undefined }]) {
+      const home = mkdtempSync(join(tmpdir(), 'dsh-telegram-missing-'))
+      process.env.DSH_HOME = home
+      const statePath = join(home, '.dsh-setup-telegram.json')
+      writeFileSync(
+        statePath,
+        JSON.stringify({
+          version: 1,
+          botId: 900,
+          ownerId: 42,
+          boundChatId: -100,
+          boundAt: 1,
+          offset: 7,
+          uncommittedOffset: 9,
+          topics: {
+            'session-a': {
+              sessionId: 'session-a',
+              threadId: 10,
+              title: 'Legacy',
+              status: 'active',
+              retryConsumed: false,
+              replacements: 0,
+              archived: false,
+              messageId: null,
+              createdAt: 1,
+              updatedAt: 1,
+            },
+          },
+          inbox: [
+            {
+              stream: 0,
+              updateId: 8,
+              offset: 9,
+              kind: 'prompt',
+              status: 'staged',
+              createdAt: 0,
+              text: 'never admitted',
+              sessionId: 'session-a',
+              requestId: 'telegram-900-0-8',
+            },
+          ],
+          receipts: [],
+          deliverySuspended: false,
+          ...overrides,
+        }),
+      )
+      const calls: string[] = []
+      const inFlight = new Promise<Response>(() => undefined)
+      vi.stubGlobal('fetch', migrationFetch(calls, inFlight))
+      const config = { token: 'secret', ownerId: 42, chatId: -100, instanceId: 'instance-a' }
+      for (let start = 1; start <= 2; start += 1) {
+        const host = fakeHost()
+        try {
+          apply(host.ctx, config)
+          await waitFor(() => calls.filter((method) => method === 'getUpdates').length >= start)
+          const state = readState(statePath)
+          // The incomplete binding is never adoptable; only `/start` may bind.
+          expect(state.boundChatId).toBeUndefined()
+          expect(state.deliverySuspended).toBe(true)
+          expect(state.topics).toEqual({})
+          expect(state.inbox).toEqual([])
+          // A restart settles the retired journal again without doubling its report.
+          expect(state.pendingRebindReport).toEqual({ delivered: 0, skipped: 1 })
+          expect(host.warn).toEqual([])
+        } finally {
+          for (const disposer of host.disposers) disposer()
+        }
+      }
+      expect(calls).not.toContain('getChatMemberCount')
+      expect(calls).not.toContain('sendMessage')
     }
   })
 

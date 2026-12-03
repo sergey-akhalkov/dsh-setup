@@ -250,7 +250,10 @@ describe('instance binding migration', () => {
   it('does not adopt a legacy binding with a missing bot or owner id', async () => {
     for (const overrides of [{ botId: undefined }, { ownerId: undefined }]) {
       const harness = createHarness({
-        rawState: legacyState({ ...overrides, inbox: [queuedPrompt] }),
+        rawState: legacyState({
+          ...overrides,
+          inbox: [{ ...queuedPrompt, updateId: 8, offset: 9 }],
+        }),
       })
       await harness.bridge.start()
       expect(harness.bridge.stateMode).toBe('binding-only')
@@ -261,18 +264,34 @@ describe('instance binding migration', () => {
       expect(harness.state.state.inbox).toEqual([])
       // The raw bound chat was not mistaken for a fresh unbound file.
       expect(harness.state.state.instanceId).toBeUndefined()
+      const reopened = new StateStore(harness.path)
+      expect(reopened.state.boundChatId).toBeUndefined()
+      expect(reopened.state.topics).toEqual({})
+      expect(reopened.state.inbox).toEqual([])
+      expect(reopened.state.instanceId).toBeUndefined()
     }
   })
 
   it('never adopts a legacy binding whose bot or owner does not match', async () => {
     for (const overrides of [{ botId: 901 }, { ownerId: 43 }]) {
-      const harness = createHarness({ rawState: legacyState(overrides) })
+      const harness = createHarness({
+        rawState: legacyState({
+          ...overrides,
+          inbox: [{ ...queuedPrompt, updateId: 8, offset: 9 }],
+        }),
+      })
       await harness.bridge.start()
       expect(harness.bridge.stateMode).toBe('binding-only')
       expect(harness.state.isDeliveryEnabled()).toBe(false)
       expect(harness.state.state.boundChatId).toBeUndefined()
       expect(harness.state.state.topics).toEqual({})
+      expect(harness.state.state.inbox).toEqual([])
       expect(harness.state.state.instanceId).toBeUndefined()
+      const reopened = new StateStore(harness.path)
+      expect(reopened.state.boundChatId).toBeUndefined()
+      expect(reopened.state.topics).toEqual({})
+      expect(reopened.state.inbox).toEqual([])
+      expect(reopened.state.instanceId).toBeUndefined()
     }
   })
 
@@ -481,6 +500,152 @@ describe('instance binding migration', () => {
     const reports = harness.telegram.sent.filter((message) => message.text.includes('Rebound'))
     expect(reports).toHaveLength(1)
     expect(reports[0]?.text).toContain('Delivered: 0, skipped: 1')
+  })
+
+  it('refuses a pre-instance staged /start on a never-bound state', async () => {
+    const harness = createHarness({
+      rawState: {
+        version: 1,
+        botId: 900,
+        ownerId: 42,
+        inbox: [
+          {
+            stream: 0,
+            updateId: 1,
+            offset: 2,
+            kind: 'command',
+            command: 'start',
+            addresseeValidated: true,
+            status: 'staged',
+            createdAt: 0,
+            sourceChatId: -100,
+            args: { chatId: -100 },
+          },
+        ],
+      },
+    })
+    await harness.bridge.start()
+    expect(harness.bridge.stateMode).toBe('binding-only')
+    await harness.bridge.drain()
+    // The never-bound legacy file adopted no binding, so its journaled /start is
+    // not an authorization for this instance and must not bind the group.
+    expect(harness.state.state.boundChatId).toBeUndefined()
+    expect(harness.state.state.instanceId).toBe('instance-a')
+    expect(harness.state.state.inbox).toEqual([])
+    expect(harness.state.state.receipts[0]?.outcome).toBe('skipped')
+    expect(harness.bridge.stateMode).toBe('binding-only')
+    expect(harness.telegram.sent).toEqual([])
+    // Only a fresh owner /start that names the configured instance binds.
+    await harness.bridge.handleUpdates([
+      messageUpdate(2, { text: '/start', chatId: harness.chatId }),
+    ])
+    expect(harness.state.state.boundChatId).toBe(harness.chatId)
+    expect(harness.bridge.stateMode).toBe('active')
+  })
+
+  it('accepts a pre-instance staged /start after an adopted binding', async () => {
+    const harness = createHarness({
+      rawState: legacyState({
+        inbox: [
+          {
+            stream: 0,
+            updateId: 8,
+            offset: 9,
+            kind: 'command',
+            command: 'start',
+            addresseeValidated: true,
+            status: 'staged',
+            createdAt: 0,
+            sourceChatId: -100,
+            args: { chatId: -100 },
+          },
+        ],
+      }),
+    })
+    await harness.bridge.start()
+    // The complete legacy binding was adopted; its journaled /start is a resume.
+    expect(harness.bridge.stateMode).toBe('active')
+    expect(harness.state.state.boundChatId).toBe(-100)
+    expect(harness.state.state.boundAt).toBe(1)
+    expect(harness.state.state.instanceId).toBe('instance-a')
+    expect(harness.state.state.inbox).toEqual([])
+    expect(harness.state.state.pendingRebindReport).toBeUndefined()
+    await harness.bridge.drain()
+    expect(harness.bridge.stateMode).toBe('active')
+    expect(harness.state.state.boundChatId).toBe(-100)
+    expect(harness.state.isDeliveryEnabled()).toBe(true)
+    expect(harness.telegram.sent.some((message) => message.text.includes('Rebound'))).toBe(false)
+  })
+
+  it('retires a foreign instance routing record before a colliding thread id', async () => {
+    const harness = createHarness({
+      rawState: legacyState({
+        instanceId: 'instance-b',
+        inbox: [
+          {
+            stream: 0,
+            updateId: 8,
+            offset: 9,
+            kind: 'command',
+            command: 'stop',
+            addresseeValidated: true,
+            status: 'staged',
+            createdAt: 0,
+            sessionId: 'session-a',
+            threadId: 10,
+            sourceChatId: -100,
+            args: { turn: 1 },
+          },
+        ],
+        questions: {
+          abcdef12: {
+            callRef: 'abcdef12',
+            callId: 'call-1',
+            sessionId: 'session-a',
+            threadId: 10,
+            copyId: 'abcdef',
+            messageId: 5,
+            questions: [
+              { id: 'q1', question: 'Pick', options: [{ label: 'A' }], multiSelect: false },
+            ],
+            selections: [[]],
+            state: 'open',
+            createdAt: 0,
+            updatedAt: 0,
+          },
+        },
+        pendingNotices: [{ id: 'stale', chatId: -100, text: 'stale', createdAt: 0 }],
+        archiveRenames: { 'session-a': { threadId: 10, title: 'Old', updatedAt: 1 } },
+      }),
+    })
+    await harness.bridge.start()
+    // The foreign instance's routes, questions, notices, and commands are retired.
+    expect(harness.bridge.stateMode).toBe('binding-only')
+    expect(harness.state.state.topics).toEqual({})
+    expect(harness.state.state.questions).toEqual({})
+    expect(harness.state.state.pendingNotices).toEqual([])
+    expect(harness.state.state.archiveRenames).toEqual({})
+    await harness.bridge.drain()
+    expect(harness.controller.cancelled).toEqual([])
+    await harness.bridge.handleUpdates([
+      messageUpdate(9, { text: '/start', chatId: harness.chatId }),
+    ])
+    expect(harness.bridge.stateMode).toBe('active')
+    expect(harness.state.state.instanceId).toBe('instance-a')
+    // The fake reuses numeric thread id 10 for the new topic; only session-b owns it.
+    const threadId = await readyTopic(harness, 'session-b', 'New session')
+    expect(threadId).toBe(10)
+    expect(Object.keys(harness.state.state.topics)).toEqual(['session-b'])
+    const session = harness.sessions.get('session-b') as FakeSession
+    const message = assistant(1, 'new content')
+    session.push(message)
+    harness.observer.observe(session, message)
+    await harness.observer.idle()
+    await harness.outbox.idle()
+    const completion = harness.telegram.lastTo(10)
+    expect(completion?.chatId).toBe(-100)
+    expect(completion?.text).toContain('new content')
+    expect(completion?.text).not.toContain('Old')
   })
 
   it('rebinds a retired legacy binding only from /start in the configured group', async () => {
@@ -952,7 +1117,7 @@ describe('startup delivery gate and durable page handling', () => {
         addresseeValidated: true,
         status: 'staged',
         createdAt: 0,
-        args: { chatId: -999 },
+        args: { chatId: -999, instanceId: 'instance-a' },
       },
     ])
     await harness.bridge.drain()
@@ -968,7 +1133,7 @@ describe('startup delivery gate and durable page handling', () => {
         addresseeValidated: true,
         status: 'staged',
         createdAt: 0,
-        args: { chatId: harness.chatId },
+        args: { chatId: harness.chatId, instanceId: 'instance-a' },
       },
     ])
     await harness.bridge.drain()
