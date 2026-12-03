@@ -9350,18 +9350,246 @@ export function apply(ctx, config) {
             }
         }
         /** Whether a later authenticated receipt records this ask's decision. */
-        const covered = (index, callId, id) => {
+        const covered = (index, callId, id, before = Infinity) => {
             const goal = goalOf();
             const epoch = goal === undefined ? undefined : currentEpoch(ctx, goal, workspace);
             // A review that exists is re-evaluated live; a receipt without a review is a
             // legacy fixture that the receipt digest itself has already authenticated.
             const reviewed = goal !== undefined && readQuestionReview(workspace, goal.id, callId) !== undefined;
             return checkpoints.some((checkpoint) => checkpoint.index > index &&
+                checkpoint.index < before &&
                 receiptDecisionsFor(checkpoint.receipt, epoch).some((decision) => decision.askCallId === callId &&
                     decision.id === id &&
                     (decision.kind !== 'assumed' ||
                         !reviewed ||
                         (goal !== undefined && liveAssumptionEligible(agent, goal, callId, workspace)))));
+        };
+        /**
+         * Coverage the bounded ledger evicted, rebuilt from the session log: replay
+         * each successful owner `/goal resume` against the answered ask the persisted
+         * decision hold named at its transition, never a later answer.
+         */
+        let replayCache;
+        const replayedAcks = () => {
+            if (replayCache !== undefined)
+                return replayCache;
+            const coverage = new Map();
+            replayCache = coverage;
+            const goal = goalOf();
+            if (goal === undefined)
+                return coverage;
+            const seenAnswers = new Map();
+            const seenPending = new Map();
+            const openCommands = new Map();
+            // The ask a persisted `user_decision` hold names, and whether a stop wrote it.
+            let held;
+            let heldConfirmed = false;
+            let claim;
+            const replayCovers = (callId, id, observation) => {
+                const ack = coverage.get(callId);
+                return (ack !== undefined &&
+                    ack.answerSeq === observation.seq &&
+                    ack.answerDigest === observation.digest &&
+                    ack.questionKeys.includes(decisionIdentity(id)));
+            };
+            const unresolvedOf = (callId, observation, before) => (questions.get(callId) ?? []).filter((id) => !covered(observation.index, callId, id, before) &&
+                !replayCovers(callId, id, observation));
+            const candidateOf = (callId, observation) => {
+                const answered = new Set(observation.answers.map((answer) => answer.id));
+                const keys = [
+                    ...new Set((questions.get(callId) ?? [])
+                        .filter((id) => answered.has(id))
+                        .map((id) => decisionIdentity(id))),
+                ];
+                return keys.length === 0
+                    ? undefined
+                    : {
+                        askCallId: callId,
+                        answerSeq: observation.seq,
+                        answerDigest: observation.digest,
+                        questionKeys: keys,
+                    };
+            };
+            const checkpointCoversAsk = (callId, observation, before) => {
+                const ids = questions.get(callId) ?? [];
+                return ids.length > 0 && ids.every((id) => covered(observation.index, callId, id, before));
+            };
+            /** The decision hold one stop would persist, in the live write-priority order. */
+            const firstWait = (before) => {
+                for (const [callId, index] of seenPending) {
+                    const ids = questions.get(callId) ?? [];
+                    if (ids.some((id) => !covered(index, callId, id, before)))
+                        return { kind: 'wait' };
+                }
+                for (const [callId, observation] of seenAnswers) {
+                    if (unresolvedOf(callId, observation, before).length === 0)
+                        continue;
+                    const ack = candidateOf(callId, observation);
+                    return ack === undefined ? { kind: 'wait' } : { kind: 'answer', ack };
+                }
+                return undefined;
+            };
+            const applyStop = (before) => {
+                if (held !== undefined) {
+                    const observation = seenAnswers.get(held);
+                    // A checkpoint or a newer state that no longer names the ask released it.
+                    if (observation === undefined || checkpointCoversAsk(held, observation, before)) {
+                        held = undefined;
+                        heldConfirmed = false;
+                    }
+                }
+                const wait = firstWait(before);
+                if (wait?.kind === 'answer') {
+                    if (held === undefined || held === wait.ack.askCallId) {
+                        held = wait.ack.askCallId;
+                        heldConfirmed = true;
+                    }
+                    return;
+                }
+                // A pending ask wins only over a provisional hold no stop ever wrote.
+                if (wait?.kind === 'wait' && !heldConfirmed)
+                    held = undefined;
+            };
+            for (let index = start; index < events.length; index += 1) {
+                const event = events[index];
+                if (event?.type === 'user/message') {
+                    const source = event.data.source;
+                    if (source.kind !== 'user-question-reply' || source.callId === undefined)
+                        continue;
+                    const answer = answerItems(messageText(event.data));
+                    if (answer === undefined)
+                        continue;
+                    seenAnswers.set(source.callId, {
+                        index,
+                        seq: eventSequenceOf(event, index),
+                        digest: answerDigestOf(answer),
+                        answers: answer,
+                    });
+                    seenPending.delete(source.callId);
+                    if (held === undefined) {
+                        const wait = firstWait(index);
+                        if (wait?.kind === 'answer')
+                            held = wait.ack.askCallId;
+                    }
+                    continue;
+                }
+                if (event?.type === 'tool/result') {
+                    const callId = String(event.data.message.toolCallId);
+                    if (!questions.has(callId) || event.data.message.isError === true)
+                        continue;
+                    const text = toolResultText(event);
+                    if (askResultIsPending(text, callId)) {
+                        seenPending.set(callId, index);
+                        seenAnswers.delete(callId);
+                        continue;
+                    }
+                    const items = answerItems(text);
+                    if (items === undefined)
+                        continue;
+                    seenAnswers.set(callId, {
+                        index,
+                        seq: eventSequenceOf(event, index),
+                        digest: answerDigestOf(items),
+                        answers: items,
+                    });
+                    seenPending.delete(callId);
+                    if (held === undefined) {
+                        const wait = firstWait(index);
+                        if (wait?.kind === 'answer')
+                            held = wait.ack.askCallId;
+                    }
+                    continue;
+                }
+                if (event?.type === 'turn/end') {
+                    const reason = event.data.reason;
+                    const hook = hookCause(reason);
+                    const terminal = reason.kind === 'max-tokens' ||
+                        reason.kind === 'error' ||
+                        (hook !== undefined && hook !== 'reset');
+                    if (!(reason.kind === 'aborted' && reason.reason.kind === 'user') && !terminal) {
+                        applyStop(index);
+                    }
+                    continue;
+                }
+                const type = event?.type ?? '';
+                if (type === 'command/run') {
+                    const data = event?.data;
+                    if (data?.name !== 'goal' || data.source?.kind !== 'user')
+                        continue;
+                    if (typeof data.args !== 'string')
+                        continue;
+                    if (data.args.trim().split(/\s+/u)[0] !== 'resume')
+                        continue;
+                    openCommands.set(String(data.commandId), index);
+                    continue;
+                }
+                if (type === 'goal/change') {
+                    const data = event?.data;
+                    if (data?.operation !== 'resume' || data.goal?.id !== goal.id)
+                        continue;
+                    if (claim !== undefined)
+                        continue;
+                    let commandId;
+                    let latest = -1;
+                    for (const [candidate, run] of openCommands) {
+                        if (run > latest) {
+                            latest = run;
+                            commandId = candidate;
+                        }
+                    }
+                    if (commandId === undefined)
+                        continue;
+                    let candidate;
+                    if (held !== undefined) {
+                        const observation = seenAnswers.get(held);
+                        if (observation === undefined || checkpointCoversAsk(held, observation, index)) {
+                            held = undefined;
+                            heldConfirmed = false;
+                        }
+                        else {
+                            candidate = candidateOf(held, observation);
+                        }
+                    }
+                    claim = { commandId, ...(candidate === undefined ? {} : { candidate }) };
+                    continue;
+                }
+                if (type !== 'command/done')
+                    continue;
+                const done = event?.data;
+                const commandId = String(done?.commandId);
+                openCommands.delete(commandId);
+                if (claim === undefined || claim.commandId !== commandId)
+                    continue;
+                const candidate = claim.candidate;
+                claim = undefined;
+                if (String(done?.kind) !== 'success') {
+                    // settleOwnerAck restores the hold when the command did not succeed.
+                    if (candidate !== undefined) {
+                        held = candidate.askCallId;
+                        heldConfirmed = true;
+                    }
+                    continue;
+                }
+                if (candidate === undefined)
+                    continue;
+                const observation = seenAnswers.get(candidate.askCallId);
+                if (observation === undefined ||
+                    observation.seq !== candidate.answerSeq ||
+                    observation.digest !== candidate.answerDigest) {
+                    held = candidate.askCallId;
+                    heldConfirmed = true;
+                    continue;
+                }
+                coverage.set(candidate.askCallId, candidate);
+                held = undefined;
+                heldConfirmed = false;
+                const wait = firstWait(index);
+                if (wait?.kind === 'answer') {
+                    held = wait.ack.askCallId;
+                    heldConfirmed = true;
+                }
+            }
+            return coverage;
         };
         let ackCache;
         /** Whether a verified owner acknowledgment covers this exact observed answer. */
@@ -9375,10 +9603,16 @@ export function apply(ctx, config) {
                     acks: verifiedDecisionAcks(agent, workspace, agent.session.id, goal.id),
                 };
             }
-            return ackCache.acks.some((ack) => ack.askCallId === callId &&
+            if (ackCache.acks.some((ack) => ack.askCallId === callId &&
                 ack.questionKeys.includes(decisionIdentity(id)) &&
                 ack.answerSeq === answer.seq &&
-                ack.answerDigest === answer.digest);
+                ack.answerDigest === answer.digest)) {
+                return true;
+            }
+            const replayed = replayedAcks().get(callId);
+            return (replayed?.questionKeys.includes(decisionIdentity(id)) === true &&
+                replayed.answerSeq === answer.seq &&
+                replayed.answerDigest === answer.digest);
         };
         for (const [callId, index] of pending) {
             // A still-pending ask is settled only by the in-process confirmation, and
