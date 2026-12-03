@@ -947,13 +947,22 @@ describe('restart reconciliation', () => {
     }
   }
 
-  async function restart(workspace: string, events: unknown[]): Promise<Harness> {
+  async function restart(
+    workspace: string,
+    events: readonly unknown[],
+    goal: { readonly id: string; readonly revision: number } = { id: 'goal-1', revision: 2 },
+  ): Promise<Harness> {
     return createHarness({
       workspace,
       sessionId,
       restart: true,
       knownClear: true,
-      initialGoal: { id: 'goal-1', revision: 2, phase: 'active', activation: 'disarmed' },
+      initialGoal: {
+        id: goal.id,
+        revision: goal.revision,
+        phase: 'active',
+        activation: 'disarmed',
+      },
       events,
     })
   }
@@ -998,6 +1007,52 @@ describe('restart reconciliation', () => {
       turnEnd(harness, COMPLETED, 2)
       await harness.flush()
       expect(stateExists(harness, 'withholding.json')).toBe(false)
+    } finally {
+      cleanupWorkspace(workspace)
+    }
+  })
+
+  it('keeps every answer covered when nine acknowledgments evicted the oldest record', async () => {
+    const workspace = replayWorkspace()
+    try {
+      // No seeded hold: nine real owner resumes build the bounded ledger.
+      const harness = createHarness({ workspace, sessionId })
+      const goal = activeGoal(harness)
+      const callIds: string[] = []
+      for (let turn = 1; turn <= 9; turn += 1) {
+        turnStart(harness, turn)
+        callIds.push(askCall(harness, ASK, ANSWER))
+        turnEnd(harness, COMPLETED, turn)
+        ownerResume(harness, { commandId: `cmd-resume-${turn}` })
+        await harness.flush()
+      }
+      // The bound kept the newest eight records; the first answer's is gone.
+      expect(acks(harness)).toHaveLength(8)
+      expect(acks(harness).some((entry) => entry.askCallId === callIds[0])).toBe(false)
+      // Settlement recovers the evicted coverage from the log, so nothing is held.
+      expect(stateExists(harness, 'withholding.json')).toBe(false)
+      expect(harness.goals.goal?.activation).toBe('armed')
+      expect(countCalls(harness, 'resume')).toBe(0)
+
+      const last = harness.goals.goal
+      if (last === undefined) throw new Error('test goal missing')
+      const restarted = await restart(workspace, harness.session.snapshotEvents(), {
+        id: last.id,
+        revision: last.revision,
+      })
+      await restarted.flush()
+      // The restored session finds no outstanding wait and re-arms the goal.
+      expect(countCalls(restarted, 'resume')).toBe(1)
+      expect(restarted.goals.goal?.activation).toBe('armed')
+      expect(stateExists(restarted, 'withholding.json')).toBe(false)
+
+      // A settled round after the restart still recovers the evicted coverage.
+      turnStart(restarted, 10)
+      turnEnd(restarted, COMPLETED, 10)
+      await restarted.flush()
+      expect(stateExists(restarted, 'withholding.json')).toBe(false)
+      expect(countCalls(restarted, 'resume')).toBe(1)
+      expect(goal.id).toBe(restarted.goals.goal?.id)
     } finally {
       cleanupWorkspace(workspace)
     }

@@ -28,9 +28,11 @@ but deliberately does not fabricate an authenticated decision, so the next close
    coverage for that ask only — not as a checkpoint decision — so the next settled round does not
    recreate the hold. A newer answer, a different ask, a different goal, or a supervisor-generated
    resume never matches.
-3. Owner authority source. The acknowledgment is written only for an explicit `update_goal`
-   `resume` call that the host records as an owner action; supervisor-driven `resumeWithRetry`
-   calls and rejected or stale resumes produce no acknowledgment and no release notice.
+3. Owner authority source. The acknowledgment is written only for an explicit owner
+   `/goal resume` command that the host records from the owner source and that successfully
+   transitions the intended goal. The `update_goal` `resume` tool is not an accepted alias;
+   supervisor-driven `resumeWithRetry` calls and rejected or stale resumes produce no acknowledgment
+   and no release notice.
 4. Recognize existing pauses, not a new reason string. `WithholdingReason` stays as it is; an
    unamended-answer hold is recognized by its `user_decision` reason plus the recorded goal, the
    withholding subject (ask call id), and the session's current answer for that ask. Clearing it
