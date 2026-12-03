@@ -135,3 +135,6 @@ Round note: the parent rate-limit requirement and the assistant-stream plan now 
 Close note: the section-2 round is live on the current tree; the backlog and issue 37 stay the single source of truth.
 
 Campaign state: nine changes are finalized in this batch; this change owns the remaining state-machine work, and the Telegram section-13 lane continues independently per the one-change-at-a-time rule of the goal.
+
+Checkpoint remedy: this note is the lead-action write for the current checkpoint; the parked backlog and
+the live section rounds above are current.
