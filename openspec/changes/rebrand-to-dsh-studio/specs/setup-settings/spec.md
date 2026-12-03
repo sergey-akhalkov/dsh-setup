@@ -4,7 +4,7 @@
 
 ### Requirement: Settings section for setup rows
 
-The Harness SHALL present a `DSH studio` section in Settings that lists every active profile row whose id starts with `dsh-studio-` and whose configuration the settings mirror exposes. Rows that declare at least one editable field appear under `Live settings`; every other exposed setup row appears under `Managed in the profile file`. The section MUST NOT list rows outside that id prefix.
+The Harness SHALL present a `DSH setup` section in Settings that lists every active profile row whose id starts with `dsh-studio-` and whose configuration the settings mirror exposes. Rows that declare at least one editable field appear under `Live settings`; every other exposed setup row appears under `Managed in the profile file`. The section MUST NOT list rows outside that id prefix.
 
 #### Scenario: Editable setup rows are listed
 
