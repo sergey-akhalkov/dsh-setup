@@ -60,5 +60,10 @@ classes to settle in one pass:
   the ask to its assumed option.
 - Bounded ack ledger: evicted coverage reconstructed from trusted command+answer history (the
   ninth-ack eviction P0), plus the Decision 3 doc fix.
+- restartHold lifecycle: the hold must survive user events until the counter write succeeds
+  (retry it before the next automatic mutation), and an applied extension charge must be durable
+  before the cap edit deletes its journal.
+- Zero-charge reservations: decode a paid resume/extension only from a positive charge, never from
+  well-formed empty counters.
 
 Until the pass lands, the change stays parked with this backlog and the review findings above.
