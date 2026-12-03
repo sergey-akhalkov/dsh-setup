@@ -4119,6 +4119,7 @@ function readPendingOperation(workspace, sessionId) {
         // The journal carries no counters of its own; a consumed count elsewhere is
         // not payment for this pending edit.
         paid: false,
+        legacy: true,
         at: typeof value.at === 'string' ? value.at : new Date().toISOString(),
     };
 }
@@ -7752,19 +7753,23 @@ export function apply(ctx, config) {
         state.extensions = next;
         return true;
     }
-    /** Refund an extension reservation that mutated nothing. */
+    /** Refund an extension reservation that mutated nothing; false means the refund did not land. */
     function refundExtension(agent, state, goalId) {
         const workspace = stateWorkspaceFor(ctx, agent);
         const sessionId = agent.session.id;
         const used = state.extensions.get(goalId) ?? 0;
-        if (used <= 0)
-            return;
+        if (used <= 0) {
+            // Nothing was charged in this pass, so there is no refund to wait for.
+            clearPendingOperation(workspace, sessionId);
+            return true;
+        }
         const next = new Map(state.extensions);
         next.set(goalId, used - 1);
-        if (writeConsumed(workspace, sessionId, state.resumes, next)) {
-            state.extensions = next;
-        }
+        if (!writeConsumed(workspace, sessionId, state.resumes, next))
+            return false;
+        state.extensions = next;
         clearPendingOperation(workspace, sessionId);
+        return true;
     }
     /**
      * After a restart the in-process trust is empty. Re-review one restored pending
@@ -9049,14 +9054,25 @@ export function apply(ctx, config) {
             const workspace = stateWorkspaceFor(ctx, agent);
             const sessionId = agent.session.id;
             const pending = readPendingOperation(workspace, sessionId);
+            // An identity-only legacy journal borrowed its counters from consumed.json,
+            // so it can neither prove the charge landed (a reuse would raise the cap
+            // for free) nor that it did not (a new reservation would charge twice).
+            const ambiguousLegacy = pending?.kind === 'extension' &&
+                pending.goalId === goal.id &&
+                pending.revision === current.revision &&
+                pending.paid !== true &&
+                pending.legacy === true;
+            if (ambiguousLegacy) {
+                terminate(agent, state, current, cause, 'the interrupted extension reservation was written by an older release and cannot prove whether its charge landed, so the round cap is neither edited nor charged again', 'review the goal and resume with /goal resume');
+                return undefined;
+            }
             const reuse = pending?.kind === 'extension' &&
                 pending.goalId === goal.id &&
                 pending.revision === current.revision &&
                 // A current-format journal carries its own counters and must show a
-                // positive charge for this goal; a legacy journal proves payment only
-                // when this goal's counter exceeds the consumed one.
-                ((pending.paid === true && (pending.extensions[goal.id] ?? 0) > 0) ||
-                    (pending.extensions[goal.id] ?? 0) > used);
+                // positive charge for this goal.
+                pending.paid === true &&
+                (pending.extensions[goal.id] ?? 0) > 0;
             if (!reuse && used >= resolved.maxRoundExtensions) {
                 terminate(agent, state, current, cause, `the round cap (${current.maxGoalRounds}) still does not cover the ${current.roundsStarted} rounds already started after ${used} of ${resolved.maxRoundExtensions} extensions`, 'raise the goal round cap with the goal tool, then resume with /goal resume');
                 return undefined;
@@ -9081,7 +9097,12 @@ export function apply(ctx, config) {
             used = state.extensions.get(goal.id) ?? used;
             const cap = editCap(agent, current, expected);
             if (cap.kind !== 'edited') {
-                refundExtension(agent, state, goal.id);
+                // The journal is retired only once the refund landed: a failed write
+                // leaves the charge behind, and the next attempt owns it.
+                if (!refundExtension(agent, state, goal.id)) {
+                    terminate(agent, state, current, cause, 'the extension charge could not be refunded after the cap edit failed', 'review the goal and resume with /goal resume');
+                    return undefined;
+                }
                 used = state.extensions.get(goal.id) ?? used;
             }
             else {

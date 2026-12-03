@@ -342,6 +342,52 @@ describe('reservation accounting', () => {
     expect(readState(harness, 'consumed.json').resumes).toBe(0)
   })
 
+  it('stops visibly on an ambiguous legacy extension journal', async () => {
+    const goalId = 'goal-legacy-extension'
+    const harness = createHarness({
+      restart: true,
+      knownClear: true,
+      consumed: { resumes: 0, extensions: { [goalId]: 1 } },
+      config: { maxRoundExtensions: 2 },
+      initialGoal: {
+        id: goalId,
+        revision: 1,
+        activation: 'disarmed',
+        roundsStarted: 16,
+        maxGoalRounds: 16,
+      },
+      events: [
+        { type: 'turn/start', data: { turn: 1 }, seq: 1 },
+        { type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } }, seq: 2 },
+      ],
+    })
+    // The identity-only journal an older release leaves behind: its borrowed
+    // counters cannot prove whether the round-cap charge landed.
+    writeState(harness, 'operation.json', {
+      version: 1,
+      kind: 'extension',
+      goalId,
+      revision: 1,
+      at: 'seeded',
+    })
+    await settle(harness)
+    // Neither a reuse (a limit bypass when uncharged) nor a new reservation (a
+    // double charge when charged): both records stay and the goal stops visibly.
+    expect(countCalls(harness, 'edit')).toBe(0)
+    expect(countCalls(harness, 'resume')).toBe(0)
+    expect(harness.goals.goal?.maxGoalRounds).toBe(16)
+    expect(readState(harness, 'consumed.json')).toMatchObject({ extensions: { [goalId]: 1 } })
+    expect(readState(harness, 'operation.json')).toMatchObject({
+      kind: 'extension',
+      goalId,
+      revision: 1,
+    })
+    expect(harness.goals.goal?.blockedReason?.code).toBe('continuity-stopped')
+    expect(harness.goals.goal?.blockedReason?.message).toContain(
+      'cannot prove whether its charge landed',
+    )
+  })
+
   it('rejects a partially written journal instead of substituting its counters', async () => {
     const goalId = 'goal-partial'
     const harness = restoredHarness({
