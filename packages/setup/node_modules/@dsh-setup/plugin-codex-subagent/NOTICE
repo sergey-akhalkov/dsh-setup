@@ -23,15 +23,24 @@ commits no Codex binary or platform executable.
   platform binary, then `codex` on `PATH`; `codex --version` validation; the
   user's `~/.codex` login and configuration used as-is (the provider passes no
   MCP override); target `model`/`reasoningEffort` mapped to `thread/start`;
-  Windows `ComSpec` handling for `.cmd`/`.bat` shims; the two provider
-  instances; the `codex_subagent_status` tool; and the visible `codex_subagent`
-  tool that starts a parent-delivered activation on the read-only provider. The
-  app-server protocol adapter, subprocess lifecycle, cancellation, and teardown
-  code are retained from upstream.
+  Windows `ComSpec` handling for `.cmd`/`.bat` shims; the two external provider
+  instances; the `codex_subagent_status` tool; the hidden internal `codex-cli`
+  LLM adapter (empty public catalog, exact route, text projection for assistant
+  messages, commands, file changes, and reasoning, conditional usage mapping,
+  zero-retry policy) and its child-keyed thread store; and the visible
+  `codex_subagent` tool that starts a native local spawn child on that adapter.
+  The app-server protocol adapter, subprocess lifecycle, cancellation, and
+  teardown code are retained from upstream.
 - `lib/types/index.d.ts`, `lib/types/run.d.ts`, `lib/types/wire.d.ts` — upstream
   declarations, updated for the local config, resolution, option, and
   path/import changes.
 - `lib/index.d.ts` — local re-export of the vendored declarations.
+
+The fork also declares `@deepseek-ai/dsh-llm`, `@deepseek-ai/dsh-session`, and
+`@deepseek-ai/dsh-working-directory` peer dependencies for the adapter's model
+route, child Session lookup, and effective working-directory resolution. The
+thread store records only the thread id and the child's cwd/model/effort match
+values; it never stores prompt text, credentials, or tokens.
 
 The fork does not depend on the official provider package at runtime. It never
 signs in, copies credentials, or rewrites the user's `~/.codex` config or auth:
