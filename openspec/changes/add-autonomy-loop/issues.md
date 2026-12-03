@@ -119,3 +119,5 @@ Round-close note: the two latest section rounds reproduce the same P0 set; the c
 Status note: while this change waits for the design pass, the campaign finalized nine other changes and continued add-telegram-assistant-stream section 13; the parked backlog stays authoritative.
 
 Close note: the autonomy spec round is restarted on the current tree; the parked backlog is unchanged.
+
+Lane handoff: section 5 (composition/integration) is delegated to a tagged worker in its own worktree so the parked change keeps a reviewable record.
