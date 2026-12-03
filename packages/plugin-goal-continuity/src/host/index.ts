@@ -9651,10 +9651,7 @@ export function apply(ctx: Context, config?: Config): void {
     const pending = readPendingOperation(workspace, sessionId)
     // The reservation precedes the edit: a current-format journal has already
     // spent the counters it names, so a restart must not refund them.
-    state.resumes = Math.max(
-      consumed?.resumes ?? 0,
-      pending?.paid === true ? pending.resumes : 0,
-    )
+    state.resumes = Math.max(consumed?.resumes ?? 0, pending?.paid === true ? pending.resumes : 0)
     const extensions = new Map(Object.entries(consumed?.extensions ?? {}))
     if (pending?.paid === true) {
       for (const [goalId, count] of Object.entries(pending.extensions ?? {})) {
@@ -9666,7 +9663,10 @@ export function apply(ctx: Context, config?: Config): void {
     // The journal's charge is already spent: persist the reconciled counters so
     // a second restart cannot spend it again. A failed write keeps the journal
     // and holds the goal until the counters land.
-    if (pending?.paid === true && !writeConsumed(workspace, sessionId, state.resumes, state.extensions)) {
+    if (
+      pending?.paid === true &&
+      !writeConsumed(workspace, sessionId, state.resumes, state.extensions)
+    ) {
       state.restartHold = true
     }
   }
@@ -10004,7 +10004,12 @@ export function apply(ctx: Context, config?: Config): void {
       readStopMarker(workspaceFor(ctx, agent), agent.session.id) !== undefined ||
       unreleasedStopInLog(agent, resolved.resumeAfterUserStop === 'never')
     if (stopped()) {
-      appendStatus(reviewWorkspace, agent.session.id, 'stop', 'a Stop cancelled the restored ask review')
+      appendStatus(
+        reviewWorkspace,
+        agent.session.id,
+        'stop',
+        'a Stop cancelled the restored ask review',
+      )
       return
     }
     const events = sessionEvents(agent)
@@ -10077,7 +10082,12 @@ export function apply(ctx: Context, config?: Config): void {
       return
     }
     if (stopped()) {
-      appendStatus(reviewWorkspace, agent.session.id, 'stop', 'a Stop cancelled the restored ask review')
+      appendStatus(
+        reviewWorkspace,
+        agent.session.id,
+        'stop',
+        'a Stop cancelled the restored ask review',
+      )
       return
     }
     const outcome = await runReview(
@@ -13419,8 +13429,7 @@ export function apply(ctx: Context, config?: Config): void {
           // releases a user clear or pause suppression.
           if (
             kind === 'user' ||
-            (state.suppression?.cause !== 'user-clear' &&
-              state.suppression?.cause !== 'user-pause')
+            (state.suppression?.cause !== 'user-clear' && state.suppression?.cause !== 'user-pause')
           ) {
             state.suppression = null
           }

@@ -7438,7 +7438,8 @@ export function apply(ctx, config) {
         // The journal's charge is already spent: persist the reconciled counters so
         // a second restart cannot spend it again. A failed write keeps the journal
         // and holds the goal until the counters land.
-        if (pending?.paid === true && !writeConsumed(workspace, sessionId, state.resumes, state.extensions)) {
+        if (pending?.paid === true &&
+            !writeConsumed(workspace, sessionId, state.resumes, state.extensions)) {
             state.restartHold = true;
         }
     }
@@ -10406,8 +10407,7 @@ export function apply(ctx, config) {
                     // A question reply settles its own ask; only a later direct message
                     // releases a user clear or pause suppression.
                     if (kind === 'user' ||
-                        (state.suppression?.cause !== 'user-clear' &&
-                            state.suppression?.cause !== 'user-pause')) {
+                        (state.suppression?.cause !== 'user-clear' && state.suppression?.cause !== 'user-pause')) {
                         state.suppression = null;
                     }
                     state.cause = null;
