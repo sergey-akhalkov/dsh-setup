@@ -10,8 +10,11 @@ Defines a substantial-pause work checkpoint that requires a verified, parallel-o
 The plugin SHALL require one work checkpoint when a root agent's turn closes after at least
 `minToolCalls` tool calls (default 4) and, when `requireWrite` is true (the default), at least one
 successful `edit`/`write` or worker start. It MUST NOT trigger for a subagent turn, an aborted turn,
-a turn whose last tool call is `ask_user_question`, or a turn whose latest checkpoint is younger
-than `stepInterval` steps. A turn MUST trigger at most one checkpoint per `stepInterval`.
+a turn whose last tool call is a **pending** `ask_user_question`, or a turn whose latest checkpoint is
+younger than `stepInterval` steps. A final **answered** ask SHALL trigger when the turn is otherwise
+substantial, because the answer still needs its amended checkpoint. A turn MUST trigger at most one
+checkpoint per `stepInterval`, except that an answered ask newer than the latest checkpoint requires
+one amendment checkpoint even within `stepInterval`.
 
 #### Scenario: Working turn
 
@@ -35,8 +38,13 @@ than `stepInterval` steps. A turn MUST trigger at most one checkpoint per `stepI
 
 #### Scenario: Awaiting user answer
 
-- **WHEN** the last tool call of the turn is `ask_user_question`
+- **WHEN** the last tool call of the turn is `ask_user_question` and it returned `pending`
 - **THEN** no checkpoint is required
+
+#### Scenario: Final answered ask triggers
+
+- **WHEN** the turn is otherwise substantial, the last tool call returned an answer newer than the latest checkpoint, and no amended checkpoint recorded it
+- **THEN** one amendment checkpoint is required before the close, even within `stepInterval`
 
 #### Scenario: Subagent turn
 
@@ -146,56 +154,14 @@ custom text, or the multi-selection), and `assumed` SHALL carry the declared def
 `reversible: true`. A duplicate id, an empty id, a missing `askCallId`, an empty answer, a missing
 declared default, or `reversible: false` on an `assumed` decision MUST be rejected. The tool SHALL authenticate every decision at write time against the session's events: an
 `answered` decision must match the actual result or late reply for its `askCallId`, and an `assumed`
-decision must match a still-pending timed ask, the declared default option, the question review's
-recorded classification that the choice is operational with a `resource` the effective
-`assumptionPolicy` admits (`workspace` under either policy, `granted` only under `reversible` with a
-covering standing grant), **and a matching trusted host assumption for the ask**. A model-supplied
-`assumed` entry without that trust MUST be rejected; an authenticated human answer is admissible
-alone. When the model supplies no `assumed` decision
-for a pending ask covered by a host assumption record, the tool SHALL merge that assumption as an
-`assumed` decision before the digest, after the same authentication; the model's own entry wins only
-when it is backed by the same trust. A call carrying several questions SHALL NOT merge a partial
-assumption; the batch waits. Write-time rejection is authoritative for an inadmissible `resource`:
-no record with that entry is written, so the close gate never sees it. The
-operational classification, declared default, and reversibility checks apply only to `assumed`; an
-authenticated human answer to a user-only question is accepted. A record containing an assumed decision SHALL carry the goal epoch (goal id, objective digest, and the
-material-change counter); a record without one MAY omit it, so the goal-less adoption checkpoint still
-writes. The persisted
-record SHALL be the
-authority for the supervisor and the close gate, so an authenticated decision the host merged is read
-even when the model omitted it. The tool SHALL return a write-time digest of the persisted record; the
+decision must match a still-pending timed ask, the declared default option, and the question review's
+recorded classification that the choice is operational. The operational classification, declared
+default, and reversibility checks apply only to `assumed`; an authenticated human answer to a
+user-only question is accepted. The tool SHALL return a write-time digest of the persisted record; the
 verifier binds the latest host-observed call id and that digest. A decision that is missing,
 unrelated, contradicted by the actual reply, or offered a different option MUST be rejected. A successful call SHALL write one atomic, bounded, redacted local record under
 `.dsh/work-checkpoints/<session>/<turn>.json`, return a short summary, and be reused for the same
 turn; a later call in the same turn replaces the record. The record MUST NOT be tracked.
-
-#### Scenario: Host assumption is merged
-
-- **WHEN** the model supplies no `assumed` decision for a pending ask whose host assumption record
-  exists and the bottleneck names that decision
-- **THEN** the record stores the merged `assumed` decision and the digest covers it
-
-#### Scenario: Model-supplied assumed without host trust is rejected
-
-- **WHEN** the model supplies an `assumed` entry whose ask has no matching trusted host assumption,
-  including after a failed host write
-- **THEN** the entry is rejected and no record is written
-
-#### Scenario: Batched ask is not merged
-
-- **WHEN** a pending call carries several questions and one of them has a host assumption
-- **THEN** no partial assumption is merged and the batch stays pending
-
-#### Scenario: Write-time rejection of an inadmissible resource
-
-- **WHEN** the classification is `resource: granted` under the `operational` policy
-- **THEN** the tool rejects the `assumed` entry at write time and the close gate never sees it
-
-#### Scenario: Model decision wins over the host record
-
-- **WHEN** the model supplies an authenticated `answered` decision, or an `assumed` one backed by the
-  same trusted host assumption
-- **THEN** the tool keeps the model's entry and does not duplicate it
 
 #### Scenario: Continue with a lane plan and remedy
 
@@ -265,21 +231,6 @@ turn; a later call in the same turn replaces the record. The record MUST NOT be 
 - **WHEN** the call carries an unknown field, an unknown outcome, or a missing next action
 - **THEN** the call is rejected with a field diagnostic
 
-#### Scenario: Epoch is recorded for an assumed decision
-
-- **WHEN** the checkpoint carries an assumed decision
-- **THEN** the record carries the goal id and objective digest the decision was authenticated against
-
-#### Scenario: Goal-less adoption checkpoint has no epoch
-
-- **WHEN** a continue checkpoint is written before any goal exists to enable adoption
-- **THEN** the record carries no assumed decision and no epoch, and the call succeeds
-
-#### Scenario: Assumed decision without an epoch is rejected
-
-- **WHEN** a checkpoint carries an assumed decision but no goal epoch
-- **THEN** the tool rejects it at write time
-
 #### Scenario: Record is local
 
 - **WHEN** the record is written
@@ -299,6 +250,49 @@ turn; a later call in the same turn replaces the record. The record MUST NOT be 
 
 - **WHEN** the call succeeds
 - **THEN** the result contains the record path and a bounded summary of the decision
+
+#### Scenario: Host assumption is merged
+
+- **WHEN** the model supplies no `assumed` decision for a pending ask whose host assumption record
+  exists and the bottleneck names that decision
+- **THEN** the record stores the merged `assumed` decision and the digest covers it
+
+#### Scenario: Model-supplied assumed without host trust is rejected
+
+- **WHEN** the model supplies an `assumed` entry whose ask has no matching trusted host assumption,
+  including after a failed host write
+- **THEN** the entry is rejected and no record is written
+
+#### Scenario: Batched ask is not merged
+
+- **WHEN** a pending call carries several questions and one of them has a host assumption
+- **THEN** no partial assumption is merged and the batch stays pending
+
+#### Scenario: Write-time rejection of an inadmissible resource
+
+- **WHEN** the classification is `resource: granted` under the `operational` policy
+- **THEN** the tool rejects the `assumed` entry at write time and the close gate never sees it
+
+#### Scenario: Model decision wins over the host record
+
+- **WHEN** the model supplies an authenticated `answered` decision, or an `assumed` one backed by the
+  same trusted host assumption
+- **THEN** the tool keeps the model's entry and does not duplicate it
+
+#### Scenario: Epoch is recorded for an assumed decision
+
+- **WHEN** the checkpoint carries an assumed decision
+- **THEN** the record carries the goal id and objective digest the decision was authenticated against
+
+#### Scenario: Goal-less adoption checkpoint has no epoch
+
+- **WHEN** a continue checkpoint is written before any goal exists to enable adoption
+- **THEN** the record carries no assumed decision and no epoch, and the call succeeds
+
+#### Scenario: Assumed decision without an epoch is rejected
+
+- **WHEN** a checkpoint carries an assumed decision but no goal epoch
+- **THEN** the tool rejects it at write time
 
 ### Requirement: Record write failure
 
@@ -644,31 +638,13 @@ A `continue` checkpoint SHALL carry a bottleneck with an id, an owner, an action
 the target paths. The plugin MUST refuse the close until the evidence matches: a successful worker
 start carrying the checkpoint id and the bottleneck id, a successful edit or write at a declared
 target for a lead-owned bottleneck, or a decision outcome for `user_decision`. A `user_decision` is
-satisfied by an `answered` decision or an `assumed` decision authenticated at checkpoint write with
-the declared default, `reversible: true`, `defaultOnPending` enabled, a matching trusted host
-assumption, and a record epoch matching the current goal; a stale epoch does not satisfy the remedy.
-An inadmissible resource is rejected at write time and never reaches this gate. The ask
-may precede the latest checkpoint when the decision names its `askCallId`. A pending ask without an
-outcome MUST NOT satisfy the remedy. When the
-owner is not `lead`, the action MUST be `worker_start` or `user_decision`; `lead_action` MUST be
-refused. When no worker-start tool is visible, the owner rule MUST fail open and accept a `lead_action`
-with targets. When `checkpoint.automation` is false, the remedy MUST NOT refuse the close.
-
-#### Scenario: Host-assumed remedy
-
-- **WHEN** the checkpoint names `user_decision` and the record carries a merged `assumed` decision for
-  the still-pending ask with an admissible `resource`
-- **THEN** the gate passes and no second question is required
-
-#### Scenario: Inadmissible resource does not pass
-
-- **WHEN** an `assumed` decision would carry `resource: granted` under the `operational` policy
-- **THEN** the checkpoint tool rejects it at write time and the close gate has no such decision to pass
-
-#### Scenario: Stale epoch does not pass
-
-- **WHEN** the goal changed materially after the checkpoint write and the record epoch no longer matches
-- **THEN** the `assumed` decision does not satisfy the remedy and an amended checkpoint is required
+satisfied only by an `answered` decision or an `assumed` decision authenticated at checkpoint write
+with the declared default, `reversible: true`, and `defaultOnPending` enabled; the ask may precede
+the latest checkpoint when the decision names its `askCallId`. A pending ask without an outcome MUST NOT
+satisfy the remedy. When the owner is not `lead`, the action MUST be `worker_start` or
+`user_decision`; `lead_action` MUST be refused. When no worker-start tool is visible, the owner rule
+MUST fail open and accept a `lead_action` with targets. When `checkpoint.automation` is false, the
+remedy MUST NOT refuse the close.
 
 #### Scenario: Worker start remedy
 
@@ -712,7 +688,7 @@ with targets. When `checkpoint.automation` is false, the remedy MUST NOT refuse 
 
 #### Scenario: Pending decision without an outcome
 
-- **WHEN** the checkpoint names `user_decision`, a question returned `pending`, and no answer, assumption, or host assumption record exists
+- **WHEN** the checkpoint names `user_decision`, a question returned `pending`, and no answer or assumption is recorded
 - **THEN** the close is refused and the steer asks for the outcome, not another question
 
 #### Scenario: Ineligible assumed decision
@@ -748,7 +724,23 @@ with targets. When `checkpoint.automation` is false, the remedy MUST NOT refuse 
 #### Scenario: Automation off does not refuse the remedy
 
 - **WHEN** `automation` is false and the checkpoint names a remedy that was not executed
-- **THEN** the remedy gate does not refuse the close and the record still carries the bottleneck
+- **THEN** the plugin does not refuse the close and the record still names the remedy
+
+#### Scenario: Host-assumed remedy
+
+- **WHEN** the checkpoint names `user_decision` and the record carries a merged `assumed` decision for
+  the still-pending ask with an admissible `resource`
+- **THEN** the gate passes and no second question is required
+
+#### Scenario: Inadmissible resource does not pass
+
+- **WHEN** an `assumed` decision would carry `resource: granted` under the `operational` policy
+- **THEN** the checkpoint tool rejects it at write time and the close gate has no such decision to pass
+
+#### Scenario: Stale epoch does not pass
+
+- **WHEN** the goal changed materially after the checkpoint write and the record epoch no longer matches
+- **THEN** the `assumed` decision does not satisfy the remedy and an amended checkpoint is required
 
 ### Requirement: Bottleneck remedy evidence
 
@@ -797,15 +789,14 @@ pending call, a textual mention in written content or a shell command, and a tex
 ### Requirement: Bottleneck age
 
 The plugin SHALL read the previous checkpoint record of the same session and count consecutive
-checkpoints whose bottleneck names the same owner and the same set of blocking lane ids. At
-`bottleneckAge` such checkpoints (default 2) it MUST refuse the close until the owner changes, a
-blocking lane changes state, or a `user_decision` question was asked. It MUST NOT count a record
-from another session or one without a bottleneck. When `checkpoint.automation` is false, no age refusal applies.
+checkpoints whose bottleneck names the same owner and blocking lane ids. At `bottleneckAge` such
+checkpoints (default 2) it MUST refuse the close until the owner changes, a blocking lane changes
+state, or the decision is `answered` or an authenticated `assumed` decision. A pending question MUST
+NOT escape the age rule. It MUST NOT count a record from another session or one without a bottleneck.
 
 #### Scenario: Age reached
 
-- **WHEN** the second consecutive checkpoint names the same owner and blocking lanes, and no escape
-  applies
+- **WHEN** the second consecutive checkpoint names the same owner and blocking lanes, and no escape applies
 - **THEN** the close is refused and the steer requires a route change
 
 #### Scenario: Owner change
@@ -820,8 +811,13 @@ from another session or one without a bottleneck. When `checkpoint.automation` i
 
 #### Scenario: User decision escape
 
-- **WHEN** the aged checkpoint records `user_decision` and the question was asked
+- **WHEN** the aged checkpoint records `user_decision` and the decision is answered or an authenticated assumed decision is recorded
 - **THEN** the close may pass and the decision stays in the record
+
+#### Scenario: Pending question does not escape
+
+- **WHEN** the aged checkpoint records `user_decision` and only a pending question exists
+- **THEN** the age refusal stands and the steer asks for the outcome or a route change
 
 #### Scenario: Legacy record
 

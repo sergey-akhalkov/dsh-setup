@@ -58,6 +58,38 @@ remain available, and the legacy checkpoint automation MUST be off.
 - **WHEN** the checkpoint automation is off
 - **THEN** the `work_checkpoint` tool still writes its record and the workflow reads it as evidence
 
+#### Scenario: Final pending ask with a trusted assumption is not withheld
+
+- **WHEN** the timed ask is the final tool result and the supervisor holds a trusted assumption
+- **THEN** the supervisor writes no pending-decision withholding and no retro run is created for that
+  turn
+
+#### Scenario: Final pending ask without an assumption withholds
+
+- **WHEN** the timed ask is the final tool result and no outcome or trusted host assumption exists
+- **THEN** the supervisor writes the pending-decision withholding and the turn closes as a withheld close
+
+#### Scenario: Goal-less adoption checkpoint passes
+
+- **WHEN** a continue checkpoint is written before any goal exists to enable adoption
+- **THEN** it carries no assumed decision and no epoch, and the close verifies it normally
+
+#### Scenario: Stale goal epoch refuses the close
+
+- **WHEN** the checkpoint's recorded goal epoch no longer matches after a material goal change
+- **THEN** the assumed decision does not pass and the close requires an amended checkpoint
+
+#### Scenario: Merged assumption is verified at the next close
+
+- **WHEN** the next applicable checkpoint carries the host-merged `assumed` decision
+- **THEN** the workflow accepts the persisted write-time digest and passes the remedy
+
+#### Scenario: Independent work does not satisfy the remedy
+
+- **WHEN** the checkpoint names `user_decision`, records independent work, and has no answer or
+  authenticated assumption
+- **THEN** the close is refused and ends with the visible UNCHECKED notice; no next goal round starts
+
 ### Requirement: Retro applicability
 
 The `retro` trigger SHALL apply the workflow row's `checkpointApplicability` (`minToolCalls` default 4,

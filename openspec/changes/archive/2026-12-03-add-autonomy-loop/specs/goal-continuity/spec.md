@@ -195,122 +195,6 @@ consumed resumes follow the scenarios.
 - **WHEN** the goal phase is `paused`
 - **THEN** the watchdog resumes nothing
 
-### Requirement: Compaction-only recovery
-
-A `loop-guard` final, `max-tokens`, agent error, or exhausted transport SHALL claim recovery for the
-goal revision and settled turn before one compaction and resume. A `done` plan, unresolved or pending
-decision, or user Stop SHALL veto the resume even when the terminal policy owns the notice. Every
-resume path SHALL honor the claim; the failure cases follow the scenarios and block with
-`continuity-stopped`.
-
-#### Scenario: Final stop recovers
-
-- **WHEN** a goal round ends on a `loop-guard:final` cause, compaction is available, and the resume succeeds
-- **THEN** the supervisor resumes the goal once and records the attempt
-
-#### Scenario: Infrastructure failure recovers
-
-- **WHEN** a turn ends at the token limit, with an agent error, or with an exhausted transport
-- **THEN** the supervisor attempts the compaction resume
-
-#### Scenario: Compaction is unavailable
-
-- **WHEN** compaction cannot run and no veto applies
-- **THEN** the supervisor enters the retry ladder and does not re-arm the unchanged context
-
-#### Scenario: Resume fails retries
-
-- **WHEN** the compaction succeeds but the resume fails and no veto applies
-- **THEN** the supervisor enters the retry ladder and records the reason
-
-#### Scenario: Retry resume failure blocks visibly
-
-- **WHEN** the handler's retry resume fails because the goal service rejects the mutation
-- **THEN** the supervisor releases the claim and reservation and blocks with `continuity-stopped` and the reason
-
-#### Scenario: Terminal evidence vetoes the resume
-
-- **WHEN** the settled turn left a `done` plan, an unresolved decision, a pending decision, or a user Stop
-- **THEN** no recovery resume follows even when the terminal policy owns the notice
-
-#### Scenario: Recovery claim precedes compaction
-
-- **WHEN** the supervisor starts compaction
-- **THEN** the claim is already recorded and the watchdog and reconciliation resume nothing
-
-#### Scenario: Interrupted claim blocks visibly
-
-- **WHEN** a restart finds an open recovery claim whose compaction cannot be verified
-- **THEN** the goal blocks with `continuity-stopped` and does not resume
-
-#### Scenario: A reset still uses the guard follow-up
-
-- **WHEN** `recovery.enabled` is false and the stop is a `loop-guard:reset`
-- **THEN** the reset keeps its active goal and the guard's follow-up; only final/error causes block
-
-#### Scenario: Budget exhaustion blocks
-
-- **WHEN** the session budget or hard cap is spent
-- **THEN** the existing cap rule blocks and no pass-through resume follows
-
-#### Scenario: Recovery disabled blocks
-
-- **WHEN** `recovery.enabled` is false and an agent-only stop occurs
-- **THEN** the goal blocks with `continuity-stopped` and the watchdog skips it
-
-#### Scenario: User stop wins
-
-- **WHEN** the user stops or pauses during recovery
-- **THEN** the marker wins and no resume follows
-
-### Requirement: Duplicate decision ask guard
-
-The plugin SHALL record the provisional decision when a goal-round question is dispatched, keyed by
-the normalized question subject plus the current bottleneck id, before any outcome exists. It SHALL
-deny a second ask for the same subject, including a new round or a restart, and allow a different
-subject. A review-denied question records no assumption and names the next action. A direct turn is
-not gated.
-
-#### Scenario: Second ask after timeout is denied
-
-- **WHEN** the first ask for decision `stand-mode-context` returned `pending` and no outcome is recorded
-- **THEN** a second ask for that decision is denied
-
-#### Scenario: New goal round is still gated
-
-- **WHEN** the next goal round starts before a checkpoint and repeats the decision
-- **THEN** the ask is denied
-
-#### Scenario: Restart keeps the pending decision
-
-- **WHEN** the process restarts before the outcome is recorded
-- **THEN** the pending decision survives and the duplicate is denied
-
-#### Scenario: A different decision is allowed
-
-- **WHEN** the current decision differs from the one already asked
-- **THEN** the new question is allowed
-
-#### Scenario: Review-denied question records no assumption
-
-- **WHEN** the question review denies an operational question and no timed ask ran
-- **THEN** the reservation is released, no assumption is recorded, and the denial names the next action
-
-#### Scenario: Two call ids for one subject are denied
-
-- **WHEN** the same normalized question is asked twice with different call ids
-- **THEN** the second ask is denied
-
-#### Scenario: Direct turn is not gated
-
-- **WHEN** the turn has no checkpoint and no current decision
-- **THEN** the guard does not deny the call
-
-#### Scenario: A refused or failed ask releases the reservation
-
-- **WHEN** the question review denies the call, or the timed ask is cancelled or fails before dispatch
-- **THEN** the provisional reservation is released and a later legitimate ask is allowed
-
 ### Requirement: Autonomy status record
 
 Every adoption, resume, recovery step, assumption, pending decision, and stop SHALL append one
@@ -501,6 +385,77 @@ marker. When `recovery.enabled` is false, an agent-only stop SHALL block with `c
 - **WHEN** `recovery.enabled` is false and a final or agent error occurs
 - **THEN** the goal blocks with `continuity-stopped` and the watchdog resumes nothing
 
+#### Scenario: Recovery failure retries with a changed route
+
+- **WHEN** the compaction recovery is vetoed by a retryable failure and the retry count is below the bound
+- **THEN** the supervisor records the cause, disarms the goal without a withholding, and resumes it with
+  a changed-route directive naming the next action
+
+#### Scenario: No-effect rounds do not veto the ladder
+
+- **WHEN** the second consecutive terminal round makes no write, worker start, or checkpoint while the
+  retry count is below the bound
+- **THEN** the retry counter governs, the no-effect rule does not withhold, and the next retry runs
+
+#### Scenario: Ordinary compaction error enters the ladder
+
+- **WHEN** the compactor throws an ordinary error or returns no safe range
+- **THEN** the supervisor enters the retry ladder instead of blocking
+
+#### Scenario: Busy or disposal does not count
+
+- **WHEN** the compactor reports busy or agent disposal rejects it
+- **THEN** the claim is preserved without a resume and the retry count does not increment
+
+#### Scenario: User cancellation releases the claim
+
+- **WHEN** a user Stop cancels the compaction
+- **THEN** the Stop marker stays, the claim is released, and no resume or retry increment follows
+
+#### Scenario: Retry count spans resumes and revisions
+
+- **WHEN** three consecutive retry attempts settle on distinct turns and the goal revision advances
+- **THEN** the count still reaches `recovery.maxContinuityStops` and duplicate settlement events for one
+  attempt count once
+
+#### Scenario: Effective round resets the retry count
+
+- **WHEN** a retried round makes a successful write, worker start, or checkpoint
+- **THEN** the retry count resets and the next terminal stop starts the ladder again
+
+#### Scenario: Watchdog disabled still retries
+
+- **WHEN** `watchdogSeconds` is 0 and a retryable terminal stop occurs
+- **THEN** the terminal-stop handler performs the single resume and the watchdog performs none
+
+#### Scenario: Retry bound asks a wall question
+
+- **WHEN** the retry count reaches `recovery.maxContinuityStops`
+- **THEN** the supervisor steers one wall-question requirement and starts no block before its answer
+
+#### Scenario: Successful wall question resumes
+
+- **WHEN** the wall question is dispatched, returns `pending`, and the declared default is assumed
+- **THEN** the next round takes the confirmed recommended route with no duplicate ask and no manual
+  resume
+
+#### Scenario: Failed wall-question dispatch blocks
+
+- **WHEN** the steered turn settles without a dispatched `ask_user_question` because of an agent error or
+  a review denial
+- **THEN** the goal blocks with `continuity-stopped` naming the failed steer and the steer is not reissued
+
+#### Scenario: Recurring stop after the wall question blocks
+
+- **WHEN** a terminal stop recurs after a dispatched wall question without an effective round
+- **THEN** the goal blocks with `continuity-stopped` and a bounded reason naming the options and the
+  recommendation
+
+#### Scenario: Done plan is not retried
+
+- **WHEN** the latest plan declares `outcome: done`
+- **THEN** the retry ladder does not re-arm the goal and the done withholding applies
+
 ### Requirement: Evidence stops automatic continuation
 
 A fresh plan that declares `outcome: done` MUST stop and write a done withholding. A plan that names
@@ -533,6 +488,32 @@ record. The phase MUST NOT change.
 
 - **WHEN** the latest fresh plan names a `user_decision` bottleneck and carries an eligible `assumed` decision authenticated by its ask call and declared default
 - **THEN** the supervisor continues, the notice names the assumed option, and no second question is asked
+
+#### Scenario: Host assumption continues without a plan entry
+
+- **WHEN** a timed ask returned `pending` and an authenticated host assumption covers its declared default before any checkpoint carries it
+- **THEN** the supervisor starts the next round, writes no pending-decision withholding, and the next checkpoint merges the assumption
+
+#### Scenario: Pending ask without an assumption withholds the round
+
+- **WHEN** a timed ask returned `pending`, its default is not assumption-eligible, and no outcome is recorded
+- **THEN** the supervisor writes the pending-decision withholding and starts no next goal round
+
+#### Scenario: Independent lane continues while the decision waits
+
+- **WHEN** a pending decision blocks one lane and another lead-owned lane is runnable in the current turn
+- **THEN** the current turn works the independent lane, its checkpoint marks the dependent lane `blocked`, and only the next autonomous round waits
+
+#### Scenario: Independent work closes withheld
+
+- **WHEN** the checkpoint names the unassumable `user_decision` and records the independent work
+- **THEN** the close is refused with the visible UNCHECKED notice after the gate bound and no next goal
+  round starts
+
+#### Scenario: Persisted late answer is read
+
+- **WHEN** a late answer is persisted into the checkpoint record without a model-supplied decision
+- **THEN** the supervisor reads the persisted decision, releases the withholding, and starts the next round
 
 #### Scenario: Pending ask withholds
 
@@ -621,6 +602,11 @@ accepted and ignored with a warning.
 - **WHEN** a profile mounts the row without setting the autonomy fields
 - **THEN** the effective `autoGoal` is `substantial`, the watchdog is 30 seconds, an eligible pending default is allowed, and `resumeAfterRestart` is `unattended`
 
+#### Scenario: Shipped assumption policy
+
+- **WHEN** the setup bundle is installed
+- **THEN** the generated row carries `assumptionPolicy: reversible` and a standalone plugin install defaults to `operational`
+
 #### Scenario: Auto-goal off
 
 - **WHEN** the profile sets `autoGoal: off`
@@ -687,6 +673,12 @@ the goal.
 
 - **WHEN** the question is asked in a turn opened by a direct user message
 - **THEN** the gate does not review it
+
+#### Scenario: Notification-driven turn is reviewed
+
+- **WHEN** the question is asked in a turn opened by a subagent settlement, a loop-guard notice, or a
+  goal round of the active goal
+- **THEN** the gate reviews it as an agent-initiated turn
 
 #### Scenario: Subagent question
 

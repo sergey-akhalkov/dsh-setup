@@ -170,6 +170,49 @@ turn; a later call in the same turn replaces the record. The record MUST NOT be 
 - **WHEN** the call succeeds
 - **THEN** the result contains the record path and a bounded summary of the decision
 
+#### Scenario: Host assumption is merged
+
+- **WHEN** the model supplies no `assumed` decision for a pending ask whose host assumption record
+  exists and the bottleneck names that decision
+- **THEN** the record stores the merged `assumed` decision and the digest covers it
+
+#### Scenario: Model-supplied assumed without host trust is rejected
+
+- **WHEN** the model supplies an `assumed` entry whose ask has no matching trusted host assumption,
+  including after a failed host write
+- **THEN** the entry is rejected and no record is written
+
+#### Scenario: Batched ask is not merged
+
+- **WHEN** a pending call carries several questions and one of them has a host assumption
+- **THEN** no partial assumption is merged and the batch stays pending
+
+#### Scenario: Write-time rejection of an inadmissible resource
+
+- **WHEN** the classification is `resource: granted` under the `operational` policy
+- **THEN** the tool rejects the `assumed` entry at write time and the close gate never sees it
+
+#### Scenario: Model decision wins over the host record
+
+- **WHEN** the model supplies an authenticated `answered` decision, or an `assumed` one backed by the
+  same trusted host assumption
+- **THEN** the tool keeps the model's entry and does not duplicate it
+
+#### Scenario: Epoch is recorded for an assumed decision
+
+- **WHEN** the checkpoint carries an assumed decision
+- **THEN** the record carries the goal id and objective digest the decision was authenticated against
+
+#### Scenario: Goal-less adoption checkpoint has no epoch
+
+- **WHEN** a continue checkpoint is written before any goal exists to enable adoption
+- **THEN** the record carries no assumed decision and no epoch, and the call succeeds
+
+#### Scenario: Assumed decision without an epoch is rejected
+
+- **WHEN** a checkpoint carries an assumed decision but no goal epoch
+- **THEN** the tool rejects it at write time
+
 ### Requirement: Executed bottleneck remedy
 
 A `continue` checkpoint SHALL carry a bottleneck with an id, an owner, an action of
@@ -264,6 +307,22 @@ remedy MUST NOT refuse the close.
 
 - **WHEN** `automation` is false and the checkpoint names a remedy that was not executed
 - **THEN** the plugin does not refuse the close and the record still names the remedy
+
+#### Scenario: Host-assumed remedy
+
+- **WHEN** the checkpoint names `user_decision` and the record carries a merged `assumed` decision for
+  the still-pending ask with an admissible `resource`
+- **THEN** the gate passes and no second question is required
+
+#### Scenario: Inadmissible resource does not pass
+
+- **WHEN** an `assumed` decision would carry `resource: granted` under the `operational` policy
+- **THEN** the checkpoint tool rejects it at write time and the close gate has no such decision to pass
+
+#### Scenario: Stale epoch does not pass
+
+- **WHEN** the goal changed materially after the checkpoint write and the record epoch no longer matches
+- **THEN** the `assumed` decision does not satisfy the remedy and an amended checkpoint is required
 
 ### Requirement: Bottleneck age
 

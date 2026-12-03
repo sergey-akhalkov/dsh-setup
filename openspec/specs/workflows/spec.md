@@ -852,22 +852,40 @@ A `defer` definition or step SHALL be refused at load when its declared legacy s
 
 ### Requirement: Retro applicability
 
-The `retro` trigger SHALL apply the workflow row's `checkpointApplicability` (`minToolCalls` default 4, `requireWrite` default true) before creating a run; the operator MUST mirror the goal-continuity row. A turn below `minToolCalls`, ending in `ask_user_question`, or, when `requireWrite` is set, with no writes or workers SHALL record `not-applicable` and create no run. A retro run that later evaluates non-applicable SHALL be completed and pruned.
+The `retro` trigger SHALL apply the workflow row's `checkpointApplicability` (`minToolCalls` default 4,
+`requireWrite` default true) before creating a run; the operator MUST mirror the goal-continuity row.
+A turn below `minToolCalls`, ending in a **pending** `ask_user_question`, or, when `requireWrite` is
+set, with no writes or workers SHALL record `not-applicable` and create no run. A turn that is
+otherwise substantial and whose final ask returned an **answer** is applicable: the answer still
+needs its amended checkpoint, and the run refuses the close until it exists. A below-threshold turn,
+or a turn with neither a successful write nor a worker start when `requireWrite` is true, with a final
+answer creates no run and leaves the supervisor's withholding in charge. A retro run that later
+evaluates non-applicable SHALL be completed and pruned.
 
 #### Scenario: Short turn creates no retro run
 
-- **WHEN** a turn stops below the configured `minToolCalls`
+- **WHEN** a turn stops below the configured `minToolCalls`, even with a final answer
 - **THEN** the evaluation records `not-applicable` and no retro run is created
 
 #### Scenario: Question-ending turn creates no retro run
 
-- **WHEN** a turn's last tool is `ask_user_question`
+- **WHEN** a turn's last tool is `ask_user_question` and it returned `pending`
 - **THEN** no retro run is created
+
+#### Scenario: Final answered ask is applicable
+
+- **WHEN** a substantial turn's final ask returned an answer and no amended checkpoint records it
+- **THEN** the retro run is created and refuses the close until the amendment
 
 #### Scenario: Read-only turn creates no retro run
 
-- **WHEN** `requireWrite` is set and the turn has no writes or workers
+- **WHEN** `requireWrite` is set and the turn has no writes or workers, even with a final answer
 - **THEN** no retro run is created
+
+#### Scenario: Writes optional read-only final answer is applicable
+
+- **WHEN** `requireWrite` is false, the turn meets the threshold, and the final ask returned an answer without an amended checkpoint
+- **THEN** the retro run is created and refuses the close until the amendment
 
 #### Scenario: Mirrored config applies
 
@@ -876,7 +894,7 @@ The `retro` trigger SHALL apply the workflow row's `checkpointApplicability` (`m
 
 #### Scenario: Repeated non-applicable turns consume no capacity
 
-- **WHEN** repeated short, read-only, or question-ending turns stop
+- **WHEN** repeated short, read-only, or pending-question-ending turns stop
 - **THEN** no blocked retro runs accumulate and no run-capacity slot is consumed
 
 #### Scenario: Non-applicable run is terminal
@@ -1427,17 +1445,13 @@ definition; no legacy switch is available to re-enable.
 ### Requirement: Owned checkpoint gate
 
 When `retro` is `own`, the workflow SHALL request `work_checkpoint` at a substantial turn close, SHALL
-verify the lane plan, including the tagged worker start for independent lanes, the bottleneck remedy,
-and the age rule, and SHALL refuse the close until the evidence is present. For a `user_decision`
-bottleneck the workflow SHALL accept an `answered` decision, or an `assumed` decision the checkpoint
-tool authenticated at write time against the session's ask, declared default, `reversible: true`, and
-`defaultOnPending`; the verifier checks the persisted write-time digest and does not re-read the
-resource policy, because an inadmissible entry is rejected at write time. The workflow SHALL receive
-the current epoch through `checkpointOptions`; an assumed decision whose recorded goal epoch is stale
-MUST NOT satisfy the remedy, and the close refuses until an amended checkpoint. A pending ask without
-an outcome MUST NOT satisfy the remedy. The age rule SHALL escape only on an answer or an authenticated
-assumption, never on a pending question. The `work_checkpoint` tool and record MUST remain available,
-and the legacy checkpoint automation MUST be off.
+verify the lane plan, the bottleneck remedy, and the age rule, and SHALL refuse the close until the
+evidence is present. For a `user_decision` bottleneck the workflow SHALL accept an `answered`
+decision or an `assumed` decision that the checkpoint tool authenticated at write time against the
+session's ask and declared default, with `reversible: true` and `defaultOnPending` enabled; a pending
+ask without an outcome MUST NOT satisfy the remedy. The age rule SHALL escape only on an answer or an
+authenticated assumption, never on a pending question. The `work_checkpoint` tool and record MUST
+remain available, and the legacy checkpoint automation MUST be off.
 
 #### Scenario: Checkpoint is requested
 
@@ -1461,9 +1475,28 @@ and the legacy checkpoint automation MUST be off.
 
 #### Scenario: Pending answer does not pass
 
-- **WHEN** a checkpoint names `user_decision` and a pending ask has no recorded outcome and no
-  authenticated host assumption
+- **WHEN** a checkpoint names `user_decision` and a pending ask has no recorded outcome
 - **THEN** the workflow refuses the close and names the missing outcome
+
+#### Scenario: Pending ask as the last tool withholds
+
+- **WHEN** the timed ask is the final tool result and no outcome checkpoint exists
+- **THEN** the supervisor writes the pending-decision withholding and the turn closes as a withheld close; the workflow verifier is not required to steer a second question
+
+#### Scenario: Stale record does not authorize
+
+- **WHEN** the record file is an older revision that a failed overwrite left behind, or the file changed after write-time validation
+- **THEN** the verifier reads the latest host-observed checkpoint call and its digest and does not accept the obsolete decision
+
+#### Scenario: Aged bottleneck
+
+- **WHEN** the same bottleneck survives the configured age
+- **THEN** the workflow refuses the close until the owner, the blocking lane, or the user decision changes
+
+#### Scenario: Tool remains
+
+- **WHEN** the checkpoint automation is off
+- **THEN** the `work_checkpoint` tool still writes its record and the workflow reads it as evidence
 
 #### Scenario: Final pending ask with a trusted assumption is not withheld
 
@@ -1496,21 +1529,6 @@ and the legacy checkpoint automation MUST be off.
 - **WHEN** the checkpoint names `user_decision`, records independent work, and has no answer or
   authenticated assumption
 - **THEN** the close is refused and ends with the visible UNCHECKED notice; no next goal round starts
-
-#### Scenario: Stale record does not authorize
-
-- **WHEN** the record file is an older revision that a failed overwrite left behind, or the file changed after write-time validation
-- **THEN** the verifier reads the latest host-observed checkpoint call and its digest and does not accept the obsolete decision
-
-#### Scenario: Aged bottleneck
-
-- **WHEN** the same bottleneck survives the configured age
-- **THEN** the workflow refuses the close until the owner, the blocking lane, or the user decision changes
-
-#### Scenario: Tool remains
-
-- **WHEN** the checkpoint automation is off
-- **THEN** the `work_checkpoint` tool still writes its record and the workflow reads it as evidence
 
 ### Requirement: Focused re-review context
 

@@ -9,20 +9,23 @@ Keeps an existing DSH goal alive across recoverable harness stops while leaving 
 ### Requirement: Continuity supervision boundary
 
 The continuity supervisor SHALL supervise only a root agent's current goal and SHALL use only the
-DSH goal service plus non-waking agent delivery. It MAY disarm, resume, extend the round cap, block
-an active goal with a terminal reason, and inject a notice. It MAY observe the session's own log and
-the workspace's local checkpoint records as evidence for a continuation decision; such an
+DSH goal service plus non-waking agent delivery. It MAY create, disarm, resume, extend the round cap,
+block an active goal with a terminal reason, and inject a notice. It MAY observe the session's own
+log and the workspace's local checkpoint records as evidence for a continuation decision; such an
 observation MUST NOT start, continue, or cancel a turn. The continuity supervisor MUST NOT call the
-model, start or cancel a turn, spawn a session, or use a waking delivery. The block-review gate is a
-separate responsibility of the same plugin: for one proposed `blocked` update it MAY start one
+model, start or cancel a turn, spawn a session, or use a waking delivery. The recovery capability is
+a separate responsibility of the same plugin: it MAY request one bounded compaction, and it MUST NOT
+change a goal except through the supervisor's disarm, resume, or block rules. The block-review gate is
+a separate responsibility of the same plugin: for one proposed `blocked` update it MAY start one
 bounded, read-only subagent and deny or allow that tool call, and it MUST NOT start, continue, or
 cancel a turn or change the goal. The same gate also reviews a root agent's `ask_user_question` call
 in an open goal round of an active goal: it MAY start one bounded, read-only subagent and deny or
 allow that tool call, and it MUST NOT start, continue, or cancel a turn, and MUST NOT block, pause,
-resume, or complete the goal. The work-checkpoint capability is a separate responsibility of the
-same plugin: it MAY steer one checkpoint request at the configured step interval and at a
-substantial turn close and record the checkpoint, and it MUST NOT start an idle agent, continue a
-goal, revive a stopped turn, or change it.
+resume, or complete the goal. The work-checkpoint capability is a separate responsibility of the same
+plugin: it MAY steer one checkpoint request and record the checkpoint, and it MUST NOT start an idle
+agent, continue a goal, revive a stopped turn, or change it. The duplicate decision guard is a
+separate responsibility of the same plugin: it MAY deny one `ask_user_question` for a decision
+already pending, and it MUST NOT start, continue, or cancel a turn or change the goal.
 
 #### Scenario: Root agent is supervised
 
@@ -38,6 +41,11 @@ goal, revive a stopped turn, or change it.
 
 - **WHEN** the supervisor delivers a notice to an idle agent
 - **THEN** the agent remains idle and no model turn starts
+
+#### Scenario: Goal creation is a goal-service call
+
+- **WHEN** the supervisor adopts a goal
+- **THEN** it calls the goal service and starts no model turn or session
 
 #### Scenario: Evidence read is not continuation
 
@@ -73,6 +81,11 @@ goal, revive a stopped turn, or change it.
 - **WHEN** the work-checkpoint capability steers a periodic checkpoint request
 - **THEN** the supervisor does not start, continue, cancel, or change a goal
 
+#### Scenario: Duplicate guard is not continuation
+
+- **WHEN** the duplicate decision guard denies a second ask
+- **THEN** no turn starts or changes and the goal is unchanged
+
 ### Requirement: Active disarmed goal reconciliation
 
 When the row is enabled and a root agent is settled with a current goal in phase `active` and activation `disarmed`, the supervisor SHALL resume it, unless a suppression, a restart policy, an exhausted budget, the checkpoint-evidenced continuation rule, the no-effect round rule, or a pending retry delay applies. A stale goal reference MUST NOT fail the session; the supervisor re-reads the current goal.
@@ -94,7 +107,11 @@ When the row is enabled and a root agent is settled with a current goal in phase
 
 ### Requirement: Restart policy
 
-The supervisor SHALL treat the first observation of an agent after process start as a restart. When `resumeAfterRestart` is false it MUST NOT resume an active disarmed goal on that observation; when true it SHALL resume it once. A disarm observed later in the same process SHALL follow the reconciliation requirement.
+The supervisor SHALL treat the first observation of an agent after process start as a restart.
+`resumeAfterRestart: false` MUST NOT resume an active disarmed goal. `true` SHALL resume it once only
+when no marker, withholding, or missing state is present. `unattended` SHALL resume it once under the
+same condition and applies to an adopted or manually created goal; origin does not affect the
+decision. A disarm observed later SHALL follow the reconciliation requirement.
 
 #### Scenario: Restart does not revive work by default
 
@@ -103,8 +120,33 @@ The supervisor SHALL treat the first observation of an agent after process start
 
 #### Scenario: Opt-in restart resume
 
-- **WHEN** the process starts with an active disarmed goal and `resumeAfterRestart` is true
+- **WHEN** the process starts with an active disarmed goal, `resumeAfterRestart` is true, and no marker, withholding, or missing state is present
 - **THEN** the supervisor resumes the goal once and records one notice
+
+#### Scenario: Unattended restart resumes
+
+- **WHEN** the process starts with an active disarmed goal, `resumeAfterRestart` is `unattended`, and no marker, withholding, or missing state is present
+- **THEN** the supervisor resumes the goal once and records one notice
+
+#### Scenario: A user stop blocks the restart rearm
+
+- **WHEN** the process starts and a durable user-stop marker is newer than the last direct message
+- **THEN** the supervisor resumes nothing for false, true, or unattended
+
+#### Scenario: Withholding blocks the restart rearm
+
+- **WHEN** the process starts and a done, unresolved, or pending-decision withholding is present
+- **THEN** the supervisor resumes nothing and the withholding stays
+
+#### Scenario: Missing state withholds
+
+- **WHEN** the process starts and neither record exists or the records are unreadable
+- **THEN** the supervisor resumes nothing
+
+#### Scenario: Manual goal follows the same table
+
+- **WHEN** the goal was created by the user rather than adopted
+- **THEN** `false`, `true`, and `unattended` apply exactly as they do to an adopted goal
 
 ### Requirement: Goal-round hook abort pause prevention
 
@@ -206,29 +248,9 @@ A user abort of a goal round MUST suppress automatic resumes until the next dire
 
 The supervisor MUST NOT block an active goal for an agent-only cause when recovery is enabled. A
 `loop-guard:final:`, unrecognized hook cause, `max-tokens` end, or agent error SHALL enter the
-compaction recovery. When compaction is unavailable or the resume fails, the supervisor SHALL retry
-with a changed-route directive up to `recovery.maxContinuityStops` (0-10, default 3; 0 blocks as
-today) unless an outstanding decision without an authenticated outcome (any classification), a `done`
-plan, a user Stop, a spent session budget, or the hard round cap applies; those keep their own block,
-withholding, or marker. When the retry resume itself fails, the supervisor SHALL release the claim and
-the reservation and block with `continuity-stopped` and the reason. An ordinary compaction error or
-empty safe range enters the ladder; a busy compactor keeps the claim and waits. Agent disposal
-preserves the interrupted claim without a resume or increment. A user cancellation is a user Stop: it
-retains the Stop marker, releases the claim, and skips the resume and increment. An unverifiable open
-claim keeps its own block. A terminal round already in the retry ladder SHALL be governed by the
-retry count; the two-round no-effect rule applies to rounds outside the ladder and MUST NOT veto the
-next retry. The retry count SHALL
-be keyed by goal id and persist across resumes and goal revisions, with the revision and settled turn
-used only to deduplicate one attempt; an effective round resets it. The terminal-stop handler SHALL
-own the retry and resume once after the turn settles, and the watchdog SHALL be a fallback, so exactly
-one resume results when the watchdog is disabled too. At the bound the supervisor SHALL steer one
-wall-question requirement; if the steered turn settles without a dispatched ask, it SHALL block with
-`continuity-stopped` naming the failed steer and MUST NOT reissue it. A terminal stop that recurs
-after a dispatched wall question without progress SHALL block, naming the options and the
-recommendation. A dispatched wall question that returns `pending` SHALL continue on the confirmed
-assumption, and the next round takes the recommended route. A `loop-guard:reset` is owned by loop-guard's automatic follow-up and MUST NOT enter
-the ladder or be resumed by the supervisor. A user pause or Stop keeps its own policy and marker. When
-`recovery.enabled` is false, an agent-only stop SHALL block with `continuity-stopped`.
+compaction recovery. A `loop-guard:reset` is owned by loop-guard's automatic follow-up and MUST NOT
+enter the ladder or be resumed by the supervisor. A user pause or Stop keeps its own policy and
+marker. When `recovery.enabled` is false, an agent-only stop SHALL block with `continuity-stopped`.
 
 #### Scenario: Final hook stop on a goal round
 
@@ -389,19 +411,18 @@ notice, block review, question review, or work checkpoint, including its periodi
 plugin; the preset declaration remains installed but is selected only by the reviews. The shipped
 defaults SHALL be enabled, `resumeAfterRestart: unattended`, `resumeAfterUserStop: never`,
 `autoGoal: substantial`, `autoGoalMinToolCalls: 20`, `watchdogSeconds: 30`,
-`watchdogGraceSeconds: 60`, `defaultOnPending: true`, `assumptionPolicy: reversible` in the setup
-bundle, `recovery.enabled: true`, `recovery.maxContinuityStops: 3`, `blockReview.enabled: true`,
-`blockReview.reviewQuestions: true`, `checkpoint.enabled: true`, and `checkpoint.periodic: true`; the
-plugin's standalone `assumptionPolicy` default SHALL be `operational`, and a profile MAY override
-either value. A legacy `speedReview` object MUST be accepted and ignored with a warning.
+`watchdogGraceSeconds: 60`, `defaultOnPending: true`, `recovery.enabled: true`,
+`blockReview.enabled: true`, `blockReview.reviewQuestions: true`, `checkpoint.enabled: true`, and
+`checkpoint.periodic: true`; a profile MAY override them. A legacy `speedReview` object MUST be
+accepted and ignored with a warning.
 
 #### Scenario: Default composition
 
 - **WHEN** a default profile mounts the row
 - **THEN** recoverable in-session stops are translated, an idle goal is re-armed, an unattended
-  restart resumes, a user Stop suppresses continuation, a proposed block is reviewed, an
-  agent-initiated question is reviewed, a substantial pause is checkpointed, a mid-turn request is
-  steered at the configured interval, and the gate selects the `goal-reviewer` preset
+  restart resumes, a user Stop suppresses continuation, a proposed block is reviewed, a goal-round
+  question is reviewed, a substantial pause is checkpointed, a mid-turn request is steered at the
+  configured interval, and the gate selects the `goal-reviewer` preset
 
 #### Scenario: Shipped periodic default
 
@@ -689,15 +710,15 @@ The block review SHALL be enabled by default with a documented provider, model, 
 ### Requirement: Question review gate
 
 The plugin SHALL review a root agent's `ask_user_question` call through the pre-execute gate when the
-current goal is active, the open turn was not opened by a direct user message, and
-`blockReview.reviewQuestions` is true. It SHALL allow and record an operational question that declares
-a reversible default, allow a user-only answer, and deny a question whose only route is one the agent
-can take itself with no default. It MUST NOT review a direct-human turn, a subagent call, or a call
-with no active goal, and MUST NOT change the goal.
+current goal is active, the open turn is a goal round, and `blockReview.reviewQuestions` is true. It
+SHALL allow and record an operational question that declares a reversible default, allow a user-only
+answer, and deny a question whose only route is one the agent can take itself with no default. It MUST
+NOT review a direct-human turn, a subagent call, or a call with no active goal, and MUST NOT change
+the goal.
 
 #### Scenario: Non-user route
 
-- **WHEN** an agent-initiated question offers to narrow the scope, accept a partial result, defer work, or
+- **WHEN** a goal-round question offers to narrow the scope, accept a partial result, defer work, or
   avoid difficulty with no reversible default while the agent can continue the objective itself
 - **THEN** the gate denies the call with one concrete next action and the goal stays active
 
@@ -709,10 +730,10 @@ with no active goal, and MUST NOT change the goal.
 
 #### Scenario: Operational default is allowed
 
-- **WHEN** an agent-initiated question declares a reversible operational default and offers it as the
+- **WHEN** a goal-round question declares a reversible operational default and offers it as the
   recommended option
 - **THEN** the gate allows the call, records the operational classification and default, and the timed
-  pending result is eligible for an authenticated assumption when the policy admits its `resource`
+  pending result is eligible for an authenticated assumption
 
 #### Scenario: User-only answer
 
@@ -870,18 +891,10 @@ Before deciding continuation, the supervisor SHALL read the latest successful `w
 ### Requirement: Evidence stops automatic continuation
 
 A fresh plan that declares `outcome: done` MUST stop and write a done withholding. A plan that names
-a `user_decision` bottleneck MUST stop when no authenticated answer or eligible assumption exists; an
-`answered` decision or a host-recorded `assumed` decision for that bottleneck MUST continue. A timed
-ask that returned `pending` and is covered by an authenticated host assumption MUST NOT write a
-pending-decision withholding and MUST NOT stop the next goal round; a pending ask with no assumption
-MUST write the withholding and start no next goal round, while the current turn continues independent
-work and its checkpoint marks the dependent lane `blocked` with the blocking id. That turn closes as a
-withheld close: the close is refused while the checkpoint names the unresolved `user_decision`, and
-after the gate's bounded refusals it ends with the visible UNCHECKED notice; the independent work is
-preserved. The supervisor SHALL
-read the authenticated decisions persisted by the successful checkpoint record, not only the model's
-call arguments, when deciding coverage and releasing a withholding. A user-aborted goal round and a
-terminal end reason keep their own record. The phase MUST NOT change.
+a `user_decision` bottleneck MUST stop when the decision is unresolved or pending; an `answered` or
+eligible `assumed` decision MUST continue. A pending ask with no outcome MUST write a pending-decision
+withholding and start no round. A user-aborted goal round and a terminal end reason keep their own
+record. The phase MUST NOT change.
 
 #### Scenario: Terminal end reason keeps its own stop
 
@@ -933,6 +946,11 @@ terminal end reason keep their own record. The phase MUST NOT change.
 
 - **WHEN** a late answer is persisted into the checkpoint record without a model-supplied decision
 - **THEN** the supervisor reads the persisted decision, releases the withholding, and starts the next round
+
+#### Scenario: Pending ask withholds
+
+- **WHEN** a timed ask returned `pending` and no outcome is recorded
+- **THEN** the supervisor writes the pending-decision withholding and starts no next round
 
 #### Scenario: Resumable plan stops nothing
 
@@ -1012,12 +1030,26 @@ A user abort of a goal round ends that turn through the driver's pause, which is
 
 ### Requirement: Loop-guard reset stops continuation
 
-A goal round that ends on a `loop-guard:reset` hook cause MUST NOT resume the goal, even when the checkpoint-evidenced and no-effect continuation rules would permit it. After the disarm that prevents a recorded pause, the supervisor SHALL deliver one bounded notice naming the reset and the recovery. The goal MUST stay `active`; only a later direct user message or an explicit `/goal resume` continues it.
+A goal round that ends on a `loop-guard:reset` hook cause SHALL NOT be resumed by the supervisor. The
+guard's automatic follow-up turn owns the reset recovery and starts it once. When the follow-up
+settles with a resumable checkpoint and no user Stop, the supervisor SHALL clear the reset suppression
+and apply the ordinary rules; a done plan or user Stop SHALL withhold. The goal stays `active`. At the
+round cap the cap rule applies before any later resume.
 
 #### Scenario: Guard reset is not continued
 
-- **WHEN** a goal round is aborted by a `loop-guard:reset` hook cause, the goal is active and disarmed, and no continuation rule stops it
-- **THEN** the supervisor resumes nothing, records one notice naming the reset, and leaves the goal active
+- **WHEN** a goal round is aborted by a `loop-guard:reset` hook cause and the guard will start its follow-up
+- **THEN** the supervisor resumes nothing, records one notice naming the follow-up, and leaves the goal active
+
+#### Scenario: Follow-up releases the suppression
+
+- **WHEN** the guard's follow-up settles with a resumable checkpoint and no user Stop
+- **THEN** the supervisor clears the reset suppression and the ordinary rules may resume
+
+#### Scenario: Follow-up done withholds
+
+- **WHEN** the follow-up settles with a done plan or a user Stop
+- **THEN** no resume follows
 
 #### Scenario: Reset at the cap extends nothing
 
@@ -1027,7 +1059,7 @@ A goal round that ends on a `loop-guard:reset` hook cause MUST NOT resume the go
 #### Scenario: A user signal continues the goal
 
 - **WHEN** the user sends a direct message after a reset stop
-- **THEN** the suppression clears and the ordinary continuation rules apply, including the capped-goal extension
+- **THEN** the suppression clears and the ordinary continuation rules apply
 
 #### Scenario: Paused goal is never resumed
 
@@ -1565,3 +1597,228 @@ current epoch through `checkpointOptions`.
 
 - **WHEN** a checkpoint carries an assumed decision but no goal epoch
 - **THEN** the tool rejects it at write time
+
+### Requirement: Eligible goal adoption
+
+The supervisor SHALL create a goal for a root agent that has none only when the turn is eligible: no
+user abort, no `done` checkpoint, no withholding, no user-stop marker (including one left by a
+cleared goal), and either a `continue` checkpoint or at least `autoGoalMinToolCalls` calls **and**
+writes under two path groups. A worker start alone MUST NOT qualify. A completed one-line fix, an
+aborted turn, or a `done` checkpoint MUST NOT create a goal.
+
+#### Scenario: Continue checkpoint adopts a goal
+
+- **WHEN** a root turn records a successful `continue` checkpoint and no goal is current
+- **THEN** the supervisor creates a goal with the latest direct user message as the objective
+
+#### Scenario: Substantial turn adopts a goal
+
+- **WHEN** an eligible root turn closes with no goal, at least the threshold, writes under two path groups, and a `continue` checkpoint or an open todo
+- **THEN** the supervisor creates a goal and the driver may start the next round
+
+#### Scenario: Fresh session initializes known-clear
+
+- **WHEN** a fresh agent is created in-process with no state directory
+- **THEN** the host initializes the known-clear record so the first adoption is eligible
+
+#### Scenario: Restored missing state withholds
+
+- **WHEN** a restored agent has no readable marker, withholding, or known-clear record
+- **THEN** no adoption or restart resume follows
+
+#### Scenario: Completed two-group turn creates none
+
+- **WHEN** a completed turn wrote two path groups but recorded no `continue` checkpoint and no open todo
+- **THEN** no goal is created
+
+#### Scenario: Read-only investigation creates none
+
+- **WHEN** a completed turn made the threshold calls and a worker start but wrote nothing under two path groups
+- **THEN** no goal is created
+
+#### Scenario: Cleared goal does not re-adopt
+
+- **WHEN** the user clears the current goal during a turn and a later `continue` checkpoint arrives
+- **THEN** the user-stop marker blocks adoption and no new goal is created
+
+#### Scenario: Completed one-line fix creates none
+
+- **WHEN** a one-line fix closes with one written path and no worker start
+- **THEN** no goal is created
+
+#### Scenario: User stop creates none
+
+- **WHEN** the user aborts a goal-less turn after a write
+- **THEN** no goal is created and no stop marker is required
+
+#### Scenario: Objective is not a slash command
+
+- **WHEN** the latest direct user message is a slash command
+- **THEN** the objective is the command's task text or the checkpoint's next action
+
+### Requirement: Idle goal watchdog
+
+The supervisor SHALL run a timer every `watchdogSeconds` over each supervised root agent. It SHALL
+resume only a known-clear goal that is active and disarmed, with an idle agent, no suppression,
+marker, withholding, or recovery claim, and a last round older than the grace period. The watchdog
+MUST NOT start a turn, call the model, or resurrect a paused, blocked, or withheld goal.
+
+#### Scenario: Idle goal is re-armed
+
+- **WHEN** an active disarmed goal has an idle agent, no suppression, marker, or withholding past the grace period
+- **THEN** the watchdog resumes the goal and the driver admits the next round
+
+#### Scenario: Suppression is respected
+
+- **WHEN** a continuation suppression is in force
+- **THEN** the watchdog resumes nothing and records no notice
+
+#### Scenario: Withholding is respected
+
+- **WHEN** the last stop was done, an unresolved decision, a pending decision, no-effect, a spent budget, or a fault
+- **THEN** the watchdog resumes nothing
+
+#### Scenario: Paused or blocked goal is untouched
+
+- **WHEN** the goal phase is `paused`, `blocked`, or `complete`
+- **THEN** the watchdog changes nothing
+
+#### Scenario: A running turn is not disturbed
+
+- **WHEN** the root agent is running a turn
+- **THEN** the watchdog resumes nothing
+
+#### Scenario: Restart is covered by the restart policy
+
+- **WHEN** the process starts with an active disarmed goal
+- **THEN** the restart policy, not the idle timer, decides the rearm
+
+#### Scenario: A recovery claim blocks the watchdog
+
+- **WHEN** a recovery claim is open for the goal revision and settled turn
+- **THEN** the watchdog resumes nothing until the claim settles or is released
+
+### Requirement: Durable user-stop marker and withholding
+
+A user Stop, pause, or clear of a current goal SHALL write a local marker with the goal id, revision,
+and last sequence; a goal-less Stop writes nothing. A done plan, unresolved or pending decision,
+no-effect stop, spent budget, or fault SHALL write a local withholding. The marker is cleared only by
+a later direct user message; a stale checkpoint completion MUST NOT clear it. Missing state and
+consumed resumes follow the scenarios.
+
+#### Scenario: Stop survives a restart
+
+- **WHEN** the user stops a goal and the process restarts before a later direct message
+- **THEN** the goal is not re-armed
+
+#### Scenario: A late checkpoint does not clear the Stop
+
+- **WHEN** a checkpoint completion lands after the user Stop but before a later direct message
+- **THEN** the marker stays and the goal is not re-armed
+
+#### Scenario: Withholding survives a restart
+
+- **WHEN** a done or unresolved decision wrote the withholding and the process restarts
+- **THEN** the goal is not re-armed
+
+#### Scenario: Missing state withholds
+
+- **WHEN** a session starts with no marker and no withholding record, including a pre-upgrade stopped session
+- **THEN** the restart withholds instead of resuming
+
+#### Scenario: A later message clears the marker
+
+- **WHEN** a direct user message arrives after the marker
+- **THEN** the marker is cleared and the ordinary continuation rules apply
+
+#### Scenario: A resumable checkpoint clears the withholding
+
+- **WHEN** a new checkpoint has a resumable plan and the withholding is `no-effect` or `fault`
+- **THEN** the withholding is cleared and the ordinary rules apply
+
+#### Scenario: A checkpoint does not clear done or a pending decision
+
+- **WHEN** a resumable checkpoint arrives while the withholding is `done` or `pending-decision`
+- **THEN** the withholding stays and only its own release event clears it
+
+#### Scenario: Non-goal opt-in writes no marker
+
+- **WHEN** `resumeAfterUserStop` is `non-goal` and the user stops a non-goal turn
+- **THEN** no durable marker is written and the accepted opt-in evidence may resume the goal
+
+#### Scenario: A failed marker write withholds
+
+- **WHEN** the Stop marker cannot be written over a known-clear record
+- **THEN** the clear record is invalidated or a fault is written and restart withholds
+
+#### Scenario: Restart false keeps the watchdog out
+
+- **WHEN** `resumeAfterRestart` is false and the restored goal stays disarmed
+- **THEN** later watchdog ticks do not resume it until a qualifying user event
+
+#### Scenario: Consumed resumes survive a restart
+
+- **WHEN** the process restarts after one recovery resume was spent
+- **THEN** the restored goal has exactly one fewer resume and does not refill the budget
+
+#### Scenario: A budget increase releases only the budget
+
+- **WHEN** the user raises the resume budget while a `pending-decision` or `done` withholding is current
+- **THEN** only the budget withholding is released and the decision or done wait stays
+
+#### Scenario: A status inquiry preserves the withholding
+
+- **WHEN** a direct message asks why an unresolved decision is still open without answering, withdrawing, or superseding it
+- **THEN** the withholding stays and the watchdog resumes nothing
+
+#### Scenario: An explicit resolution releases only that decision
+
+- **WHEN** a direct message answers or supersedes the identified decision
+- **THEN** that withholding is released and unrelated pending decisions stay
+
+#### Scenario: A healthy goal has known-clear state
+
+- **WHEN** a goal is created or adopted and has never stopped
+- **THEN** the host writes a versioned known-clear record so a pre-upgrade unknown session is distinguishable
+
+#### Scenario: A crash mid-charge does not refund
+
+- **WHEN** the process exits after the durable reservation but before the goal mutation or counter write
+- **THEN** restart neither refunds nor double-charges the resume or extension
+
+#### Scenario: Paused goal is never auto-resumed
+
+- **WHEN** the goal phase is `paused`
+- **THEN** the watchdog resumes nothing
+
+### Requirement: Autonomy status record
+
+Every adoption, resume, recovery step, assumption, pending decision, and stop SHALL append one
+bounded line to the session's local status record and deliver one non-waking notice naming the cause
+and the next action. The record MUST NOT be tracked and MUST NOT replace the goal phase or the block
+review. The effective `defaultOnPending` SHALL be exposed as a system-prompt variable.
+
+#### Scenario: Stop is visible
+
+- **WHEN** automatic continuation stops
+- **THEN** the status record names the cause and the next action
+
+#### Scenario: Adoption is visible
+
+- **WHEN** the supervisor adopts a goal
+- **THEN** the status record names the objective and the trigger
+
+#### Scenario: Assumption is visible
+
+- **WHEN** a pending question takes its declared default
+- **THEN** the status record names the decision id, the assumed option, and the ask call
+
+#### Scenario: Pending decision is visible
+
+- **WHEN** a pending ask has no recorded outcome
+- **THEN** the status record names the pending decision and the withheld work
+
+#### Scenario: No tracked file
+
+- **WHEN** the status record is written
+- **THEN** it is under the local state directory and is not a tracked file
