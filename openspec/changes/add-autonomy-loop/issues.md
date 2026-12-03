@@ -142,3 +142,4 @@ the live section rounds above are current.
 Campaign update: eleven changes are finalized, including the Telegram bridge and assistant-stream pair; this change remains the single owner of the close/decision state-machine backlog.
 
 Campaign update: twelve changes are finalized, including the session-notifications bundle; the remaining unarchived work is this design pass, two drafts, and the rebrand.
+Close note: the design pass is the next substantive step; the backlog above is the exact input for it.
