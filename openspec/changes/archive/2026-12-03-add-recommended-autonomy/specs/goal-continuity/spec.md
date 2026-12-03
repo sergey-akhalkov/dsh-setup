@@ -126,6 +126,301 @@ the ladder or be resumed by the supervisor. A user pause or Stop keeps its own p
 - **WHEN** the latest plan declares `outcome: done`
 - **THEN** the retry ladder does not re-arm the goal and the done withholding applies
 
+
+### Requirement: Evidence stops automatic continuation
+
+A fresh plan that declares `outcome: done` MUST stop and write a done withholding. A plan that names
+a `user_decision` bottleneck MUST stop when no authenticated answer or eligible assumption exists; an
+`answered` decision or a host-recorded `assumed` decision for that bottleneck MUST continue. A timed
+ask that returned `pending` and is covered by an authenticated host assumption MUST NOT write a
+pending-decision withholding and MUST NOT stop the next goal round; a pending ask with no assumption
+MUST write the withholding and start no next goal round, while the current turn continues independent
+work and its checkpoint marks the dependent lane `blocked` with the blocking id. That turn closes as a
+withheld close: the close is refused while the checkpoint names the unresolved `user_decision`, and
+after the gate's bounded refusals it ends with the visible UNCHECKED notice; the independent work is
+preserved. The supervisor SHALL
+read the authenticated decisions persisted by the successful checkpoint record, not only the model's
+call arguments, when deciding coverage and releasing a withholding. A user-aborted goal round and a
+terminal end reason keep their own record. The phase MUST NOT change.
+
+#### Scenario: Terminal end reason keeps its own stop
+
+- **WHEN** a turn with a stopping plan ends at the token limit, an agent error, or a final hook cause
+- **THEN** the terminal policy delivers the single notice and record, no evidence notice is added, and the plan still counts as recorded evidence for the next settled round
+
+#### Scenario: Done plan stops an armed goal
+
+- **WHEN** a goal round leaves the goal active and armed and the latest fresh plan declares `outcome: done`
+- **THEN** the supervisor disarms the goal, writes the done withholding, records one notice, and leaves the phase active
+
+#### Scenario: Done plan withholds a disarmed resume
+
+- **WHEN** the goal is active and disarmed and the latest fresh plan declares `outcome: done`
+- **THEN** the supervisor does not resume the goal, writes the withholding, and records one notice naming the plan
+
+#### Scenario: User-decision bottleneck stops continuation
+
+- **WHEN** the latest fresh plan declares `outcome: continue`, names a `user_decision` bottleneck, and has no answered or eligible assumed outcome
+- **THEN** the supervisor disarms an armed goal or resumes nothing, writes the withholding, and records one notice naming the bottleneck and the plan's next action
+
+#### Scenario: Assumed default continues
+
+- **WHEN** the latest fresh plan names a `user_decision` bottleneck and carries an eligible `assumed` decision authenticated by its ask call and declared default
+- **THEN** the supervisor continues, the notice names the assumed option, and no second question is asked
+
+#### Scenario: Host assumption continues without a plan entry
+
+- **WHEN** a timed ask returned `pending` and an authenticated host assumption covers its declared default before any checkpoint carries it
+- **THEN** the supervisor starts the next round, writes no pending-decision withholding, and the next checkpoint merges the assumption
+
+#### Scenario: Pending ask without an assumption withholds the round
+
+- **WHEN** a timed ask returned `pending`, its default is not assumption-eligible, and no outcome is recorded
+- **THEN** the supervisor writes the pending-decision withholding and starts no next goal round
+
+#### Scenario: Independent lane continues while the decision waits
+
+- **WHEN** a pending decision blocks one lane and another lead-owned lane is runnable in the current turn
+- **THEN** the current turn works the independent lane, its checkpoint marks the dependent lane `blocked`, and only the next autonomous round waits
+
+#### Scenario: Independent work closes withheld
+
+- **WHEN** the checkpoint names the unassumable `user_decision` and records the independent work
+- **THEN** the close is refused with the visible UNCHECKED notice after the gate bound and no next goal
+  round starts
+
+#### Scenario: Persisted late answer is read
+
+- **WHEN** a late answer is persisted into the checkpoint record without a model-supplied decision
+- **THEN** the supervisor reads the persisted decision, releases the withholding, and starts the next round
+
+#### Scenario: Resumable plan stops nothing
+
+- **WHEN** the latest fresh plan declares `outcome: continue` with a worker-start or lead-action bottleneck
+- **THEN** the plan stops nothing, an armed goal keeps running, and a disarmed goal is resumed
+
+
+### Requirement: Composition and off switch
+
+The capability SHALL be delivered as a Host-only composition row and a read-only reviewer preset
+declaration in the same bundle fragment. The preset SHALL expose only read-only tools; the gate
+SHALL apply the reviewer-scoped allowlist through the reviewer child's own scope. The preset SHALL
+be selected only by the block review. A disabled row or `enabled: false` MUST restore stock DSH
+behavior with no adoption, watchdog, recovery, disarm, resume, cap extension, block, suppression,
+notice, block review, question review, or work checkpoint, including its periodic request, from the
+plugin; the preset declaration remains installed but is selected only by the reviews. The shipped
+defaults SHALL be enabled, `resumeAfterRestart: unattended`, `resumeAfterUserStop: never`,
+`autoGoal: substantial`, `autoGoalMinToolCalls: 20`, `watchdogSeconds: 30`,
+`watchdogGraceSeconds: 60`, `defaultOnPending: true`, `assumptionPolicy: reversible` in the setup
+bundle, `recovery.enabled: true`, `recovery.maxContinuityStops: 3`, `blockReview.enabled: true`,
+`blockReview.reviewQuestions: true`, `checkpoint.enabled: true`, and `checkpoint.periodic: true`; the
+plugin's standalone `assumptionPolicy` default SHALL be `operational`, and a profile MAY override
+either value. A legacy `speedReview` object MUST be accepted and ignored with a warning.
+
+#### Scenario: Default composition
+
+- **WHEN** a default profile mounts the row
+- **THEN** recoverable in-session stops are translated, an idle goal is re-armed, an unattended
+  restart resumes, a user Stop suppresses continuation, a proposed block is reviewed, an
+  agent-initiated question is reviewed, a substantial pause is checkpointed, a mid-turn request is
+  steered at the configured interval, and the gate selects the `goal-reviewer` preset
+
+#### Scenario: Shipped periodic default
+
+- **WHEN** the setup is installed
+- **THEN** the goal-continuity row has `checkpoint.periodic: true` and `checkpoint.automation: false`
+
+#### Scenario: Default Stop policy
+
+- **WHEN** a profile mounts the row without setting `resumeAfterUserStop`
+- **THEN** the effective policy is `never` and the generated patch records that value
+
+#### Scenario: Default autonomy policy
+
+- **WHEN** a profile mounts the row without setting the autonomy fields
+- **THEN** the effective `autoGoal` is `substantial`, the watchdog is 30 seconds, an eligible pending default is allowed, and `resumeAfterRestart` is `unattended`
+
+#### Scenario: Shipped assumption policy
+
+- **WHEN** the setup bundle is installed
+- **THEN** the generated row carries `assumptionPolicy: reversible` and a standalone plugin install defaults to `operational`
+
+#### Scenario: Auto-goal off
+
+- **WHEN** the profile sets `autoGoal: off`
+- **THEN** no goal is adopted and a goal the user creates is still supervised
+
+#### Scenario: Composition validator
+
+- **WHEN** the setup defaults change
+- **THEN** `scripts/validate-composition.ts` asserts the effective autonomy defaults and `pnpm validate:composition` passes
+
+#### Scenario: Preset declaration is installed
+
+- **WHEN** the setup is installed
+- **THEN** the composed profile contains the `preset-goal-reviewer` declaration, the preset exposes
+  only read-only tools, and the reviews apply the reviewer-scoped allowlist to the child
+
+#### Scenario: Disabled row restores stock behavior
+
+- **WHEN** the row is disabled or `enabled` is false
+- **THEN** the plugin performs no adoption, watchdog, recovery, disarm, resume, extension, block,
+  suppression, notice, block review, question review, or checkpoint request, and the unused preset
+  changes nothing
+
+#### Scenario: Legacy speed review configuration
+
+- **WHEN** a profile still sets a `speedReview` object
+- **THEN** the plugin loads, reports one warning, and runs no speed review
+
+
+### Requirement: Question review gate
+
+The plugin SHALL review a root agent's `ask_user_question` call through the pre-execute gate when the
+current goal is active, the open turn was not opened by a direct user message, and
+`blockReview.reviewQuestions` is true. It SHALL allow and record an operational question that declares
+a reversible default, allow a user-only answer, and deny a question whose only route is one the agent
+can take itself with no default. It MUST NOT review a direct-human turn, a subagent call, or a call
+with no active goal, and MUST NOT change the goal.
+
+#### Scenario: Non-user route
+
+- **WHEN** an agent-initiated question offers to narrow the scope, accept a partial result, defer work, or
+  avoid difficulty with no reversible default while the agent can continue the objective itself
+- **THEN** the gate denies the call with one concrete next action and the goal stays active
+
+#### Scenario: Recommended option is not evidence
+
+- **WHEN** the question marks one option `(Recommended)` that is a route the agent can take itself and
+  declares no reversible operational default
+- **THEN** the denial names that option as the next action and the question does not reach the user
+
+#### Scenario: Operational default is allowed
+
+- **WHEN** an agent-initiated question declares a reversible operational default and offers it as the
+  recommended option
+- **THEN** the gate allows the call, records the operational classification and default, and the timed
+  pending result is eligible for an authenticated assumption when the policy admits its `resource`
+
+#### Scenario: User-only answer
+
+- **WHEN** the answer requires knowledge or authority only the user has, such as a credential, a
+  product decision, a publication, or an irreversible action
+- **THEN** the gate allows the question to reach the user
+
+#### Scenario: Direct-human turn
+
+- **WHEN** the question is asked in a turn opened by a direct user message
+- **THEN** the gate does not review it
+
+#### Scenario: Notification-driven turn is reviewed
+
+- **WHEN** the question is asked in a turn opened by a subagent settlement, a loop-guard notice, or a
+  goal round of the active goal
+- **THEN** the gate reviews it as an agent-initiated turn
+
+#### Scenario: Subagent question
+
+- **WHEN** a subagent calls `ask_user_question`
+- **THEN** the gate does not review it
+
+#### Scenario: Inactive goal
+
+- **WHEN** there is no current goal, or its phase is not `active`
+- **THEN** the gate does not review the question
+
+
+### Requirement: Question review evidence and verdict
+
+The review SHALL treat the call's JSON-normalized arguments as the question subject and SHALL include
+it with the same bounded, redacted evidence the block review uses. The verdict SHALL be `not-blocker`
+when the agent can answer or proceed itself, and `blocker` only when the answer needs knowledge or
+authority only the user has. An operational classification SHALL carry the declared default,
+`reversible: true`, and a `resource`: `workspace` for a reversible means inside the agent's own
+workspace, or `granted` for a reversible restore-after change to a user-owned resource a dated
+standing grant covers. A user-performed physical action, an irreversible environment change, a
+product decision, a credential, and a publication are `user-only`. A denial SHALL name one concrete
+next action the agent can take now.
+
+#### Scenario: Bounded redacted subject
+
+- **WHEN** the call carries several long questions and options
+- **THEN** the subject is bounded and redacted before it leaves the process
+
+#### Scenario: Discoverable answer
+
+- **WHEN** the objective, the workspace instructions, a standing grant, or the recorded tool results already decide the question
+- **THEN** the verdict is `not-blocker` and the next action is to act on that answer
+
+#### Scenario: Scope-reduction question
+
+- **WHEN** the question proposes to shrink the objective because the work is difficult, unstable, or slow
+- **THEN** the verdict is `not-blocker` and the next action continues the full objective
+
+#### Scenario: Workspace operational choice
+
+- **WHEN** the question declares a reversible means inside the agent's workspace as its default
+- **THEN** the classification is `operational` with `resource: workspace` and the default
+
+#### Scenario: Grant-covered reversible fixture is operational
+
+- **WHEN** the question declares a reversible restore-after fixture on a resource the standing grant
+  covers and the user's answer is genuinely needed
+- **THEN** the classification is `blocker` with `classification.kind: operational`, `resource: granted`,
+  the declared default, and `reversible: true`
+
+#### Scenario: User-performed physical action stays user-only
+
+- **WHEN** the answer needs the user to restart an application, attach hardware, press a control, or
+  make an irreversible environment change
+- **THEN** the classification is `user-only` and no default is recorded
+
+
+### Requirement: Question review record, reuse, and bound
+
+Each question review SHALL write the shared digest-bound record marked with the subject `question`,
+and SHALL reuse a matching verdict without a second subagent run, except after a restart when the
+in-process trust is empty: the gate SHALL run one fresh review for the restored pending ask, charge it
+to the per-goal bound, and never restore trust from the cached file alone. The trust key SHALL cover
+the complete classification, including `resource`, and a cached verdict SHALL be promoted only when it
+matches the trusted classification. Question and block reviews SHALL share the per-goal review bound
+and the error, unavailable, and exhausted policies. When the bound is reached the gate SHALL apply the
+exhausted policy to the question call.
+
+#### Scenario: Record subject
+
+- **WHEN** a question review completes
+- **THEN** the local record names the subject `question`, the verdict, the target identity, the goal revision, the time, and the verification state
+
+#### Scenario: Matching verdict is reused
+
+- **WHEN** the same goal, question subject, and evidence digest are proposed again
+- **THEN** the gate reuses the recorded verdict without a second subagent run
+
+#### Scenario: Restart with a cache entry re-reviews
+
+- **WHEN** the process restarts with a matching review record on disk and no in-process trust
+- **THEN** the gate runs one fresh review for the restored ask, charges the bound, and the cached file
+  alone restores nothing
+
+#### Scenario: Resource-only change is not trusted
+
+- **WHEN** a cached record changes only `resource` from `granted` to `workspace`
+- **THEN** the trust key no longer matches and the cached verdict is not promoted
+
+#### Scenario: Shared bound
+
+- **WHEN** the per-goal review bound is spent
+- **THEN** the gate applies the exhausted policy to the next question without starting a review, and the default policy denies the question and leaves the goal active
+
+#### Scenario: Review failure
+
+- **WHEN** the reviewer target is unavailable, errors, times out, or returns an invalid verdict
+- **THEN** the configured policy applies to the question call, and a denying policy leaves the goal active and lets the turn continue without the question
+
+
+## ADDED Requirements
+
 ### Requirement: Compaction-only recovery
 
 A `loop-guard` final, `max-tokens`, agent error, or exhausted transport SHALL claim recovery for the
@@ -214,292 +509,6 @@ exactly one resume MUST result per attempt.
 - **WHEN** the user stops or pauses during recovery
 - **THEN** the marker wins and no resume follows
 
-### Requirement: Evidence stops automatic continuation
-
-A fresh plan that declares `outcome: done` MUST stop and write a done withholding. A plan that names
-a `user_decision` bottleneck MUST stop when no authenticated answer or eligible assumption exists; an
-`answered` decision or a host-recorded `assumed` decision for that bottleneck MUST continue. A timed
-ask that returned `pending` and is covered by an authenticated host assumption MUST NOT write a
-pending-decision withholding and MUST NOT stop the next goal round; a pending ask with no assumption
-MUST write the withholding and start no next goal round, while the current turn continues independent
-work and its checkpoint marks the dependent lane `blocked` with the blocking id. That turn closes as a
-withheld close: the close is refused while the checkpoint names the unresolved `user_decision`, and
-after the gate's bounded refusals it ends with the visible UNCHECKED notice; the independent work is
-preserved. The supervisor SHALL
-read the authenticated decisions persisted by the successful checkpoint record, not only the model's
-call arguments, when deciding coverage and releasing a withholding. A user-aborted goal round and a
-terminal end reason keep their own record. The phase MUST NOT change.
-
-#### Scenario: Terminal end reason keeps its own stop
-
-- **WHEN** a turn with a stopping plan ends at the token limit, an agent error, or a final hook cause
-- **THEN** the terminal policy delivers the single notice and record, no evidence notice is added, and the plan still counts as recorded evidence for the next settled round
-
-#### Scenario: Done plan stops an armed goal
-
-- **WHEN** a goal round leaves the goal active and armed and the latest fresh plan declares `outcome: done`
-- **THEN** the supervisor disarms the goal, writes the done withholding, records one notice, and leaves the phase active
-
-#### Scenario: Done plan withholds a disarmed resume
-
-- **WHEN** the goal is active and disarmed and the latest fresh plan declares `outcome: done`
-- **THEN** the supervisor does not resume the goal, writes the withholding, and records one notice naming the plan
-
-#### Scenario: User-decision bottleneck stops continuation
-
-- **WHEN** the latest fresh plan declares `outcome: continue`, names a `user_decision` bottleneck, and has no answered or eligible assumed outcome
-- **THEN** the supervisor disarms an armed goal or resumes nothing, writes the withholding, and records one notice naming the bottleneck and the plan's next action
-
-#### Scenario: Assumed default continues
-
-- **WHEN** the latest fresh plan names a `user_decision` bottleneck and carries an eligible `assumed` decision authenticated by its ask call and declared default
-- **THEN** the supervisor continues, the notice names the assumed option, and no second question is asked
-
-#### Scenario: Host assumption continues without a plan entry
-
-- **WHEN** a timed ask returned `pending` and an authenticated host assumption covers its declared default before any checkpoint carries it
-- **THEN** the supervisor starts the next round, writes no pending-decision withholding, and the next checkpoint merges the assumption
-
-#### Scenario: Pending ask without an assumption withholds the round
-
-- **WHEN** a timed ask returned `pending`, its default is not assumption-eligible, and no outcome is recorded
-- **THEN** the supervisor writes the pending-decision withholding and starts no next goal round
-
-#### Scenario: Independent lane continues while the decision waits
-
-- **WHEN** a pending decision blocks one lane and another lead-owned lane is runnable in the current turn
-- **THEN** the current turn works the independent lane, its checkpoint marks the dependent lane `blocked`, and only the next autonomous round waits
-
-#### Scenario: Independent work closes withheld
-
-- **WHEN** the checkpoint names the unassumable `user_decision` and records the independent work
-- **THEN** the close is refused with the visible UNCHECKED notice after the gate bound and no next goal
-  round starts
-
-#### Scenario: Persisted late answer is read
-
-- **WHEN** a late answer is persisted into the checkpoint record without a model-supplied decision
-- **THEN** the supervisor reads the persisted decision, releases the withholding, and starts the next round
-
-#### Scenario: Resumable plan stops nothing
-
-- **WHEN** the latest fresh plan declares `outcome: continue` with a worker-start or lead-action bottleneck
-- **THEN** the plan stops nothing, an armed goal keeps running, and a disarmed goal is resumed
-
-### Requirement: Composition and off switch
-
-The capability SHALL be delivered as a Host-only composition row and a read-only reviewer preset
-declaration in the same bundle fragment. The preset SHALL expose only read-only tools; the gate
-SHALL apply the reviewer-scoped allowlist through the reviewer child's own scope. The preset SHALL
-be selected only by the block review. A disabled row or `enabled: false` MUST restore stock DSH
-behavior with no adoption, watchdog, recovery, disarm, resume, cap extension, block, suppression,
-notice, block review, question review, or work checkpoint, including its periodic request, from the
-plugin; the preset declaration remains installed but is selected only by the reviews. The shipped
-defaults SHALL be enabled, `resumeAfterRestart: unattended`, `resumeAfterUserStop: never`,
-`autoGoal: substantial`, `autoGoalMinToolCalls: 20`, `watchdogSeconds: 30`,
-`watchdogGraceSeconds: 60`, `defaultOnPending: true`, `assumptionPolicy: reversible` in the setup
-bundle, `recovery.enabled: true`, `recovery.maxContinuityStops: 3`, `blockReview.enabled: true`,
-`blockReview.reviewQuestions: true`, `checkpoint.enabled: true`, and `checkpoint.periodic: true`; the
-plugin's standalone `assumptionPolicy` default SHALL be `operational`, and a profile MAY override
-either value. A legacy `speedReview` object MUST be accepted and ignored with a warning.
-
-#### Scenario: Default composition
-
-- **WHEN** a default profile mounts the row
-- **THEN** recoverable in-session stops are translated, an idle goal is re-armed, an unattended
-  restart resumes, a user Stop suppresses continuation, a proposed block is reviewed, an
-  agent-initiated question is reviewed, a substantial pause is checkpointed, a mid-turn request is
-  steered at the configured interval, and the gate selects the `goal-reviewer` preset
-
-#### Scenario: Shipped periodic default
-
-- **WHEN** the setup is installed
-- **THEN** the goal-continuity row has `checkpoint.periodic: true` and `checkpoint.automation: false`
-
-#### Scenario: Default Stop policy
-
-- **WHEN** a profile mounts the row without setting `resumeAfterUserStop`
-- **THEN** the effective policy is `never` and the generated patch records that value
-
-#### Scenario: Default autonomy policy
-
-- **WHEN** a profile mounts the row without setting the autonomy fields
-- **THEN** the effective `autoGoal` is `substantial`, the watchdog is 30 seconds, an eligible pending default is allowed, and `resumeAfterRestart` is `unattended`
-
-#### Scenario: Shipped assumption policy
-
-- **WHEN** the setup bundle is installed
-- **THEN** the generated row carries `assumptionPolicy: reversible` and a standalone plugin install defaults to `operational`
-
-#### Scenario: Auto-goal off
-
-- **WHEN** the profile sets `autoGoal: off`
-- **THEN** no goal is adopted and a goal the user creates is still supervised
-
-#### Scenario: Composition validator
-
-- **WHEN** the setup defaults change
-- **THEN** `scripts/validate-composition.ts` asserts the effective autonomy defaults and `pnpm validate:composition` passes
-
-#### Scenario: Preset declaration is installed
-
-- **WHEN** the setup is installed
-- **THEN** the composed profile contains the `preset-goal-reviewer` declaration, the preset exposes
-  only read-only tools, and the reviews apply the reviewer-scoped allowlist to the child
-
-#### Scenario: Disabled row restores stock behavior
-
-- **WHEN** the row is disabled or `enabled` is false
-- **THEN** the plugin performs no adoption, watchdog, recovery, disarm, resume, extension, block,
-  suppression, notice, block review, question review, or checkpoint request, and the unused preset
-  changes nothing
-
-#### Scenario: Legacy speed review configuration
-
-- **WHEN** a profile still sets a `speedReview` object
-- **THEN** the plugin loads, reports one warning, and runs no speed review
-
-### Requirement: Question review gate
-
-The plugin SHALL review a root agent's `ask_user_question` call through the pre-execute gate when the
-current goal is active, the open turn was not opened by a direct user message, and
-`blockReview.reviewQuestions` is true. It SHALL allow and record an operational question that declares
-a reversible default, allow a user-only answer, and deny a question whose only route is one the agent
-can take itself with no default. It MUST NOT review a direct-human turn, a subagent call, or a call
-with no active goal, and MUST NOT change the goal.
-
-#### Scenario: Non-user route
-
-- **WHEN** an agent-initiated question offers to narrow the scope, accept a partial result, defer work, or
-  avoid difficulty with no reversible default while the agent can continue the objective itself
-- **THEN** the gate denies the call with one concrete next action and the goal stays active
-
-#### Scenario: Recommended option is not evidence
-
-- **WHEN** the question marks one option `(Recommended)` that is a route the agent can take itself and
-  declares no reversible operational default
-- **THEN** the denial names that option as the next action and the question does not reach the user
-
-#### Scenario: Operational default is allowed
-
-- **WHEN** an agent-initiated question declares a reversible operational default and offers it as the
-  recommended option
-- **THEN** the gate allows the call, records the operational classification and default, and the timed
-  pending result is eligible for an authenticated assumption when the policy admits its `resource`
-
-#### Scenario: User-only answer
-
-- **WHEN** the answer requires knowledge or authority only the user has, such as a credential, a
-  product decision, a publication, or an irreversible action
-- **THEN** the gate allows the question to reach the user
-
-#### Scenario: Direct-human turn
-
-- **WHEN** the question is asked in a turn opened by a direct user message
-- **THEN** the gate does not review it
-
-#### Scenario: Notification-driven turn is reviewed
-
-- **WHEN** the question is asked in a turn opened by a subagent settlement, a loop-guard notice, or a
-  goal round of the active goal
-- **THEN** the gate reviews it as an agent-initiated turn
-
-#### Scenario: Subagent question
-
-- **WHEN** a subagent calls `ask_user_question`
-- **THEN** the gate does not review it
-
-#### Scenario: Inactive goal
-
-- **WHEN** there is no current goal, or its phase is not `active`
-- **THEN** the gate does not review the question
-
-### Requirement: Question review evidence and verdict
-
-The review SHALL treat the call's JSON-normalized arguments as the question subject and SHALL include
-it with the same bounded, redacted evidence the block review uses. The verdict SHALL be `not-blocker`
-when the agent can answer or proceed itself, and `blocker` only when the answer needs knowledge or
-authority only the user has. An operational classification SHALL carry the declared default,
-`reversible: true`, and a `resource`: `workspace` for a reversible means inside the agent's own
-workspace, or `granted` for a reversible restore-after change to a user-owned resource a dated
-standing grant covers. A user-performed physical action, an irreversible environment change, a
-product decision, a credential, and a publication are `user-only`. A denial SHALL name one concrete
-next action the agent can take now.
-
-#### Scenario: Bounded redacted subject
-
-- **WHEN** the call carries several long questions and options
-- **THEN** the subject is bounded and redacted before it leaves the process
-
-#### Scenario: Discoverable answer
-
-- **WHEN** the objective, the workspace instructions, a standing grant, or the recorded tool results already decide the question
-- **THEN** the verdict is `not-blocker` and the next action is to act on that answer
-
-#### Scenario: Scope-reduction question
-
-- **WHEN** the question proposes to shrink the objective because the work is difficult, unstable, or slow
-- **THEN** the verdict is `not-blocker` and the next action continues the full objective
-
-#### Scenario: Workspace operational choice
-
-- **WHEN** the question declares a reversible means inside the agent's workspace as its default
-- **THEN** the classification is `operational` with `resource: workspace` and the default
-
-#### Scenario: Grant-covered reversible fixture is operational
-
-- **WHEN** the question declares a reversible restore-after fixture on a resource the standing grant
-  covers and the user's answer is genuinely needed
-- **THEN** the classification is `blocker` with `classification.kind: operational`, `resource: granted`,
-  the declared default, and `reversible: true`
-
-#### Scenario: User-performed physical action stays user-only
-
-- **WHEN** the answer needs the user to restart an application, attach hardware, press a control, or
-  make an irreversible environment change
-- **THEN** the classification is `user-only` and no default is recorded
-
-### Requirement: Question review record, reuse, and bound
-
-Each question review SHALL write the shared digest-bound record marked with the subject `question`,
-and SHALL reuse a matching verdict without a second subagent run, except after a restart when the
-in-process trust is empty: the gate SHALL run one fresh review for the restored pending ask, charge it
-to the per-goal bound, and never restore trust from the cached file alone. The trust key SHALL cover
-the complete classification, including `resource`, and a cached verdict SHALL be promoted only when it
-matches the trusted classification. Question and block reviews SHALL share the per-goal review bound
-and the error, unavailable, and exhausted policies. When the bound is reached the gate SHALL apply the
-exhausted policy to the question call.
-
-#### Scenario: Record subject
-
-- **WHEN** a question review completes
-- **THEN** the local record names the subject `question`, the verdict, the target identity, the goal revision, the time, and the verification state
-
-#### Scenario: Matching verdict is reused
-
-- **WHEN** the same goal, question subject, and evidence digest are proposed again
-- **THEN** the gate reuses the recorded verdict without a second subagent run
-
-#### Scenario: Restart with a cache entry re-reviews
-
-- **WHEN** the process restarts with a matching review record on disk and no in-process trust
-- **THEN** the gate runs one fresh review for the restored ask, charges the bound, and the cached file
-  alone restores nothing
-
-#### Scenario: Resource-only change is not trusted
-
-- **WHEN** a cached record changes only `resource` from `granted` to `workspace`
-- **THEN** the trust key no longer matches and the cached verdict is not promoted
-
-#### Scenario: Shared bound
-
-- **WHEN** the per-goal review bound is spent
-- **THEN** the gate applies the exhausted policy to the next question without starting a review, and the default policy denies the question and leaves the goal active
-
-#### Scenario: Review failure
-
-- **WHEN** the reviewer target is unavailable, errors, times out, or returns an invalid verdict
-- **THEN** the configured policy applies to the question call, and a denying policy leaves the goal active and lets the turn continue without the question
 
 ### Requirement: Duplicate decision ask guard
 
@@ -560,7 +569,6 @@ until the first adoption; the replay records that limit.
 - **WHEN** the question review denies the call, or the timed ask is cancelled or fails before dispatch
 - **THEN** the provisional reservation is released and a later legitimate ask is allowed
 
-## ADDED Requirements
 
 ### Requirement: Assumption policy
 
@@ -898,3 +906,4 @@ current epoch through `checkpointOptions`.
 
 - **WHEN** a checkpoint carries an assumed decision but no goal epoch
 - **THEN** the tool rejects it at write time
+
