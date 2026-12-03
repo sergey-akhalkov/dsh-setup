@@ -487,12 +487,14 @@ export class StateStore {
      * complete pre-instance binding is adopted by writing it in place. A legacy
      * or foreign binding is never adopted or overwritten: its journal settles
      * first, its chat-scoped routing is retired, and only `/start` can rebind it.
+     * `admission` resolves each staged old-binding prompt from its durable receipt
+     * before settlement; a prompt with no readable receipt stays staged for `/start`.
      */
-    migrateBinding(stored, configured) {
+    async migrateBinding(stored, configured, admission) {
         if (stored.boundChatId === undefined) {
             // Stale records must not reach a later `/start`, which would serve them.
             if (stored.instanceId !== undefined && stored.instanceId !== configured.instanceId) {
-                this.settleForRebind();
+                this.settleForRebind(await this.retirementOutcomes(admission));
             }
             if (this.current.instanceId !== configured.instanceId) {
                 this.save((state) => {
@@ -513,8 +515,21 @@ export class StateStore {
         // A bound foreign instance or an incomplete/mismatched legacy binding is
         // never adopted. Settle before the identity write can reset the journal.
         if (stored.instanceId === undefined || stored.instanceId !== configured.instanceId) {
-            this.settleForRebind();
+            this.settleForRebind(await this.retirementOutcomes(admission));
         }
+    }
+    /** One durable outcome per staged prompt of the journal about to be retired. */
+    async retirementOutcomes(admission) {
+        const outcomes = new Map();
+        for (const entry of this.current.inbox) {
+            if (entry.kind !== 'prompt' || entry.status === 'settled')
+                continue;
+            // Without a reader, the caller still settles every prompt as skipped.
+            const outcome = admission === undefined ? 'skipped' : await admission(entry);
+            if (outcome !== undefined)
+                outcomes.set(entryKey(entry.stream, entry.updateId), outcome);
+        }
+        return outcomes;
     }
     /** The current in-memory state. Mutate through the store only. */
     get state() {
@@ -722,11 +737,10 @@ export class StateStore {
         this.current.uncommittedOffset = firstUpdateId;
         this.current.lastUpdateAt = now;
     }
-    /** Retire old-group notices and totals on rebind or identity change. */
+    /** Retire old-group totals on rebind or identity change. */
     clearTransitionState(state) {
         state.deliveredSinceBind = 0;
         state.skippedSinceBind = 0;
-        state.pendingRebindReport = undefined;
         // `lastUpdateAt` intentionally survives: the quiet-week cursor detection must
         // span a bind or rebind, or a reset after `/start` would go unnoticed.
     }
@@ -912,10 +926,12 @@ export class StateStore {
     /**
      * Settle the old binding's records for a rebind: admitted-and-flushed entries
      * report delivered, never-admitted entries report skipped, and routing records
-     * and thread mappings are dropped because thread ids are chat-scoped.
+     * and thread mappings are dropped because thread ids are chat-scoped. A prompt
+     * whose receipt could not be read stays staged for the `/start` rebind.
+     * @param outcomes the durable outcome of every staged old-binding prompt.
      * @returns delivered and skipped journal counts.
      */
-    settleForRebind() {
+    settleForRebind(outcomes) {
         let report = { delivered: 0, skipped: 0 };
         this.audienceActive = false;
         this.deliveryGeneration += 1;
@@ -931,16 +947,28 @@ export class StateStore {
                     receiptSkipped += 1;
             }
             // Totals cover evicted receipts; receipts cover files written before them.
-            const delivered = Math.max(state.deliveredSinceBind, receiptDelivered);
+            let delivered = Math.max(state.deliveredSinceBind, receiptDelivered);
             let skipped = Math.max(state.skippedSinceBind, receiptSkipped);
+            // A restart before `/start` settles the same journal again: keep the counts
+            // the earlier retirement already reported instead of replacing them with 0.
+            delivered += state.pendingRebindReport?.delivered ?? 0;
+            skipped += state.pendingRebindReport?.skipped ?? 0;
+            const kept = [];
             for (const entry of state.inbox) {
-                if (entry.kind !== 'prompt')
+                if (entry.kind !== 'prompt' || entry.status === 'settled')
                     continue;
-                if (entry.status === 'settled')
+                const outcome = outcomes.get(entryKey(entry.stream, entry.updateId));
+                // Never drop a prompt whose durable receipt cannot be read.
+                if (outcome === undefined) {
+                    kept.push(entry);
                     continue;
-                skipped += 1;
+                }
+                if (outcome === 'delivered')
+                    delivered += 1;
+                else
+                    skipped += 1;
             }
-            state.inbox = [];
+            state.inbox = kept;
             state.receipts = [];
             state.topics = {};
             state.questions = {};
@@ -982,6 +1010,10 @@ export class StateStore {
             }
             let delivered = Math.max(state.deliveredSinceBind, receiptDelivered);
             let skipped = Math.max(state.skippedSinceBind, receiptSkipped);
+            // A startup migration already reported its settled journal; keep those
+            // counts instead of overwriting them with this rebind's 0/0.
+            delivered += state.pendingRebindReport?.delivered ?? 0;
+            skipped += state.pendingRebindReport?.skipped ?? 0;
             const kept = [];
             for (const entry of state.inbox) {
                 // Same-page later commands survive; a later-stream action survives only

@@ -107,16 +107,23 @@ export class Bridge {
         const storedBinding = this.options.state.bindingSnapshot();
         try {
             // A legacy or foreign binding settles and retires here, before the bot or
-            // owner reset below can erase its journal evidence.
-            this.options.state.migrateBinding(storedBinding, {
+            // owner reset below can erase its journal evidence. Per-entry admission
+            // keeps a genuinely flushed prompt reported as delivered, not skipped.
+            await this.options.state.migrateBinding(storedBinding, {
                 botId,
                 ownerId: this.options.config.ownerId,
                 chatId: this.options.config.chatId,
                 instanceId: this.options.config.instanceId,
+            }, async (entry) => {
+                const admission = await this.verifyDurableAdmission(entry);
+                // A prompt with no readable receipt stays staged for `/start` to verify.
+                if (admission === 'unverified')
+                    return undefined;
+                return admission === 'delivered' ? 'delivered' : 'skipped';
             });
         }
         catch (error) {
-            this.options.logger.warn(`telegram bridge: instance migration write failed; no polling (${messageOf(error)})`);
+            this.options.logger.warn(`telegram bridge: instance migration failed; no polling (${messageOf(error)})`);
             return;
         }
         try {
@@ -336,21 +343,14 @@ export class Bridge {
         }
         if (!this.options.state.isDeliveryEnabled()) {
             const bound = this.options.state.state.boundChatId;
-            if (bound !== undefined && bound !== this.options.config.chatId) {
-                // The configured group changed: resolve the old prompt from durable
-                // evidence and retire it, so a full old page cannot deadlock /start.
+            // A retired or replaced binding resolves its prompts from durable evidence;
+            // a settled receipt is never admitted again, and `/start` behind a
+            // still-unreadable one must not be blocked.
+            if (this.mode === 'binding-only' ||
+                (bound !== undefined && bound !== this.options.config.chatId)) {
                 const admission = await this.verifyDurableAdmission(entry);
                 if (admission === 'unverified') {
-                    // Keep the prompt for durable reconciliation but let /start behind it run.
-                    this.deferredThisDrain.add(entryKey(entry.stream, entry.updateId));
-                    this.options.state.save((state) => {
-                        const index = state.inbox.findIndex((item) => item.stream === entry.stream && item.updateId === entry.updateId);
-                        if (index < 0)
-                            return;
-                        const [deferred] = state.inbox.splice(index, 1);
-                        if (deferred !== undefined)
-                            state.inbox.push(deferred);
-                    });
+                    this.deferPrompt(entry);
                     return true;
                 }
                 if (admission === 'delivered') {
@@ -386,6 +386,18 @@ export class Bridge {
         this.options.logger.debug(result.notice);
         this.options.state.advance();
         return false;
+    }
+    /** Keep one unverified prompt staged but behind later actions this drain. */
+    deferPrompt(entry) {
+        this.deferredThisDrain.add(entryKey(entry.stream, entry.updateId));
+        this.options.state.save((state) => {
+            const index = state.inbox.findIndex((item) => item.stream === entry.stream && item.updateId === entry.updateId);
+            if (index < 0)
+                return;
+            const [deferred] = state.inbox.splice(index, 1);
+            if (deferred !== undefined)
+                state.inbox.push(deferred);
+        });
     }
     /**
      * Retire an archived prompt from durable evidence: delivered when the request
@@ -464,12 +476,23 @@ export class Bridge {
     }
     /** A staged action from the old binding must not dispatch in binding-only mode. */
     bindingOnlyBlocks(entry) {
-        const bound = this.options.state.state.boundChatId;
-        if (bound === undefined || bound === this.options.config.chatId)
+        const state = this.options.state.state;
+        const bound = state.boundChatId;
+        if (bound === undefined)
             return false;
+        const instanceChanged = state.instanceId !== undefined && state.instanceId !== this.options.config.instanceId;
+        if (bound === this.options.config.chatId && !instanceChanged)
+            return false;
+        // A pre-instance `/start` is accepted only while the stored binding already
+        // names this instance; a command from another binding is never replayed.
+        const stagedInstance = entry.args?.instanceId;
+        const instanceMatches = stagedInstance === undefined
+            ? state.instanceId === this.options.config.instanceId
+            : stagedInstance === this.options.config.instanceId;
         return !(entry.kind === 'command' &&
             entry.command === 'start' &&
-            entry.args?.chatId === this.options.config.chatId);
+            entry.args?.chatId === this.options.config.chatId &&
+            instanceMatches);
     }
     /** The session an actionable entry targets, including legacy entries without one. */
     targetSessionId(entry) {
@@ -1303,13 +1326,12 @@ export class Bridge {
                 }
                 outcomes.set(entryKey(staged.stream, staged.updateId), admission === 'delivered' ? 'delivered' : 'skipped');
             }
-            const report = this.options.state.rebind(configured, instanceId, entry, outcomes);
+            this.options.state.rebind(configured, instanceId, entry, outcomes);
             console.error('REBOUND');
             this.outboxGroup(configured);
             this.mode = 'active';
             await this.verifyAudience();
             console.error('REBOUND VERIFIED');
-            await this.notice(undefined, `${OUTCOME.rebindReport} Delivered: ${String(report.delivered)}, skipped: ${String(report.skipped)}.`);
             return;
         }
         await this.verifyAudience();

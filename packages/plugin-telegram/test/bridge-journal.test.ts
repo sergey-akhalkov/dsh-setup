@@ -334,6 +334,221 @@ describe('instance binding migration', () => {
     expect(harness.state.state.inbox).toEqual([])
     expect(new StateStore(harness.path).state.instanceId).toBe('instance-a')
   })
+
+  it('settles a retired journal from durable admission instead of skipping every prompt', async () => {
+    const flushed = { ...queuedPrompt, updateId: 8, offset: 9, requestId: 'telegram-900-0-8' }
+    const never = { ...queuedPrompt, updateId: 9, offset: 10, requestId: 'telegram-900-0-9' }
+    const harness = createHarness({
+      rawState: legacyState({
+        boundChatId: -200,
+        offset: 7,
+        uncommittedOffset: 10,
+        inbox: [flushed, never],
+      }),
+    })
+    harness.sessions.add(new FakeSession('session-a')).push(
+      event('user/message', {
+        role: 'user',
+        source: { kind: 'user', rpcId: flushed.requestId },
+        content: [{ type: 'text', text: 'flushed' }],
+      }),
+    )
+    await harness.bridge.start()
+    expect(harness.bridge.stateMode).toBe('binding-only')
+    expect(harness.state.state.boundChatId).toBe(-200)
+    expect(harness.state.state.topics).toEqual({})
+    expect(harness.state.state.inbox).toEqual([])
+    // The flushed prompt reports delivered; the never-admitted one skipped.
+    expect(harness.state.state.pendingRebindReport).toEqual({ delivered: 1, skipped: 1 })
+    // The receipt classified the retired entry; it was never admitted again.
+    expect(harness.controller.prompts).toEqual([])
+    expect(new StateStore(harness.path).state.pendingRebindReport).toEqual({
+      delivered: 1,
+      skipped: 1,
+    })
+  })
+
+  it('leaves an unverified legacy prompt staged until its flush proves delivery', async () => {
+    const prompt = { ...queuedPrompt, updateId: 8, offset: 9, requestId: 'telegram-900-0-8' }
+    const harness = createHarness({
+      rawState: legacyState({
+        boundChatId: -200,
+        offset: 7,
+        uncommittedOffset: 9,
+        inbox: [prompt],
+      }),
+    })
+    harness.sessions.add(new FakeSession('session-a')).push(
+      event('user/message', {
+        role: 'user',
+        source: { kind: 'user', rpcId: prompt.requestId },
+        content: [{ type: 'text', text: 'unproven' }],
+      }),
+    )
+    harness.sessions.flushResult = false
+    await harness.bridge.start()
+    // Routing is retired, but a prompt without a readable receipt is not dropped.
+    expect(harness.state.state.topics).toEqual({})
+    expect(harness.state.state.inbox.map((entry) => entry.updateId)).toEqual([8])
+    expect(harness.state.state.pendingRebindReport).toEqual({ delivered: 0, skipped: 0 })
+    // The later successful flush proves delivery; /start reports it exactly once.
+    harness.sessions.flushResult = true
+    await harness.bridge.handleUpdates([
+      messageUpdate(9, { text: '/start', chatId: harness.chatId }),
+    ])
+    expect(harness.state.state.boundChatId).toBe(harness.chatId)
+    const reports = harness.telegram.sent.filter((message) => message.text.includes('Rebound'))
+    expect(reports).toHaveLength(1)
+    expect(reports[0]?.text).toContain('Delivered: 1, skipped: 0')
+  })
+
+  it('keeps a same-instance chat mismatch until /start settles it from receipts', async () => {
+    const flushed = { ...queuedPrompt, updateId: 8, offset: 9, requestId: 'telegram-900-0-8' }
+    const harness = createHarness({
+      rawState: legacyState({
+        instanceId: 'instance-a',
+        boundChatId: -200,
+        offset: 7,
+        uncommittedOffset: 9,
+        inbox: [flushed],
+      }),
+    })
+    harness.sessionQuery.add(new FakeSession('session-a')).push(
+      event('user/message', {
+        role: 'user',
+        source: { kind: 'user', rpcId: flushed.requestId },
+        content: [],
+      }),
+    )
+    await harness.bridge.start()
+    // A matching instance is not adoptable across a chat change: nothing is
+    // settled or overwritten until `/start` retires the old binding.
+    expect(harness.bridge.stateMode).toBe('binding-only')
+    expect(harness.state.state.boundChatId).toBe(-200)
+    expect(harness.state.state.topics['session-a']?.threadId).toBe(10)
+    expect(harness.state.state.inbox.map((entry) => entry.updateId)).toEqual([8])
+    await harness.bridge.handleUpdates([
+      messageUpdate(9, { text: '/start', chatId: harness.chatId }),
+    ])
+    expect(harness.state.state.boundChatId).toBe(harness.chatId)
+    expect(harness.state.state.instanceId).toBe('instance-a')
+    expect(harness.state.state.topics).toEqual({})
+    expect(harness.state.state.inbox).toEqual([])
+    // The flushed old-group prompt is reported delivered once, with no duplicate.
+    const reports = harness.telegram.sent.filter((message) => message.text.includes('Rebound'))
+    expect(reports).toHaveLength(1)
+    expect(reports[0]?.text).toContain('Delivered: 1, skipped: 0')
+  })
+
+  it('carries the retirement counts into one /start report instead of 0/0', async () => {
+    const retired = { ...queuedPrompt, updateId: 8, offset: 9, requestId: 'telegram-900-0-8' }
+    const harness = createHarness({
+      rawState: legacyState({
+        boundChatId: -200,
+        offset: 7,
+        uncommittedOffset: 9,
+        inbox: [retired],
+      }),
+    })
+    await harness.bridge.start()
+    expect(harness.state.state.pendingRebindReport).toEqual({ delivered: 0, skipped: 1 })
+    await harness.bridge.handleUpdates([
+      messageUpdate(9, { text: '/start', chatId: harness.chatId }),
+    ])
+    expect(harness.state.state.boundChatId).toBe(harness.chatId)
+    const reports = harness.telegram.sent.filter((message) => message.text.includes('Rebound'))
+    expect(reports).toHaveLength(1)
+    expect(reports[0]?.text).toContain('Delivered: 0, skipped: 1')
+  })
+
+  it('reports a retired unbound journal once after the first /start', async () => {
+    const retired = { ...queuedPrompt, updateId: 8, offset: 9, requestId: 'telegram-900-0-8' }
+    const harness = createHarness({
+      rawState: legacyState({
+        ownerId: undefined,
+        offset: 7,
+        uncommittedOffset: 9,
+        inbox: [retired],
+      }),
+    })
+    await harness.bridge.start()
+    expect(harness.bridge.stateMode).toBe('binding-only')
+    expect(harness.state.state.pendingRebindReport).toEqual({ delivered: 0, skipped: 1 })
+    await harness.bridge.handleUpdates([
+      messageUpdate(9, { text: '/start', chatId: harness.chatId }),
+    ])
+    expect(harness.state.state.boundChatId).toBe(harness.chatId)
+    const reports = harness.telegram.sent.filter((message) => message.text.includes('Rebound'))
+    expect(reports).toHaveLength(1)
+    expect(reports[0]?.text).toContain('Delivered: 0, skipped: 1')
+  })
+
+  it('rebinds a retired legacy binding only from /start in the configured group', async () => {
+    const harness = createHarness({ rawState: legacyState({ boundChatId: -200 }) })
+    await harness.bridge.start()
+    expect(harness.bridge.stateMode).toBe('binding-only')
+    await harness.bridge.handleUpdates([messageUpdate(8, { text: '/start', chatId: -200 })])
+    expect(harness.state.state.boundChatId).toBe(-200)
+    expect(harness.bridge.counters.foreignChats).toBe(1)
+    await harness.bridge.handleUpdates([
+      messageUpdate(9, { text: '/start', chatId: harness.chatId }),
+    ])
+    expect(harness.state.state.boundChatId).toBe(harness.chatId)
+    expect(harness.state.state.instanceId).toBe('instance-a')
+    expect(harness.bridge.stateMode).toBe('active')
+  })
+
+  it('keeps a retired foreign instance binding until /start names the configured instance', async () => {
+    const harness = createHarness({
+      rawState: legacyState({ instanceId: 'instance-b' }),
+    })
+    await harness.bridge.start()
+    expect(harness.bridge.stateMode).toBe('binding-only')
+    expect(harness.state.state.instanceId).toBe('instance-b')
+    const session = harness.sessions.add(new FakeSession('session-a').push(turnStart(1)))
+    harness.controller.agents.set('session-a', { id: 'session-a', session })
+    harness.state.stage([
+      {
+        stream: 0,
+        updateId: 8,
+        offset: 9,
+        kind: 'command',
+        command: 'stop',
+        addresseeValidated: true,
+        status: 'staged',
+        createdAt: 0,
+        sessionId: 'session-a',
+        threadId: 10,
+        sourceChatId: -100,
+        args: { turn: 1 },
+      },
+      {
+        stream: 0,
+        updateId: 9,
+        offset: 10,
+        kind: 'command',
+        command: 'start',
+        addresseeValidated: true,
+        status: 'staged',
+        createdAt: 0,
+        sourceChatId: -100,
+        args: { chatId: -100, instanceId: 'instance-b' },
+      },
+    ])
+    await harness.bridge.drain()
+    // A staged action or `/start` for another instance never reaches a session.
+    expect(harness.controller.cancelled).toEqual([])
+    expect(harness.state.state.boundChatId).toBe(-100)
+    expect(harness.state.state.instanceId).toBe('instance-b')
+    expect(harness.state.state.inbox).toEqual([])
+    expect(harness.state.isDeliveryEnabled()).toBe(false)
+    await harness.bridge.handleUpdates([
+      messageUpdate(10, { text: '/start', chatId: harness.chatId }),
+    ])
+    expect(harness.state.state.instanceId).toBe('instance-a')
+    expect(harness.state.state.boundChatId).toBe(harness.chatId)
+    expect(harness.bridge.stateMode).toBe('active')
+  })
 })
 
 describe('inbound routing and journaled admission', () => {

@@ -262,7 +262,7 @@ describe('durable bridge state', () => {
     expect(store.bindingSnapshot()).toEqual(stored)
   })
 
-  it('never adopts a legacy binding with a missing identity', () => {
+  it('never adopts a legacy binding with a missing identity', async () => {
     const path = tempPath()
     writeFileSync(
       path,
@@ -277,7 +277,7 @@ describe('durable bridge state', () => {
     const store = new StateStore(path)
     const stored = store.bindingSnapshot()
     expect(stored).toEqual({ botId: 900, boundChatId: -100 })
-    store.migrateBinding(stored, configuredBinding)
+    await store.migrateBinding(stored, configuredBinding)
     store.confirmIdentity(900, 42)
     // The configured owner id completed above must not turn this into a match.
     expect(store.state.instanceId).toBeUndefined()
@@ -285,7 +285,7 @@ describe('durable bridge state', () => {
     expect(store.state.inbox).toEqual([])
   })
 
-  it('adopts a complete legacy binding once and keeps its routing', () => {
+  it('adopts a complete legacy binding once and keeps its routing', async () => {
     const path = tempPath()
     writeFileSync(
       path,
@@ -302,7 +302,7 @@ describe('durable bridge state', () => {
       }),
     )
     const store = new StateStore(path)
-    store.migrateBinding(store.bindingSnapshot(), configuredBinding)
+    await store.migrateBinding(store.bindingSnapshot(), configuredBinding)
     store.confirmIdentity(900, 42)
     expect(store.state.instanceId).toBe('instance-a')
     expect(store.state.boundChatId).toBe(-100)
@@ -311,7 +311,7 @@ describe('durable bridge state', () => {
 
     // The next startup sees a complete instance binding and resets nothing.
     const reopened = new StateStore(path)
-    reopened.migrateBinding(reopened.bindingSnapshot(), configuredBinding)
+    await reopened.migrateBinding(reopened.bindingSnapshot(), configuredBinding)
     reopened.confirmIdentity(900, 42)
     expect(reopened.state.instanceId).toBe('instance-a')
     expect(reopened.state.boundAt).toBe(1)
@@ -319,7 +319,7 @@ describe('durable bridge state', () => {
     expect(reopened.state.pendingRebindReport).toBeUndefined()
   })
 
-  it('does not adopt or overwrite a bound foreign instance', () => {
+  it('does not adopt or overwrite a bound foreign instance', async () => {
     const path = tempPath()
     writeFileSync(
       path,
@@ -334,7 +334,7 @@ describe('durable bridge state', () => {
       }),
     )
     const store = new StateStore(path)
-    store.migrateBinding(store.bindingSnapshot(), configuredBinding)
+    await store.migrateBinding(store.bindingSnapshot(), configuredBinding)
     store.confirmIdentity(900, 42)
     expect(store.state.instanceId).toBe('instance-b')
     expect(store.state.boundChatId).toBe(-100)
@@ -492,12 +492,53 @@ describe('durable bridge state', () => {
       })
       state.topics['admitted'] = topic('admitted', false)
     })
-    const report = store.settleForRebind()
+    const report = store.settleForRebind(new Map([['0:2', 'skipped']]))
     expect(report).toEqual({ delivered: 1, skipped: 1 })
     expect(store.state.topics).toEqual({})
     expect(store.state.inbox).toEqual([])
     expect(store.state.receipts).toEqual([])
     expect(store.state.boundChatId).toBeUndefined()
+  })
+
+  it('settles a retired journal from per-entry admission and drops stale routing', async () => {
+    const path = tempPath()
+    const flushed = promptEntry(0, 8)
+    const never = promptEntry(0, 9)
+    writeFileSync(
+      path,
+      JSON.stringify({
+        version: 1,
+        botId: 900,
+        ownerId: 42,
+        instanceId: 'instance-b',
+        boundChatId: -100,
+        boundAt: 1,
+        offset: 7,
+        uncommittedOffset: 10,
+        topics: { 'session-a': topic('session-a', false) },
+        pendingNotices: [{ id: 'stale', chatId: -100, text: 'stale', createdAt: 0 }],
+        archiveRenames: { 'session-a': { threadId: 7, title: 'Old', updatedAt: 1 } },
+        inbox: [flushed, never],
+        receipts: [],
+        deliverySuspended: false,
+      }),
+    )
+    const store = new StateStore(path)
+    await store.migrateBinding(store.bindingSnapshot(), configuredBinding, async (entry) =>
+      entry.updateId === flushed.updateId ? 'delivered' : 'skipped',
+    )
+    // A flushed legacy prompt reports delivered; a never-admitted one skipped.
+    expect(store.state.pendingRebindReport).toEqual({ delivered: 1, skipped: 1 })
+    expect(store.state.inbox).toEqual([])
+    expect(store.state.topics).toEqual({})
+    expect(store.state.pendingNotices).toEqual([])
+    expect(store.state.archiveRenames).toEqual({})
+    expect(store.state.deliverySuspended).toBe(true)
+    // The stored foreign instance is kept; only `/start` may replace it.
+    expect(store.state.instanceId).toBe('instance-b')
+    expect(store.state.boundChatId).toBe(-100)
+    // The settlement report stays durable until the rebind replaces it.
+    expect(new StateStore(path).state.pendingRebindReport).toEqual({ delivered: 1, skipped: 1 })
   })
 
   it('drops a malformed inbox entry instead of resuming it', () => {

@@ -207,8 +207,12 @@ export declare class StateStore {
      * complete pre-instance binding is adopted by writing it in place. A legacy
      * or foreign binding is never adopted or overwritten: its journal settles
      * first, its chat-scoped routing is retired, and only `/start` can rebind it.
+     * `admission` resolves each staged old-binding prompt from its durable receipt
+     * before settlement; a prompt with no readable receipt stays staged for `/start`.
      */
-    migrateBinding(stored: BindingSnapshot, configured: BindingIdentity): void;
+    migrateBinding(stored: BindingSnapshot, configured: BindingIdentity, admission?: (entry: InboxEntry) => Promise<'delivered' | 'skipped' | undefined>): Promise<void>;
+    /** One durable outcome per staged prompt of the journal about to be retired. */
+    private retirementOutcomes;
     /** The current in-memory state. Mutate through the store only. */
     get state(): BridgeState;
     /**
@@ -245,7 +249,7 @@ export declare class StateStore {
      * moves, and the next page's persistence makes the new stream durable.
      */
     startStream(firstUpdateId: number, now: number): void;
-    /** Retire old-group notices and totals on rebind or identity change. */
+    /** Retire old-group totals on rebind or identity change. */
     private clearTransitionState;
     /** Persist the binding before any session content is served. */
     bind(chatId: number, instanceId: string): void;
@@ -282,10 +286,12 @@ export declare class StateStore {
     /**
      * Settle the old binding's records for a rebind: admitted-and-flushed entries
      * report delivered, never-admitted entries report skipped, and routing records
-     * and thread mappings are dropped because thread ids are chat-scoped.
+     * and thread mappings are dropped because thread ids are chat-scoped. A prompt
+     * whose receipt could not be read stays staged for the `/start` rebind.
+     * @param outcomes the durable outcome of every staged old-binding prompt.
      * @returns delivered and skipped journal counts.
      */
-    settleForRebind(): {
+    settleForRebind(outcomes: ReadonlyMap<string, 'delivered' | 'skipped'>): {
         readonly delivered: number;
         readonly skipped: number;
     };

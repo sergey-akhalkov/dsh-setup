@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { apply } from '../src/host/index.js'
 import {
   assistant,
+  event,
   FakeController,
   FakeGateway,
   FakeSession,
@@ -378,6 +379,7 @@ describe('telegram plugin entry point', () => {
       expect(adopted.boundAt).toBe(123)
       expect(adopted.deliverySuspended).toBe(false)
       expect(adopted.pendingRebindReport).toBeUndefined()
+      expect(first.warn).toEqual([])
     } finally {
       for (const disposer of first.disposers) disposer()
     }
@@ -392,6 +394,7 @@ describe('telegram plugin entry point', () => {
       expect(restarted.boundChatId).toBe(-100)
       expect(restarted.boundAt).toBe(123)
       expect(restarted.pendingRebindReport).toBeUndefined()
+      expect(second.warn).toEqual([])
     } finally {
       for (const disposer of second.disposers) disposer()
     }
@@ -438,6 +441,104 @@ describe('telegram plugin entry point', () => {
       expect(state.boundChatId).toBe(-100)
       expect(state.deliverySuspended).toBe(true)
       expect(calls).not.toContain('getChatMemberCount')
+      expect(host.warn).toEqual([])
+    } finally {
+      for (const disposer of host.disposers) disposer()
+    }
+  })
+
+  it('retires an unadoptable legacy binding from durable receipts and stays suspended', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'dsh-telegram-retire-'))
+    process.env.DSH_HOME = home
+    const statePath = join(home, '.dsh-setup-telegram.json')
+    const flushedRequest = 'telegram-900-0-8'
+    writeFileSync(
+      statePath,
+      JSON.stringify({
+        version: 1,
+        botId: 900,
+        ownerId: 42,
+        boundChatId: -200,
+        boundAt: 1,
+        offset: 7,
+        uncommittedOffset: 10,
+        topics: {
+          'session-a': {
+            sessionId: 'session-a',
+            threadId: 10,
+            title: 'Legacy',
+            status: 'active',
+            retryConsumed: false,
+            replacements: 0,
+            archived: false,
+            messageId: null,
+            createdAt: 1,
+            updatedAt: 1,
+          },
+        },
+        pendingNotices: [{ id: 'stale', chatId: -200, text: 'stale', createdAt: 0 }],
+        inbox: [
+          {
+            stream: 0,
+            updateId: 8,
+            offset: 9,
+            kind: 'prompt',
+            status: 'staged',
+            createdAt: 0,
+            text: 'flushed',
+            sessionId: 'session-a',
+            requestId: flushedRequest,
+          },
+          {
+            stream: 0,
+            updateId: 9,
+            offset: 10,
+            kind: 'prompt',
+            status: 'staged',
+            createdAt: 0,
+            text: 'never admitted',
+            sessionId: 'session-a',
+            requestId: 'telegram-900-0-9',
+          },
+        ],
+        receipts: [],
+        deliverySuspended: false,
+      }),
+    )
+    const calls: string[] = []
+    const inFlight = new Promise<Response>(() => undefined)
+    vi.stubGlobal('fetch', migrationFetch(calls, inFlight))
+    const host = fakeHost()
+    const sessions = host.services.sessions as FakeSessions
+    sessions.get('session-a')?.push(
+      event('user/message', {
+        role: 'user',
+        source: { kind: 'user', rpcId: flushedRequest },
+        content: [{ type: 'text', text: 'flushed' }],
+      }),
+    )
+    try {
+      apply(host.ctx, {
+        token: 'secret',
+        ownerId: 42,
+        chatId: -100,
+        instanceId: 'instance-a',
+      })
+      await waitFor(() => calls.includes('getUpdates'))
+      const state = readState(statePath)
+      // The configured group differs, so the stored binding is kept, not adopted.
+      expect(state.boundChatId).toBe(-200)
+      expect(state.instanceId).toBeUndefined()
+      expect(state.deliverySuspended).toBe(true)
+      expect(state.topics).toEqual({})
+      expect(state.inbox).toEqual([])
+      expect(state.pendingNotices).toEqual([])
+      // A flushed legacy prompt reports delivered; the never-admitted one skipped.
+      expect(state.pendingRebindReport).toEqual({ delivered: 1, skipped: 1 })
+      // Binding-only never verifies the audience or serves content.
+      expect(calls).not.toContain('getChatMemberCount')
+      expect(calls).not.toContain('sendMessage')
+      expect(host.warn).toEqual([])
     } finally {
       for (const disposer of host.disposers) disposer()
     }

@@ -124,6 +124,8 @@ export declare class Bridge {
     private drainOnce;
     /** Try one staged prompt; `false` stops the drain without settling anything. */
     private admitPrompt;
+    /** Keep one unverified prompt staged but behind later actions this drain. */
+    private deferPrompt;
     /**
      * Retire an archived prompt from durable evidence: delivered when the request
      * was flushed, skipped when it was never admitted or the session is gone, and
