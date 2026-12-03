@@ -197,6 +197,15 @@ function temporaryDirectory(): string {
   return directory
 }
 
+/** Poll for an async fake observation; app-server startup spans a few awaits. */
+async function waitFor(predicate: () => boolean, label: string): Promise<void> {
+  for (let attempt = 0; attempt < 200; attempt += 1) {
+    if (predicate()) return
+    await new Promise((resolve) => setTimeout(resolve, 5))
+  }
+  throw new Error(`timed out waiting for ${label}`)
+}
+
 afterEach(() => {
   vi.restoreAllMocks()
 })
@@ -233,6 +242,7 @@ type AppServerMode =
   | 'stall'
   | 'noncompleted'
   | 'crash'
+  | 'active'
 
 interface FakeAppServer {
   handle: FakeHandle
@@ -240,6 +250,12 @@ interface FakeAppServer {
   spawnArgv: string[][]
   spawnSpecs: SpawnSpec[]
   terminated: () => boolean
+  /** Resolves once the turn is active and the adapter has committed its turn id. */
+  turnActive: Promise<void>
+  /** Complete an active turn successfully, as the real app-server would. */
+  completeTurn: () => void
+  /** The thread id this app-server currently serves. */
+  threadId: () => string
 }
 
 interface FakeUsageCounts {
@@ -289,6 +305,51 @@ function createAppServer(mode: AppServerMode, options: FakeAppServerOptions = {}
     stderr.end()
     resolveDone({ exitCode: null, signal: 'SIGTERM' })
   }
+  const usage = options.usageCounts ?? {
+    // Canonical 0.170.0 counts: 5152 prompt includes 3072 cached reads.
+    totalTokens: 5168,
+    inputTokens: 5152,
+    cachedInputTokens: 3072,
+    cacheWriteInputTokens: 0,
+    outputTokens: 16,
+    reasoningOutputTokens: 0,
+  }
+  const sendUsage = (): void => {
+    if (options.usage === false) return
+    send({
+      jsonrpc: '2.0',
+      method: 'thread/tokenUsage/updated',
+      params: {
+        threadId: activeThreadId,
+        turnId: 'turn-1',
+        tokenUsage: { total: usage, last: usage, modelContextWindow: 200000 },
+      },
+    })
+  }
+  let turnHeld = false
+  let resolveTurnActive: () => void = () => {}
+  const turnActive = new Promise<void>((resolve) => {
+    resolveTurnActive = resolve
+  })
+  const completeTurn = (): void => {
+    if (!turnHeld) return
+    turnHeld = false
+    send({
+      jsonrpc: '2.0',
+      method: 'item/completed',
+      params: {
+        threadId: activeThreadId,
+        turnId: 'turn-1',
+        item: { type: 'agentMessage', phase: 'final_answer', text: 'review passed' },
+      },
+    })
+    sendUsage()
+    send({
+      jsonrpc: '2.0',
+      method: 'turn/completed',
+      params: { threadId: activeThreadId, turn: { id: 'turn-1', status: 'completed' } },
+    })
+  }
   let buffer = ''
   const handle = (request: RecordedRequest): void => {
     if (request.method === 'initialize' && request.id !== undefined) {
@@ -336,28 +397,30 @@ function createAppServer(mode: AppServerMode, options: FakeAppServerOptions = {}
       }
       return
     }
-    if (request.method === 'turn/start' && request.id !== undefined) {
-      send({ jsonrpc: '2.0', id: request.id, result: { turn: { id: 'turn-1' } } })
-      const usage = options.usageCounts ?? {
-        // Canonical 0.170.0 counts: 5152 prompt includes 3072 cached reads.
-        totalTokens: 5168,
-        inputTokens: 5152,
-        cachedInputTokens: 3072,
-        cacheWriteInputTokens: 0,
-        outputTokens: 16,
-        reasoningOutputTokens: 0,
-      }
-      const sendUsage = (): void => {
-        if (options.usage === false) return
+    if (request.method === 'turn/interrupt' && request.id !== undefined) {
+      send({ jsonrpc: '2.0', id: request.id, result: {} })
+      if (turnHeld) {
+        turnHeld = false
         send({
           jsonrpc: '2.0',
-          method: 'thread/tokenUsage/updated',
-          params: {
-            threadId: activeThreadId,
-            turnId: 'turn-1',
-            tokenUsage: { total: usage, last: usage, modelContextWindow: 200000 },
-          },
+          method: 'turn/completed',
+          params: { threadId: activeThreadId, turn: { id: 'turn-1', status: 'interrupted' } },
         })
+      }
+      return
+    }
+    if (request.method === 'turn/start' && request.id !== undefined) {
+      send({ jsonrpc: '2.0', id: request.id, result: { turn: { id: 'turn-1' } } })
+      if (mode === 'active') {
+        turnHeld = true
+        send({
+          jsonrpc: '2.0',
+          method: 'turn/started',
+          params: { threadId: activeThreadId, turn: { id: 'turn-1' } },
+        })
+        // Let the adapter commit the turn id before the test can abort it.
+        setTimeout(resolveTurnActive, 0)
+        return
       }
       setTimeout(() => {
         if (mode === 'success' || mode === 'max-tokens' || mode === 'interrupted') {
@@ -439,6 +502,7 @@ function createAppServer(mode: AppServerMode, options: FakeAppServerOptions = {}
             },
           })
         }
+        resolveTurnActive()
       }, 0)
       return
     }
@@ -474,6 +538,9 @@ function createAppServer(mode: AppServerMode, options: FakeAppServerOptions = {}
     spawnArgv,
     spawnSpecs,
     terminated: () => terminated,
+    turnActive,
+    completeTurn,
+    threadId: () => activeThreadId,
   }
 }
 
@@ -535,7 +602,7 @@ function createSpawn(options: {
  */
 function createAdapterSpawn(
   modes: readonly AppServerMode[],
-  options: FakeAppServerOptions = {},
+  options: FakeAppServerOptions | ((index: number) => FakeAppServerOptions) = {},
 ): {
   spawn: (spec: SpawnSpec) => FakeHandle
   appServers: FakeAppServer[]
@@ -558,9 +625,13 @@ function createAdapterSpawn(
       if (spec.argv.includes('--version') || shimArgs.includes('--version')) {
         return versionHandle('codex-cli 0.170.0\n')
       }
-      const mode = modes[appServers.length]
+      const index = appServers.length
+      const mode = modes[index]
       if (mode === undefined) throw new Error('unexpected app-server spawn')
-      const appServer = createAppServer(mode, options)
+      const appServer = createAppServer(
+        mode,
+        typeof options === 'function' ? options(index) : options,
+      )
       appServers.push(appServer)
       return appServer.handle
     },
@@ -1443,7 +1514,7 @@ function finishOf(chunks: readonly unknown[]): { type: string; reason: unknown }
 /** Register the adapter against a fresh fake app-server sequence. */
 async function adapterFor(
   modes: readonly AppServerMode[],
-  options: FakeAppServerOptions = {},
+  options: FakeAppServerOptions | ((index: number) => FakeAppServerOptions) = {},
   config: Record<string, unknown> = {},
   context: FakeContextOptions = {},
 ): Promise<{
@@ -1600,6 +1671,33 @@ describe('codex-cli LLM adapter stream', () => {
     expect(failure.message).toContain('Codex is not authenticated')
   })
 
+  it('starts exactly one app-server and no retry turn for a failed turn', async () => {
+    const { adapter, spawn } = await adapterFor(['noncompleted'])
+    const chunks = await collectAdapterChunks(adapter.stream(createAdapterRequest()))
+    const finish = finishOf(chunks)
+
+    expect(finish.reason).toMatchObject({ kind: 'error', failure: { status: 401 } })
+    const appServerSpawns = spawn.specs.filter((spec) => spec.argv.includes('app-server'))
+    expect(appServerSpawns).toHaveLength(1)
+    expect(spawn.appServers).toHaveLength(1)
+    expect(
+      spawn.appServers[0]?.requests.filter((request) => request.method === 'turn/start'),
+    ).toHaveLength(1)
+    expect(
+      spawn.appServers[0]?.requests.filter((request) => request.method === 'initialize'),
+    ).toHaveLength(1)
+    expect(adapter.providerRetryPolicy(CODEX_CLI_CONTRACT.provider)).toMatchObject({
+      mode: 'normal',
+      maxRetries: 0,
+    })
+    // A zero-retry route never starts a second process or turn after the failure.
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    expect(spawn.specs.filter((spec) => spec.argv.includes('app-server'))).toHaveLength(1)
+    expect(
+      spawn.appServers[0]?.requests.filter((request) => request.method === 'turn/start'),
+    ).toHaveLength(1)
+  })
+
   it('maps a crashed app-server to an error finish', async () => {
     const { adapter } = await adapterFor(['crash'])
     const chunks = await collectAdapterChunks(adapter.stream(createAdapterRequest()))
@@ -1708,8 +1806,10 @@ describe('codex-cli LLM adapter stream', () => {
           sessionId: 'child-session-1',
           threadId: 'thread-cold-1',
           cwd: childCwd,
+          sandbox: 'read-only',
           model: 'gpt-6.2-astra',
           effort: null,
+          timestamp: expect.any(String),
         },
       ],
     })
@@ -1745,30 +1845,29 @@ describe('codex-cli LLM adapter stream', () => {
     ).toMatchObject({ cwd: childCwd })
   })
 
-  it('starts a fresh thread when the stored cwd, model, or effort does not match', async () => {
+  it('starts a fresh thread when the stored cwd, sandbox, model, or effort does not match', async () => {
     const childCwd = temporaryDirectory()
     const otherCwd = temporaryDirectory()
     const stateDir = join(childCwd, '.dsh', 'delegation')
     const statePath = join(stateDir, 'codex-visible-threads.json')
     mkdirSync(stateDir, { recursive: true })
+    const stampedThread = {
+      cwd: otherCwd,
+      sandbox: 'read-only',
+      model: 'gpt-6.2-astra',
+      effort: null,
+      timestamp: '2026-01-01T00:00:00.000Z',
+    }
     writeFileSync(
       statePath,
       JSON.stringify({
         version: 1,
-        threads: [
-          {
-            sessionId: 'child-session-1',
-            threadId: 'thread-stale-cwd',
-            cwd: otherCwd,
-            model: 'gpt-6.2-astra',
-            effort: null,
-          },
-        ],
+        threads: [{ sessionId: 'child-session-1', threadId: 'thread-stale-cwd', ...stampedThread }],
       }),
       'utf8',
     )
     const { adapter, spawn } = await adapterFor(
-      ['success', 'success', 'success'],
+      ['success', 'success', 'success', 'success'],
       {},
       {},
       {
@@ -1787,7 +1886,30 @@ describe('codex-cli LLM adapter stream', () => {
     )
     expect(finishOf(third).reason).toEqual({ kind: 'stop' })
 
-    expect(spawn.appServers).toHaveLength(3)
+    writeFileSync(
+      statePath,
+      JSON.stringify({
+        version: 1,
+        threads: [
+          {
+            sessionId: 'child-session-1',
+            threadId: 'thread-stale-sandbox',
+            ...stampedThread,
+            cwd: childCwd,
+            model: 'gpt-6.2-astra-2',
+            effort: 'high',
+            sandbox: 'workspace-write',
+          },
+        ],
+      }),
+      'utf8',
+    )
+    const fourth = await collectAdapterChunks(
+      adapter.stream(createAdapterRequest({ model: 'gpt-6.2-astra-2', reasoningEffort: 'high' })),
+    )
+    expect(finishOf(fourth).reason).toEqual({ kind: 'stop' })
+
+    expect(spawn.appServers).toHaveLength(4)
     for (const appServer of spawn.appServers) {
       expect(appServer.requests.some((request) => request.method === 'thread/start')).toBe(true)
       expect(appServer.requests.some((request) => request.method === 'thread/resume')).toBe(false)
@@ -1799,8 +1921,10 @@ describe('codex-cli LLM adapter stream', () => {
           sessionId: 'child-session-1',
           threadId: 'thread-1',
           cwd: childCwd,
+          sandbox: 'read-only',
           model: 'gpt-6.2-astra-2',
           effort: 'high',
+          timestamp: expect.any(String),
         },
       ],
     })
@@ -1844,8 +1968,10 @@ describe('codex-cli LLM adapter stream', () => {
           sessionId: 'child-session-1',
           threadId: 'thread-malformed',
           cwd: childCwd,
+          sandbox: 'read-only',
           model: 'gpt-6.2-astra',
           effort: null,
+          timestamp: expect.any(String),
         },
       ],
     })
@@ -1893,6 +2019,212 @@ describe('codex-cli LLM adapter stream', () => {
       'is not usable',
     )
     expect(unusableCwd.spawn.argv).toEqual([])
+  })
+
+  it('aborts a live turn, interrupts Codex, and disposes the app-server', async () => {
+    const controller = new AbortController()
+    const { adapter, spawn } = await adapterFor(['active'])
+    const streaming = collectAdapterChunks(
+      adapter.stream(createAdapterRequest({ signal: controller.signal })),
+    )
+    await waitFor(() => spawn.appServers.length === 1, 'one app-server')
+    const appServer = spawn.appServers[0]
+    if (appServer === undefined) throw new Error('app-server missing')
+    await appServer.turnActive
+
+    controller.abort(new Error('stop requested'))
+    const chunks = await streaming
+
+    expect(finishOf(chunks).reason).toMatchObject({ kind: 'aborted', failure: { code: 'ABORTED' } })
+    // The active turn is interrupted, then the process is disposed with no orphan.
+    expect(
+      appServer.requests.find((request) => request.method === 'turn/interrupt')?.params,
+    ).toEqual({ threadId: appServer.threadId(), turnId: 'turn-1' })
+    expect(appServer.terminated()).toBe(true)
+    await expect(appServer.handle.done).resolves.toEqual({
+      exitCode: null,
+      signal: 'SIGTERM',
+    })
+    expect(appServer.handle.stdin.writableEnded).toBe(true)
+    expect(appServer.handle.stdout.writableEnded).toBe(true)
+    expect(spawn.specs.filter((spec) => spec.argv.includes('app-server'))).toHaveLength(1)
+    expect(appServer.requests.filter((request) => request.method === 'turn/start')).toHaveLength(1)
+  })
+
+  it('aborts before the handshake with no interrupt and no orphan', async () => {
+    const controller = new AbortController()
+    const { adapter, spawn } = await adapterFor(['stall'])
+    const streaming = collectAdapterChunks(
+      adapter.stream(createAdapterRequest({ signal: controller.signal })),
+    )
+    await waitFor(() => spawn.appServers.length === 1, 'one stalled app-server')
+    await new Promise((resolve) => setTimeout(resolve, 10))
+
+    controller.abort(new Error('stop before the handshake'))
+    const chunks = await streaming
+    const appServer = spawn.appServers[0]
+    if (appServer === undefined) throw new Error('app-server missing')
+
+    expect(finishOf(chunks).reason).toMatchObject({ kind: 'aborted', failure: { code: 'ABORTED' } })
+    expect(appServer.requests.some((request) => request.method === 'turn/interrupt')).toBe(false)
+    expect(appServer.requests.some((request) => request.method === 'thread/start')).toBe(false)
+    expect(appServer.terminated()).toBe(true)
+    await expect(appServer.handle.done).resolves.toEqual({
+      exitCode: null,
+      signal: 'SIGTERM',
+    })
+    expect(spawn.specs.filter((spec) => spec.argv.includes('app-server'))).toHaveLength(1)
+  })
+
+  it('runs two visible children concurrently on separate app-server processes and thread entries', async () => {
+    const childCwd = temporaryDirectory()
+    const statePath = join(childCwd, '.dsh', 'delegation', 'codex-visible-threads.json')
+    const { adapter, spawn } = await adapterFor(
+      ['active', 'active', 'success'],
+      (index) => ({ threadId: `thread-child-${String(index + 1)}` }),
+      {},
+      { childCwd },
+    )
+    const controller = new AbortController()
+    const firstStream = collectAdapterChunks(
+      adapter.stream(
+        createAdapterRequest({
+          sessionId: 'child-session-1',
+          signal: controller.signal,
+          messages: [
+            {
+              id: 'user-1',
+              role: 'user',
+              source: { kind: 'user' },
+              content: [{ type: 'text', text: 'Review child one.' }],
+            },
+          ],
+        }),
+      ),
+    )
+    const secondStream = collectAdapterChunks(
+      adapter.stream(
+        createAdapterRequest({
+          sessionId: 'child-session-2',
+          messages: [
+            {
+              id: 'user-2',
+              role: 'user',
+              source: { kind: 'user' },
+              content: [{ type: 'text', text: 'Review child two.' }],
+            },
+          ],
+        }),
+      ),
+    )
+    await waitFor(
+      () =>
+        spawn.appServers.filter((candidate) =>
+          candidate.requests.some((request) => request.method === 'turn/start'),
+        ).length === 2,
+      'two active turns',
+    )
+    const serverFor = (text: string): FakeAppServer => {
+      const server = spawn.appServers.find((candidate) =>
+        candidate.requests.some(
+          (request) =>
+            request.method === 'turn/start' && JSON.stringify(request.params).includes(text),
+        ),
+      )
+      if (server === undefined) throw new Error(`no app-server ran ${text}`)
+      return server
+    }
+    const childOne = serverFor('Review child one.')
+    const childTwo = serverFor('Review child two.')
+    expect(childOne).not.toBe(childTwo)
+    await Promise.all([childOne.turnActive, childTwo.turnActive])
+
+    const storedThreads = (): {
+      sessionId: string
+      threadId: string
+      cwd: string
+      sandbox: string
+      model: string | null
+      effort: string | null
+      timestamp: string
+    }[] =>
+      (
+        JSON.parse(readFileSync(statePath, 'utf8')) as {
+          threads: {
+            sessionId: string
+            threadId: string
+            cwd: string
+            sandbox: string
+            model: string | null
+            effort: string | null
+            timestamp: string
+          }[]
+        }
+      ).threads
+    // Both children started their own process and thread record before either turn ended.
+    expect(storedThreads()).toEqual(
+      expect.arrayContaining([
+        {
+          sessionId: 'child-session-1',
+          threadId: childOne.threadId(),
+          cwd: childCwd,
+          sandbox: 'read-only',
+          model: 'gpt-6.2-astra',
+          effort: null,
+          timestamp: expect.any(String),
+        },
+        {
+          sessionId: 'child-session-2',
+          threadId: childTwo.threadId(),
+          cwd: childCwd,
+          sandbox: 'read-only',
+          model: 'gpt-6.2-astra',
+          effort: null,
+          timestamp: expect.any(String),
+        },
+      ]),
+    )
+
+    // Abort child one while child two keeps running, then let child two finish.
+    controller.abort(new Error('stop child one'))
+    expect(finishOf(await firstStream).reason).toMatchObject({ kind: 'aborted' })
+    expect(childOne.terminated()).toBe(true)
+    expect(childTwo.terminated()).toBe(false)
+    childTwo.completeTurn()
+    expect(finishOf(await secondStream).reason).toEqual({ kind: 'stop' })
+    // Disposing child one's app-server never touched child two's process or record.
+    expect(childTwo.terminated()).toBe(true)
+
+    expect(childOne.threadId()).not.toBe(childTwo.threadId())
+    expect(
+      childOne.requests.find((request) => request.method === 'turn/interrupt')?.params,
+    ).toEqual({ threadId: childOne.threadId(), turnId: 'turn-1' })
+    for (const server of [childOne, childTwo]) {
+      expect(server.requests.some((request) => request.method === 'thread/start')).toBe(true)
+      expect(server.requests.some((request) => request.method === 'thread/resume')).toBe(false)
+    }
+    expect(storedThreads()).toHaveLength(2)
+    expect(storedThreads().find((entry) => entry.sessionId === 'child-session-1')?.threadId).toBe(
+      childOne.threadId(),
+    )
+    expect(storedThreads().find((entry) => entry.sessionId === 'child-session-2')?.threadId).toBe(
+      childTwo.threadId(),
+    )
+
+    // A follow-up for child two resumes only child two's stored thread.
+    const followUp = await collectAdapterChunks(
+      adapter.stream(createAdapterRequest({ sessionId: 'child-session-2' })),
+    )
+    expect(finishOf(followUp).reason).toEqual({ kind: 'stop' })
+    expect(
+      spawn.appServers[2]?.requests.find((request) => request.method === 'thread/resume')?.params,
+    ).toMatchObject({ threadId: childTwo.threadId(), cwd: childCwd })
+    expect(spawn.appServers[2]?.requests.some((request) => request.method === 'thread/start')).toBe(
+      false,
+    )
+    expect(
+      storedThreads().find((entry) => entry.sessionId === 'child-session-2')?.threadId,
+    ).not.toBe(childOne.threadId())
   })
 })
 

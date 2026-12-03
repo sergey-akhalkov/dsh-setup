@@ -1800,24 +1800,25 @@ function readVisibleThreads(cwd) {
 	try {
 		const parsed = JSON.parse(readFileSync(visibleThreadStatePath(cwd), "utf8"));
 		if (parsed === null || typeof parsed !== "object" || !Array.isArray(parsed.threads)) return [];
-		return parsed.threads.filter((entry) => entry !== null && typeof entry === "object" && typeof entry.sessionId === "string" && entry.sessionId.length > 0 && typeof entry.threadId === "string" && entry.threadId.length > 0 && typeof entry.cwd === "string" && (entry.model === null || typeof entry.model === "string") && (entry.effort === null || typeof entry.effort === "string"));
+		return parsed.threads.filter((entry) => entry !== null && typeof entry === "object" && typeof entry.sessionId === "string" && entry.sessionId.length > 0 && typeof entry.threadId === "string" && entry.threadId.length > 0 && typeof entry.cwd === "string" && typeof entry.sandbox === "string" && entry.sandbox.length > 0 && (entry.model === null || typeof entry.model === "string") && (entry.effort === null || typeof entry.effort === "string") && typeof entry.timestamp === "string" && entry.timestamp.length > 0);
 	} catch {
 		return [];
 	}
 }
 /**
  * Find a reusable thread for one child Session, confined to the same effective
- * cwd, model, and reasoning effort. A mismatched entry is ignored so a child
- * never resumes another child's or another route's thread.
+ * cwd, sandbox, model, and reasoning effort. A mismatched entry is ignored so a
+ * child never resumes another child's or another route's thread.
  * @param cwd - child Session working directory.
  * @param sessionId - child Session id.
  * @param model - effective model id, or null for the Codex default.
  * @param effort - reasoning effort, or null when unset.
+ * @param sandbox - fixed sandbox of the route.
  * @returns the persisted thread id, when reusable.
  */
-function findVisibleThread(cwd, sessionId, model, effort) {
+function findVisibleThread(cwd, sessionId, model, effort, sandbox) {
 	const entry = readVisibleThreads(cwd).find((candidate) => candidate.sessionId === sessionId);
-	return entry === void 0 || entry.cwd !== cwd || entry.model !== model || entry.effort !== effort ? void 0 : entry.threadId;
+	return entry === void 0 || entry.cwd !== cwd || entry.sandbox !== sandbox || entry.model !== model || entry.effort !== effort ? void 0 : entry.threadId;
 }
 let visibleThreadStateTail = Promise.resolve();
 /**
@@ -1829,17 +1830,20 @@ let visibleThreadStateTail = Promise.resolve();
  * @param threadId - started thread id.
  * @param model - effective model id, or null for the Codex default.
  * @param effort - reasoning effort, or null when unset.
+ * @param sandbox - fixed sandbox of the route.
  * @returns a promise settling after the write attempt.
  */
-function rememberVisibleThread(cwd, sessionId, threadId, model, effort) {
+function rememberVisibleThread(cwd, sessionId, threadId, model, effort, sandbox) {
 	const write = visibleThreadStateTail.then(() => {
 		const threads = readVisibleThreads(cwd).filter((entry) => entry.sessionId !== sessionId);
 		threads.push({
 			sessionId,
 			threadId,
 			cwd,
+			sandbox,
 			model,
-			effort
+			effort,
+			timestamp: (/* @__PURE__ */ new Date()).toISOString()
 		});
 		const path = visibleThreadStatePath(cwd);
 		mkdirSync(dirname(path), { recursive: true });
@@ -2235,9 +2239,9 @@ var CodexCliLlmAdapter = class extends LlmAdapter {
 			codexPath: this.config.codexPath,
 			env: this.config.env,
 			graceMs: this.config.disposeGraceMs,
-			threadId: findVisibleThread(cwd, sessionId, storedModel, storedEffort),
+			threadId: findVisibleThread(cwd, sessionId, storedModel, storedEffort, VISIBLE_CODEX_SANDBOX),
 			rememberThread: (threadId) => {
-				rememberVisibleThread(cwd, sessionId, threadId, storedModel, storedEffort);
+				rememberVisibleThread(cwd, sessionId, threadId, storedModel, storedEffort, VISIBLE_CODEX_SANDBOX);
 			},
 			spawn: (spawnSpec) => this.ctx.subprocess.spawn(spawnSpec)
 		});
