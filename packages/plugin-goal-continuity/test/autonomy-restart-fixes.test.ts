@@ -266,6 +266,82 @@ describe('reservation accounting', () => {
     expect(harness.goals.goal?.blockedReason?.code).toBe('continuity-stopped')
   })
 
+  it('issues no resume from a zero-charge current-format journal', async () => {
+    const goalId = 'goal-zero-charge'
+    const harness = restoredHarness({
+      goalId,
+      revision: 1,
+      operation: { kind: 'resume', goalId, revision: 1, resumes: 0, extensions: {} },
+      maxSessionResumes: 0,
+    })
+    await settle(harness)
+    expect(countCalls(harness, 'resume')).toBe(0)
+    expect(exists(harness, 'operation.json')).toBe(true)
+    expect(harness.goals.goal?.blockedReason?.code).toBe('continuity-stopped')
+    expect(readState(harness, 'withholding.json').reason).toBe('budget')
+  })
+
+  it('consumes a genuinely paid final slot exactly once', async () => {
+    const goalId = 'goal-paid-final'
+    // The journal's charge is the last slot (1 of 1): only paid reuse may resume.
+    const harness = restoredHarness({
+      goalId,
+      revision: 1,
+      consumed: { resumes: 1 },
+      operation: { kind: 'resume', goalId, revision: 1, resumes: 1, extensions: {} },
+      maxSessionResumes: 1,
+    })
+    await settle(harness)
+    expect(countCalls(harness, 'resume')).toBe(1)
+    expect(readState(harness, 'consumed.json').resumes).toBe(1)
+    expect(exists(harness, 'operation.json')).toBe(false)
+  })
+
+  it('keeps a zero-charge extension journal from opening an extension', async () => {
+    const goalId = 'goal-extension-zero-charge'
+    // Seed before mount: restoreConsumed runs synchronously on the restart.
+    const workspace = mkdtempSync(join(tmpdir(), 'dsh-goal-continuity-'))
+    const sessionId = 'session-extension-zero-charge'
+    const directory = goalContinuityStateDirectory(workspace, sessionId)
+    mkdirSync(directory, { recursive: true })
+    const write = (name: string, value: unknown): void => {
+      writeFileSync(join(directory, name), `${JSON.stringify(value)}\n`, 'utf8')
+    }
+    write('consumed.json', { version: 1, resumes: 0, extensions: { [goalId]: 1 } })
+    write('operation.json', {
+      version: 1,
+      kind: 'extension',
+      goalId,
+      revision: 1,
+      resumes: 1,
+      extensions: { [goalId]: 0 },
+      at: 'seeded',
+    })
+    const harness = createHarness({
+      restart: true,
+      knownClear: true,
+      workspace,
+      sessionId,
+      config: { maxRoundExtensions: 1 },
+      initialGoal: {
+        id: goalId,
+        revision: 1,
+        activation: 'disarmed',
+        roundsStarted: 5,
+        maxGoalRounds: 5,
+      },
+    })
+    await settle(harness)
+    expect(countCalls(harness, 'edit')).toBe(0)
+    expect(countCalls(harness, 'resume')).toBe(0)
+    expect(exists(harness, 'operation.json')).toBe(true)
+    expect(harness.goals.goal?.blockedReason?.code).toBe('continuity-stopped')
+    expect(exists(harness, 'withholding.json')).toBe(false)
+    // The journal's own goal carries no extension charge, so its resume counter
+    // is not settled either.
+    expect(readState(harness, 'consumed.json').resumes).toBe(0)
+  })
+
   it('rejects a partially written journal instead of substituting its counters', async () => {
     const goalId = 'goal-partial'
     const harness = restoredHarness({

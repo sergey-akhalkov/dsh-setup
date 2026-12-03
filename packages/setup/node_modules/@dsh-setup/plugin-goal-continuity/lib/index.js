@@ -4098,7 +4098,10 @@ function readPendingOperation(workspace, sessionId) {
             if (!Number.isSafeInteger(count) || count < 0)
                 return undefined;
         }
-        return { ...value, paid: true };
+        // Well-formed counters are not payment: only the counter this operation
+        // charges may prove it, and it must be positive.
+        const paid = value.kind === 'resume' ? value.resumes >= 1 : (value.extensions[value.goalId] ?? 0) >= 1;
+        return { ...value, paid };
     }
     // A partially written counter pair cannot prove a charge; only an identity-only
     // legacy record may settle against the durable counters, and only when those
