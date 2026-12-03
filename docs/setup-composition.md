@@ -88,10 +88,10 @@ when a plugin stays installable but must not pay a per-request cost by default; 
 documentation and market card must state the default and the override.
 
 The setup ships one disabled row: `dsh-setup-telegram` is mounted but inactive until the owner
-supplies the bot token, owner id, and private forum group id in the profile patch. The Nuphus and
-Serena guidance rows are enabled, and both servers come from the lazy row. A setup default may also
-disable a setup-contributed row; the generator folds the flag into the row's insert entry. The
-shipped lazy default configures both servers:
+supplies the bot token, owner id, private forum group id, and instance id in the profile patch. The
+Nuphus and Serena guidance rows are enabled, and both servers come from the lazy row. A setup default
+may also disable a setup-contributed row; the generator folds the flag into the row's insert entry.
+The shipped lazy default configures both servers:
 
 ```yaml
 - id: dsh-setup-mcp-lazy

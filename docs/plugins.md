@@ -152,15 +152,24 @@ and carries its documented defaults in the fragment row. Its behavior is documen
 ## Telegram bridge
 
 [`packages/plugin-telegram`](../packages/plugin-telegram) is a Host-only external-transport bundle:
-one private Telegram forum group with a topic per root session, streamed assistant messages and
-error notices, actionable question and approval messages, remote prompts and `/stop`. It long-polls
-the Bot API over HTTPS and opens no inbound listener. Its `apply` registers the session observer, the
-`session/event`, `agent/error`, and `workspace/session-archived` listeners, and both answerer
-waterfalls with `{ prepend: true }`; no Client half or prompt section ships. The setup bundle mounts
+one private Telegram forum group with a topic per root session. It mirrors streamed assistant
+messages and error notices, echoes each direct GUI prompt once as a quoted `You:` message with an
+at-most-once durable watermark, carries actionable question and approval messages, admits remote
+prompts and `/stop`, and starts a root session from `/new <idea>` in the General topic — recording
+the Host's returned session id, verifying durable admission before the confirmation, and stopping
+with one General recovery notice on an ambiguous create. It long-polls the Bot API over HTTPS and
+opens no inbound listener. Its `apply` registers the session observer, the `session/event`,
+`agent/error`, and `workspace/session-archived` listeners, and both answerer waterfalls with
+`{ prepend: true }`; no Client half or prompt section ships. The setup bundle mounts
 `dsh-setup-telegram` with `disabled: true`, and a profile patch enables it with the machine-local
-token, owner id, and group id. The served group must contain only the owner and the bot, and the
-owner binds it with `/start`. The full security model, setup, limits, and the pending live transport
-spike are in [telegram.md](telegram.md).
+token, owner id, group id, and `instanceId`. One instance is one bot and one private group: never
+share a token between machines, and two distinct bots in one group fail the owner-and-bot-only
+audience check. A pre-instance state file is adopted only when its stored bot, owner, and group ids
+are all present and match; otherwise delivery stays suspended until `/start`; changing the instance
+id or group id also requires `/start`, changing the token or owner resets routing, and the token or
+state file is never copied between machines. The served group must contain only the owner and the
+bot, and the owner binds it with `/start`. The full security model, setup, limits, shared-token
+`409` backoff, migration, and the pending live transport spike are in [telegram.md](telegram.md).
 
 | Bundle                                                      | Row                  | Setup default | Guide                      |
 | ----------------------------------------------------------- | -------------------- | ------------- | -------------------------- |
@@ -172,6 +181,7 @@ spike are in [telegram.md](telegram.md).
 | `token`          | —        | Bot token from @BotFather; never committed or logged                                                                      |
 | `ownerId`        | —        | Numeric Telegram user id of the only human member                                                                         |
 | `chatId`         | —        | Numeric private forum group id (negative)                                                                                 |
+| `instanceId`     | —        | Machine-local instance name; one bot and group per instance                                                               |
 | `pollTimeoutSec` | `30`     | `getUpdates` long-poll timeout, capped at 60                                                                              |
 | `debounceMs`     | `400`    | Reserved; currently unused — typed text is admitted immediately                                                           |
 | `maxTextChars`   | `3500`   | Per-part assistant-message/completion budget; longer text is split, capped at 4096                                        |
