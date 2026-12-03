@@ -143,3 +143,5 @@ Campaign update: eleven changes are finalized, including the Telegram bridge and
 
 Campaign update: twelve changes are finalized, including the session-notifications bundle; the remaining unarchived work is this design pass, two drafts, and the rebrand.
 Close note: the design pass is the next substantive step; the backlog above is the exact input for it.
+
+Campaign update: thirteen changes are finalized, ending with the per-instance Telegram bridge, owner echo, and /new creation; the remaining unarchived work is this design pass and the rebrand draft.
