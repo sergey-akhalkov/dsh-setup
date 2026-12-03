@@ -725,6 +725,68 @@ describe('recovery claim retirement', () => {
     await settle(harness)
     expect(countCalls(harness, 'resume')).toBe(0)
   })
+
+  it('keeps an open claim and withholds when the goal lookup fails', async () => {
+    const goalId = 'goal-lookup-failure'
+    const harness = createHarness({
+      restart: true,
+      knownClear: true,
+      initialGoal: { id: goalId, revision: 2, activation: 'disarmed', roundsStarted: 2 },
+    })
+    writeState(harness, 'recovery.json', {
+      version: 1,
+      goalId,
+      revision: 2,
+      turn: 1,
+      cause: 'final-hook',
+      phase: 'claimed',
+      at: 'seeded',
+    })
+    // One transient goal-service failure must not read as a cleared goal.
+    vi.spyOn(harness.goals, 'get').mockImplementationOnce(() => {
+      throw Object.assign(new Error('EBUSY'), { code: 'EBUSY' })
+    })
+    await settle(harness)
+    expect(countCalls(harness, 'resume')).toBe(0)
+    expect(exists(harness, 'recovery.json')).toBe(true)
+    expect(exists(harness, 'withholding.json')).toBe(true)
+    expect(readState(harness, 'withholding.json')).toMatchObject({ reason: 'fault', goalId })
+  })
+
+  it('does not re-read the goal to retire a claim during the restart', async () => {
+    const goalId = 'goal-no-reread'
+    const harness = createHarness({
+      restart: true,
+      knownClear: true,
+      events: [
+        { type: 'turn/start', data: { turn: 1 }, seq: 1 },
+        { type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } }, seq: 2 },
+      ],
+      initialGoal: { id: goalId, revision: 2, activation: 'disarmed', roundsStarted: 2 },
+    })
+    writeState(harness, 'recovery.json', {
+      version: 1,
+      goalId,
+      revision: 2,
+      turn: 1,
+      cause: 'final-hook',
+      phase: 'claimed',
+      at: 'seeded',
+    })
+    // A later goal read that fails must not be taken as proof that the claim's
+    // subject was cleared; with one reconcile read it never happens at all.
+    const original = harness.goals.get.bind(harness.goals)
+    let reads = 0
+    vi.spyOn(harness.goals, 'get').mockImplementation((agent) => {
+      reads += 1
+      if (reads > 1) throw Object.assign(new Error('EBUSY'), { code: 'EBUSY' })
+      return original(agent)
+    })
+    await settle(harness)
+    expect(reads).toBe(1)
+    expect(countCalls(harness, 'resume')).toBe(0)
+    expect(harness.goals.goal?.blockedReason?.code).toBe('continuity-stopped')
+  })
 })
 
 describe('loop-guard follow-up ownership', () => {
@@ -1040,17 +1102,19 @@ describe('armed restart durable gates', () => {
     expect(exists(harness, 'withholding.json')).toBe(false)
   })
 
-  it('continues an armed restart with clean records and a committed claim', async () => {
+  it('continues an armed restart whose compaction resume already committed', async () => {
     const goalId = 'goal-armed-committed'
+    // The committed resume advanced the goal to revision 3 after the claim (revision 2).
     const harness = createHarness({
       restart: true,
       knownClear: true,
+      consumed: { resumes: 1 },
       events: [
         { type: 'turn/start', data: { turn: 1 }, seq: 1 },
         { type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } }, seq: 2 },
         committedResumeEvent(goalId, 3),
       ],
-      initialGoal: { id: goalId, revision: 2, activation: 'armed', roundsStarted: 2 },
+      initialGoal: { id: goalId, revision: 3, activation: 'armed', roundsStarted: 2 },
     })
     writeState(harness, 'recovery.json', {
       version: 1,
@@ -1063,6 +1127,7 @@ describe('armed restart durable gates', () => {
     })
     await settle(harness)
     expect(countCalls(harness, 'resume')).toBe(0)
+    expect(readState(harness, 'consumed.json')).toMatchObject({ resumes: 1 })
     expect(harness.goals.goal?.blockedReason).toBeUndefined()
     expect(harness.goals.goal?.activation).toBe('armed')
     expect(exists(harness, 'recovery.json')).toBe(false)

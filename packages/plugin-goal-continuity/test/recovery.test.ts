@@ -628,6 +628,48 @@ describe('compaction recovery', () => {
     expect(readRecord(harness, 'consumed.json')).toMatchObject({ resumes: 19 })
   })
 
+  it('recovers one refused resume of a verified compacted claim through the retry ladder', async () => {
+    const harness = createHarness({
+      restart: true,
+      knownClear: true,
+      consumed: { resumes: 19 },
+      config: { maxSessionResumes: 20 },
+      initialGoal: { roundsStarted: 2, activation: 'disarmed' },
+      events: [
+        { type: 'turn/start', data: { turn: 1 }, seq: 1 },
+        { type: 'turn/end', data: { turn: 1, reason: COMPLETED }, seq: 2 },
+      ],
+    })
+    const goal = harness.goals.goal
+    if (goal === undefined) throw new Error('test goal missing')
+    // The one compaction already happened before the crash; its resume is refused once.
+    writeRecord(harness, 'recovery.json', {
+      version: 1,
+      goalId: goal.id,
+      revision: goal.revision,
+      turn: 1,
+      cause: 'agent-error',
+      phase: 'compacted',
+      at: 'now',
+    })
+    const resume = vi.spyOn(harness.goals, 'resume')
+    resume.mockImplementationOnce(() => {
+      throw Object.assign(new Error('refused'), { code: 'GOAL_INVALID_TRANSITION' })
+    })
+    await settle(harness)
+    expect(resume).toHaveBeenCalledTimes(2)
+    expect(readRecord(harness, 'consumed.json')).toMatchObject({ resumes: 20 })
+    expect(harness.goals.goal?.blockedReason).toBeUndefined()
+    expect(harness.goals.goal?.activation).toBe('armed')
+    let claim = true
+    try {
+      readRecord(harness, 'recovery.json')
+    } catch {
+      claim = false
+    }
+    expect(claim).toBe(false)
+  })
+
   it('keeps a reset owned by the guard follow-up when recovery is disabled', async () => {
     const harness = createHarness({ config: { recovery: { enabled: false } } })
     setGoal(harness, { roundsStarted: 2 })

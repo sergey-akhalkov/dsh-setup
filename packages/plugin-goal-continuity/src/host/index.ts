@@ -5065,13 +5065,19 @@ function settledTurnOf(agent: Agent): number | undefined {
   return undefined
 }
 
-/** A logged resume of the same goal at a later revision. */
-function resumeEventCommitted(agent: Agent, goalId: string, revision: number): boolean {
+/** A logged resume of the same goal at a later revision, optionally the restored one. */
+function resumeEventCommitted(
+  agent: Agent,
+  goalId: string,
+  revision: number,
+  restored?: number,
+): boolean {
   for (const event of sessionEvents(agent)) {
     if (event.type !== 'goal/change' || event.data.operation !== 'resume') continue
     const goal = event.data.goal
     if (goal?.id !== goalId) continue
-    if (typeof goal.revision === 'number' && goal.revision > revision) return true
+    if (typeof goal.revision !== 'number' || goal.revision <= revision) continue
+    if (restored === undefined || goal.revision === restored) return true
   }
   return false
 }
@@ -10461,14 +10467,44 @@ export function apply(ctx: Context, config?: Config): void {
   }
 
   /**
-   * A claim names the goal it was made for. Once that goal was cleared or
-   * replaced, the claim is retired: the replacement inherits no failure, block,
-   * or counter move. An in-place edit keeps the same goal id, so its claim still
-   * surfaces one visible failure.
+   * Keep an open claim whose goal could not be read and withhold until a later
+   * read can verify it: a failed lookup is not evidence that the goal was cleared.
    */
-  function retireReplacedRecoveryClaim(agent: Agent, claim: RecoveryClaimRecord): boolean {
-    const current = readGoal(agent)
-    if (current !== undefined && current.id === claim.goalId) return false
+  function withholdUnverifiedClaim(agent: Agent, claim: RecoveryClaimRecord): void {
+    const workspace = stateWorkspaceFor(ctx, agent)
+    writeWithholding(
+      workspace,
+      agent.session.id,
+      'fault',
+      'the current goal could not be read, so the open recovery claim could not be verified',
+      { goalId: claim.goalId, revision: claim.revision },
+    )
+    appendStatus(
+      workspace,
+      agent.session.id,
+      'withholding',
+      'the goal lookup failed; the open recovery claim is kept',
+    )
+  }
+
+  /**
+   * A claim names the goal it was made for. Once the caller's successful lookup
+   * shows that goal was cleared (undefined) or replaced, the claim is retired:
+   * the replacement inherits no failure, block, or counter move. An in-place
+   * edit keeps the same goal id, so its claim still surfaces one visible
+   * failure. An undefined goal may also mean the lookup failed, so the claim is
+   * kept and withheld instead of being deleted on unverified evidence.
+   */
+  function retireReplacedRecoveryClaim(
+    agent: Agent,
+    claim: RecoveryClaimRecord,
+    current: GoalView | undefined,
+  ): boolean {
+    if (current === undefined) {
+      withholdUnverifiedClaim(agent, claim)
+      return true
+    }
+    if (current.id === claim.goalId) return false
     retireRecoveryClaim(agent, claim)
     return true
   }
@@ -10565,7 +10601,7 @@ export function apply(ctx: Context, config?: Config): void {
       // A claim whose subject goal was cleared or replaced belongs to no live
       // goal; a same-id revision or turn mismatch still blocks visibly.
       if (claim.goalId !== goal.id) {
-        retireReplacedRecoveryClaim(agent, claim)
+        retireReplacedRecoveryClaim(agent, claim, goal)
         return false
       }
       // A claim is replayable only for the exact goal revision and settled turn
@@ -10663,23 +10699,16 @@ export function apply(ctx: Context, config?: Config): void {
             `Goal continuity resumed the goal after a verified compaction recovery. Automatic resume ${state.resumes} of ${resolved.maxSessionResumes} for this session.`,
             'goal-continuity: recovered after restart',
           )
-        } else if (
-          terminate(
+        } else {
+          // One refused resume must not block the verified recovery: the ladder
+          // refunds the refused attempt, retries with a changed route, and
+          // charges its own slot.
+          retryOrBlock(
             agent,
             state,
             goal,
             'agent-error',
             'a verified compaction recovery could not resume the goal after the restart',
-            'review the goal and resume with /goal resume',
-          )
-        ) {
-          removeStateRecord(recoveryClaimPath(workspace, sessionId))
-        } else {
-          appendStatus(
-            workspace,
-            sessionId,
-            'recovery',
-            'the block that withholds the unverified recovery was rejected; the claim is kept',
           )
         }
       } else {
@@ -10789,7 +10818,7 @@ export function apply(ctx: Context, config?: Config): void {
     // A failure raised while the claim's subject is already cleared or replaced
     // belongs to no live goal: retire it without a notice, block, or counter move.
     const claim = readRecoveryClaim(workspace, sessionId)
-    if (claim !== undefined && retireReplacedRecoveryClaim(agent, claim)) return
+    if (claim !== undefined && retireReplacedRecoveryClaim(agent, claim, goal)) return
     writeWithholding(workspace, sessionId, 'fault', detail, {
       goalId: goal.id,
       revision: goal.revision,
@@ -11154,7 +11183,7 @@ export function apply(ctx: Context, config?: Config): void {
     // A claim whose subject goal was cleared or replaced has nothing to settle;
     // retire it before a recovery failure or mutation can reach a healthy goal.
     const openClaim = readRecoveryClaim(workspace, sessionId)
-    if (openClaim !== undefined && retireReplacedRecoveryClaim(agent, openClaim)) return
+    if (openClaim !== undefined && retireReplacedRecoveryClaim(agent, openClaim, goal)) return
     if (goal === undefined || goal.phase !== 'active') return
     // A safety record that exists but cannot be read is not an absent veto: a
     // failed done-plan, claim, or counter read must withhold, never resume past it.
@@ -12198,8 +12227,9 @@ export function apply(ctx: Context, config?: Config): void {
     const goal = readGoal(agent)
     // A claim whose subject goal was cleared or replaced is not this goal's
     // interrupted recovery; retire it before any branch can block the live goal.
+    // The read above is the only one: a failed lookup keeps the claim and withholds.
     const openClaim = readRecoveryClaim(workspace, sessionId)
-    if (openClaim !== undefined) retireReplacedRecoveryClaim(agent, openClaim)
+    if (openClaim !== undefined) retireReplacedRecoveryClaim(agent, openClaim, goal)
     if (goal === undefined) return
     if (goal.phase === 'blocked') {
       if (goal.blockedReason?.code === 'round-limit') {
@@ -12253,7 +12283,7 @@ export function apply(ctx: Context, config?: Config): void {
       if (claim !== undefined && claim.goalId !== goal.id) {
         // The claim's subject was cleared or replaced; this live goal inherits
         // no failure and stays armed.
-        retireReplacedRecoveryClaim(agent, claim)
+        retireReplacedRecoveryClaim(agent, claim, goal)
         return
       }
       if (claim !== undefined) {
@@ -12261,12 +12291,15 @@ export function apply(ctx: Context, config?: Config): void {
         // interrupted before its resume; settle it or block visibly. Only the
         // exact goal revision and settled turn may settle a compacted claim.
         const settledTurn = settledTurnOf(agent)
+        // A committed compaction resume advanced the goal past the claim's
+        // revision; only a logged resume at the restored revision proves it.
         const committed =
-          claim.revision === goal.revision &&
+          claim.goalId === goal.id &&
+          claim.phase === 'compacted' &&
           settledTurn !== undefined &&
           claim.turn === settledTurn &&
-          claim.phase === 'compacted' &&
-          resumeEventCommitted(agent, goal.id, claim.revision)
+          claim.revision < goal.revision &&
+          resumeEventCommitted(agent, goal.id, claim.revision, goal.revision)
         if (committed) {
           removeStateRecord(claimPath)
           appendStatus(workspace, sessionId, 'recovery', 'the claimed resume already committed')
@@ -14045,7 +14078,7 @@ export function apply(ctx: Context, config?: Config): void {
         const workspace = stateWorkspaceFor(ctx, agent)
         // A replacement goal inherits nothing from a claim made for another goal.
         const claim = readRecoveryClaim(workspace, agent.session.id)
-        if (claim !== undefined) retireReplacedRecoveryClaim(agent, claim)
+        if (claim !== undefined) retireReplacedRecoveryClaim(agent, claim, change.goal)
         writeKnownClear(workspace, agent.session.id)
         clearWithholding(workspace, agent.session.id, ['done'])
         appendStatus(workspace, agent.session.id, 'setup', 'goal created')
