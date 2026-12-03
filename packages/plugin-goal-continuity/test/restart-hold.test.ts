@@ -36,6 +36,11 @@ interface FailureOptions {
   /** Journal fields to override (defaults to one paid resume at revision 1). */
   readonly operation?: Record<string, unknown>
   readonly initialGoal?: Partial<FakeGoal>
+  /** Seed one open recovery claim before the mount. */
+  readonly claim?: Record<string, unknown>
+  /** Leave the counter record writable, so a covered charge can be persisted. */
+  readonly writable?: boolean
+  readonly maxSessionResumes?: number
 }
 
 /** Block only the counter rewrite: reads keep working so restoreConsumed reconciles. */
@@ -71,13 +76,25 @@ function failedCounterWrite(options: FailureOptions = {}): CounterFailure {
     extensions: {},
     ...options.operation,
   })
+  if (options.claim !== undefined) {
+    write('recovery.json', {
+      version: 1,
+      goalId: GOAL_ID,
+      revision: 1,
+      turn: 1,
+      cause: 'agent-error',
+      phase: 'claimed',
+      at: 'seeded',
+      ...options.claim,
+    })
+  }
   const consumed = join(directory, 'consumed.json')
-  blockCounterWrite(directory, consumed)
+  if (options.writable !== true) blockCounterWrite(directory, consumed)
   const harness = createHarness({
     workspace,
     sessionId,
     restart: true,
-    config: { maxSessionResumes: 1, ...WATCHDOG },
+    config: { maxSessionResumes: options.maxSessionResumes ?? 1, ...WATCHDOG },
     ...(options.compaction === undefined ? {} : { compaction: options.compaction }),
     initialGoal: {
       id: GOAL_ID,
@@ -292,6 +309,88 @@ describe('restart hold lifecycle', () => {
       expect(readRecord(consumed)).toMatchObject({ resumes: 2 })
     } finally {
       rmSync(workspace, { recursive: true, force: true })
+    }
+  })
+})
+
+/**
+ * A replaced goal's recovery claim is retired independently of the session
+ * ledger. The paid operation journal is the only durable proof that its resume
+ * slot is spent, so it may be cleared only once consumed.json includes the
+ * charge; a legacy identity-only journal stays ambiguous and is kept too.
+ */
+
+const OLD_GOAL = 'goal-old'
+const CURRENT_GOAL = 'goal-current'
+
+function replacedClaimFailure(options: FailureOptions = {}): CounterFailure {
+  return failedCounterWrite({
+    operation: { goalId: OLD_GOAL },
+    initialGoal: { id: CURRENT_GOAL, revision: 1 },
+    claim: { goalId: OLD_GOAL },
+    ...options,
+  })
+}
+
+describe('replaced recovery claim retirement', () => {
+  it('keeps a paid journal until the durable counters can prove the charge', async () => {
+    const failure = replacedClaimFailure()
+    try {
+      await failure.harness.flush()
+      // The obsolete claim is retired, but its unproven paid journal survives.
+      expect(exists(join(failure.directory, 'recovery.json'))).toBe(false)
+      expect(exists(join(failure.directory, 'operation.json'))).toBe(true)
+      expect(readRecord(failure.consumed)).toMatchObject({ resumes: 0 })
+      expect(countCalls(failure.harness, 'resume')).toBe(0)
+
+      // Once the counters are writable, the second restart applies the kept
+      // charge exactly once and does not resume past the one-slot budget.
+      allowCounterWrites(failure)
+      const restarted = createHarness({
+        workspace: failure.harness.workspace,
+        sessionId: failure.harness.session.id,
+        restart: true,
+        config: { maxSessionResumes: 1, ...WATCHDOG },
+        initialGoal: { id: CURRENT_GOAL, revision: 1, activation: 'disarmed' },
+      })
+      await restarted.flush()
+      expect(readRecord(failure.consumed)).toMatchObject({ resumes: 1 })
+      expect(countCalls(restarted, 'resume')).toBe(0)
+      expect(restarted.goals.goal?.blockedReason?.code).toBe('continuity-stopped')
+      expect(readRecord(join(failure.directory, 'withholding.json'))).toMatchObject({
+        reason: 'budget',
+      })
+    } finally {
+      allowCounterWrites(failure)
+    }
+  })
+
+  it('keeps a legacy identity-only journal that cannot prove its charge', async () => {
+    const failure = replacedClaimFailure({
+      operation: { goalId: OLD_GOAL, kind: 'resume', resumes: undefined, extensions: undefined },
+      maxSessionResumes: 0,
+    })
+    try {
+      await failure.harness.flush()
+      expect(exists(join(failure.directory, 'recovery.json'))).toBe(false)
+      expect(exists(join(failure.directory, 'operation.json'))).toBe(true)
+    } finally {
+      allowCounterWrites(failure)
+    }
+  })
+
+  it('persists a covered charge, clears its journal, and resumes the replacement', async () => {
+    const failure = replacedClaimFailure({ writable: true, maxSessionResumes: 2 })
+    try {
+      await failure.harness.flush()
+      // The one journaled charge landed before retirement, so the journal is
+      // covered and cleared; the replacement then spends the second slot.
+      expect(exists(join(failure.directory, 'operation.json'))).toBe(false)
+      expect(readRecord(failure.consumed)).toMatchObject({ resumes: 2 })
+      expect(countCalls(failure.harness, 'resume')).toBe(1)
+      expect(failure.harness.goals.goal?.activation).toBe('armed')
+    } finally {
+      allowCounterWrites(failure)
     }
   })
 })

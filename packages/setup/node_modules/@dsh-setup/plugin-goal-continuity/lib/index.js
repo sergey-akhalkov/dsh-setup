@@ -8050,8 +8050,19 @@ export function apply(ctx, config) {
             removeStateRecord(withholdingPath(workspace, sessionId));
         }
         const operation = readPendingOperation(workspace, sessionId);
-        if (operation?.goalId === claim.goalId)
-            clearPendingOperation(workspace, sessionId);
+        if (operation?.goalId === claim.goalId) {
+            // The journal is the only durable proof that the session slot was spent:
+            // clear it only once a readable ledger includes the charge. An identity-
+            // only legacy journal cannot prove that and stays ambiguous.
+            const consumed = readConsumed(workspace, sessionId);
+            const covered = operation.legacy !== true &&
+                (operation.paid !== true ||
+                    (consumed !== undefined &&
+                        consumed.resumes >= operation.resumes &&
+                        Object.entries(operation.extensions).every(([goalId, count]) => (consumed.extensions[goalId] ?? 0) >= count)));
+            if (covered)
+                clearPendingOperation(workspace, sessionId);
+        }
         appendStatus(workspace, sessionId, 'recovery', 'retired an obsolete recovery claim from a cleared or replaced goal');
     }
     /**
