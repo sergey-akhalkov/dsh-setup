@@ -8,7 +8,7 @@ from it. No parallel lanes are planned.
 
 - [x] 1.1 Probe the pinned `codex app-server` for turn usage fields and record the exact mapping in a
   test fixture; verify by rerunning the probe and matching the fixture fields.
-- [ ] 1.2 Probe the hidden exact route with the host-level acceptance (a real spawn child on the real
+- [x] 1.2 Probe the hidden exact route with the host-level acceptance (a real spawn child on the real
   DSH host, not the mocked manual harness). The hidden route is a hard gate: if the child cannot start
   from the unlisted `codex-cli` route, stop the change and return to the proposal/spec; do not add a
   public model entry. Verify the acceptance starts the native child and records the route result.
@@ -122,3 +122,5 @@ from it. No parallel lanes are planned.
 - Usage mapping pinned from the bundled codex 0.170.0 schema: `thread/tokenUsage/updated` with disjoint DSH fields (uncached input = input - cached - cache-write).
 - Thread store record carries sessionId, threadId, cwd, sandbox, model, effort, timestamp; no credentials, prompts, or tokens.
 - Remaining owner-gated acceptance: 1.2/5.3/6.2/6.3/6.6 (live host and Codex login) and 6.5 (full check; documented load flakes).
+
+- Host gate 1.2 PASS (2026-12-03, DSH 0.2.2-rc.5, Codex 0.170.0, throwaway DSH_HOME): child ssistant/message source {provider: codex-cli, model: codex-default}, completed turn, usage reported, thread store written, catalog row continuable; harness scripts/manual/accept-codex-route.mjs, report .tmp/accept-codex-route/host-acceptance-report.json. Stop/cold-resume UI observations for 5.3/6.3 remain open.
