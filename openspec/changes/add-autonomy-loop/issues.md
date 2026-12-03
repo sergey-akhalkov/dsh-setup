@@ -36,3 +36,29 @@ remedy for a completed plan; the changed reviewer trust boundary has no declared
 Also recorded: the full gate stays red only on two pre-existing real-timer flakes in
 `plugin-workflows/test/host-wiring.test.ts` owned by other in-flight changes; both pass in isolation,
 none touches this change. 5.4 therefore stays unchecked.
+
+## Design-pass backlog (2026-12-03)
+
+Each review round returns 1-3 new P0s in adjacent paths of the same close/decision state machine, and
+reactive patches have twice introduced a new P0 (restoreConsumed vs the counter write). The remaining
+classes to settle in one pass:
+
+- One close predicate: definition or shared store, phase, and ordinary/scoped digest for the live run
+  and any sibling, used by the close status, the final refusal, admission and explicit starts.
+- One decision predicate: a concrete choice (selection or custom text) required by planStop, adoption,
+  userDecisionRecorded, the standalone hook, and the owned verifier; skipped items are recorded but
+  never resolve; late replies carry their answered question IDs.
+- Journal counters: validate the existing consumed record before reconciliation, persist the
+  reconciled counters before replaying or deleting the journal, and treat a legacy identity-only
+  journal as ambiguous rather than paid.
+- Suppression replay: clear/Stop/pause suppression restored from the session log (including a
+  goal-less clear), never released by a question reply, released only by a later direct message.
+- Recovery policy: unavailable compaction blocks immediately per the delta (the shipped retry bound
+  of 3 conflicts and needs the owner decision), Stop always wins, no-effect cannot strand a guard
+  follow-up.
+- Assumption rearm: a pending-decision hold survives re-review until a successful checkpoint binds
+  the ask to its assumed option.
+- Bounded ack ledger: evicted coverage reconstructed from trusted command+answer history (the
+  ninth-ack eviction P0), plus the Decision 3 doc fix.
+
+Until the pass lands, the change stays parked with this backlog and the review findings above.
