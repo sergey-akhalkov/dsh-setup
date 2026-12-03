@@ -7,6 +7,7 @@ import { FakeClock, FakeTelegram, networkError, threadMissingError } from './sup
 function makeOutbox(
   interval = 0,
   isEnabled?: () => boolean,
+  deliveryEpoch?: () => number,
 ): { outbox: Outbox; telegram: FakeTelegram; clock: FakeClock } {
   const clock = new FakeClock()
   const telegram = new FakeTelegram()
@@ -19,6 +20,7 @@ function makeOutbox(
     now: clock.now,
     sleep: clock.sleep,
     ...(isEnabled === undefined ? {} : { isEnabled }),
+    ...(deliveryEpoch === undefined ? {} : { deliveryEpoch }),
   })
   return { outbox, telegram, clock }
 }
@@ -435,6 +437,21 @@ describe('outbound queue', () => {
     expect(telegram.topicEdits.map((edit) => edit.name)).toEqual(['💤 newest'])
     expect(newAcknowledged).toBe(1)
     expect(oldAcknowledged).toBe(0)
+  })
+
+  it('stops the multipart delivery when the suspension epoch changes between parts', async () => {
+    let epoch = 0
+    const { outbox, telegram } = makeOutbox(0, undefined, () => epoch)
+    const original = telegram.sendMessage.bind(telegram)
+    telegram.sendMessage = (...args) => {
+      // The gate closes and reopens while the next part waits.
+      epoch += 1
+      return original(...args)
+    }
+    const delivered = await outbox.sendResolved(() => 1, 'alpha '.repeat(20), { maxChars: 20 })
+    expect(delivered).toBe(1)
+    expect(telegram.sent).toHaveLength(1)
+    expect(telegram.sendAttempts).toBe(1)
   })
 
   it('refuses a retry attempt once delivery is suspended', async () => {

@@ -51,6 +51,11 @@ export interface OutboxOptions {
   readonly onThreadMissing?: (threadId: number) => Promise<number | undefined>
   /** Delivery gate; when false, queued content is refused until the audience passes. */
   readonly isEnabled?: () => boolean
+  /**
+   * The delivery suspension epoch: a change between parts stops the multipart
+   * operation even when the gate reopened before the next part.
+   */
+  readonly deliveryEpoch?: () => number
 }
 
 /** The marker appended when a message is trimmed to the configured cap. */
@@ -111,6 +116,7 @@ export class Outbox {
   private readonly onWarning: ((message: string) => void) | undefined
   private readonly onThreadMissing: ((threadId: number) => Promise<number | undefined>) | undefined
   private readonly isEnabled: () => boolean
+  private readonly deliveryEpoch: (() => number) | undefined
 
   private chatId: number
   private generation = 0
@@ -158,6 +164,7 @@ export class Outbox {
     this.onWarning = options.onWarning
     this.onThreadMissing = options.onThreadMissing
     this.isEnabled = options.isEnabled ?? (() => true)
+    this.deliveryEpoch = options.deliveryEpoch
   }
 
   /** Switch groups; jobs enqueued for the old group are dropped. */
@@ -265,6 +272,7 @@ export class Outbox {
         prepared,
         options.replyMarkup,
         generation,
+        undefined,
         force,
         parseHtml,
         undefined,
@@ -322,6 +330,7 @@ export class Outbox {
       prepared = this.prepareParts(text, maxChars, parseHtml)
     }
     const generation = this.generation
+    const epoch = this.deliveryEpoch?.()
     const force = options.force === true
     return this.enqueue(
       async () => {
@@ -334,6 +343,16 @@ export class Outbox {
           // The pump reserves the first slot; every later part reserves its own.
           if (index > 0) await this.gate()
           if (options.shouldRun !== undefined && !options.shouldRun()) return delivered
+          // A suspension that ended during the rate wait still stops the rest of
+          // this delivery: the epoch, not the current gate state, is the contract.
+          if (epoch !== undefined && this.deliveryEpoch?.() !== epoch) {
+            if (delivered > 0) {
+              this.onWarning?.(
+                `message delivery stopped after ${String(delivered)} accepted part(s): delivery was suspended`,
+              )
+            }
+            return delivered
+          }
           const last = index === prepared.length - 1
           let sent: TelegramMessage | undefined
           try {
@@ -342,6 +361,7 @@ export class Outbox {
               part,
               last ? options.replyMarkup : undefined,
               generation,
+              epoch,
               force,
               parseHtml,
               resolveThread,
@@ -775,6 +795,7 @@ export class Outbox {
     text: string,
     markup: InlineKeyboard | null | undefined,
     generation: number,
+    epoch: number | undefined,
     force: boolean,
     parseHtml = false,
     revalidate?: () => number | undefined,
@@ -799,6 +820,9 @@ export class Outbox {
       }
       if (this.closed || generation !== this.generation) {
         throw new TelegramError('suspended', 'the group binding changed; the send was dropped')
+      }
+      if (epoch !== undefined && this.deliveryEpoch?.() !== epoch) {
+        throw new TelegramError('suspended', 'delivery was suspended during the multipart delivery')
       }
       if (!force && !this.isEnabled()) {
         throw new TelegramError('suspended', 'delivery is suspended')

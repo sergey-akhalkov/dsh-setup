@@ -161,6 +161,7 @@ export function apply(ctx, config = {}) {
         onForbidden: () => bridge?.onForbidden(),
         onWarning: (message) => logger.warn(message),
         isEnabled: () => state.isDeliveryEnabled() && state.state.boundChatId === resolvedConfig.chatId,
+        deliveryEpoch: () => state.deliveryEpoch(),
         onThreadMissing: async (threadId) => {
             const record = topicsRef?.records().find((item) => item.threadId === threadId);
             if (record === undefined || topicsRef === undefined)

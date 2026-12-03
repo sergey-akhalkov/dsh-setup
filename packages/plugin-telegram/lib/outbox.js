@@ -51,6 +51,7 @@ export class Outbox {
     onWarning;
     onThreadMissing;
     isEnabled;
+    deliveryEpoch;
     chatId;
     generation = 0;
     closed = false;
@@ -83,6 +84,7 @@ export class Outbox {
         this.onWarning = options.onWarning;
         this.onThreadMissing = options.onThreadMissing;
         this.isEnabled = options.isEnabled ?? (() => true);
+        this.deliveryEpoch = options.deliveryEpoch;
     }
     /** Switch groups; jobs enqueued for the old group are dropped. */
     setChatId(chatId) {
@@ -157,7 +159,7 @@ export class Outbox {
             if (options.shouldRun !== undefined && !options.shouldRun()) {
                 throw new TelegramError('suspended', 'the actionable copy is no longer current');
             }
-            const sent = await this.sendWithRetry(threadId, prepared, options.replyMarkup, generation, force, parseHtml, undefined, options.shouldRun, options.onRepairedThread);
+            const sent = await this.sendWithRetry(threadId, prepared, options.replyMarkup, generation, undefined, force, parseHtml, undefined, options.shouldRun, options.onRepairedThread);
             if (sent === undefined) {
                 throw new TelegramError('suspended', 'the topic is no longer eligible; the send was cancelled');
             }
@@ -194,6 +196,7 @@ export class Outbox {
             prepared = this.prepareParts(text, maxChars, parseHtml);
         }
         const generation = this.generation;
+        const epoch = this.deliveryEpoch?.();
         const force = options.force === true;
         return this.enqueue(async () => {
             if (prepared.length === 0)
@@ -210,10 +213,18 @@ export class Outbox {
                     await this.gate();
                 if (options.shouldRun !== undefined && !options.shouldRun())
                     return delivered;
+                // A suspension that ended during the rate wait still stops the rest of
+                // this delivery: the epoch, not the current gate state, is the contract.
+                if (epoch !== undefined && this.deliveryEpoch?.() !== epoch) {
+                    if (delivered > 0) {
+                        this.onWarning?.(`message delivery stopped after ${String(delivered)} accepted part(s): delivery was suspended`);
+                    }
+                    return delivered;
+                }
                 const last = index === prepared.length - 1;
                 let sent;
                 try {
-                    sent = await this.sendWithRetry(threadId, part, last ? options.replyMarkup : undefined, generation, force, parseHtml, resolveThread, options.shouldRun, options.onRepairedThread);
+                    sent = await this.sendWithRetry(threadId, part, last ? options.replyMarkup : undefined, generation, epoch, force, parseHtml, resolveThread, options.shouldRun, options.onRepairedThread);
                 }
                 catch (error) {
                     // An accepted prefix stands: never resend it from a later recovery.
@@ -613,7 +624,7 @@ export class Outbox {
         if (error.code === 'forbidden')
             this.onForbidden?.(error);
     }
-    async sendWithRetry(requestedThreadId, text, markup, generation, force, parseHtml = false, revalidate, shouldRun, onRepairedThread) {
+    async sendWithRetry(requestedThreadId, text, markup, generation, epoch, force, parseHtml = false, revalidate, shouldRun, onRepairedThread) {
         let threadId = requestedThreadId;
         let replaced = false;
         let attempts = 0;
@@ -634,6 +645,9 @@ export class Outbox {
             }
             if (this.closed || generation !== this.generation) {
                 throw new TelegramError('suspended', 'the group binding changed; the send was dropped');
+            }
+            if (epoch !== undefined && this.deliveryEpoch?.() !== epoch) {
+                throw new TelegramError('suspended', 'delivery was suspended during the multipart delivery');
             }
             if (!force && !this.isEnabled()) {
                 throw new TelegramError('suspended', 'delivery is suspended');

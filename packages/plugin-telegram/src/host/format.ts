@@ -120,9 +120,11 @@ function protectSpans(text: string, protect: (html: string) => string, headings 
       const heading = headingAt(text, index)
       if (heading !== undefined) {
         // Emphasis resolves inside the heading line before the bold wrapper, so
-        // an unmatched marker cannot pair with a later line and cross the tags.
+        // an unmatched marker cannot pair with a later line and cross the tags;
+        // the plain text is escaped here because the whole heading becomes one
+        // protected part and never reaches the outer escape pass.
         const inner = protectSpans(heading.content, protect, false)
-        out.push(protect(`<b>${formatEmphasis(inner)}</b>`))
+        out.push(protect(`<b>${formatEmphasis(escapeHtml(inner))}</b>`))
         index = heading.end
         continue
       }

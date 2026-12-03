@@ -147,6 +147,10 @@ describe('Telegram assistant formatting', () => {
     expect(formatTelegramHtml('# **alpha')).toBe('<b>**alpha</b>')
     expect(formatTelegramHtml('# **alpha\nbeta**')).toBe('<b>**alpha</b>\nbeta**')
     expect(formatTelegramHtml('# **alpha**')).toBe('<b><b>alpha</b></b>')
+    // Literal HTML and ampersands in a heading are escaped, like any plain text.
+    expect(formatTelegramHtml('# <i>label</i> & **x**')).toBe(
+      '<b>&lt;i&gt;label&lt;/i&gt; &amp; <b>x</b></b>',
+    )
   })
 
   it('leaves text within the cap untouched and splits plain text at boundaries', () => {
