@@ -213,6 +213,52 @@ describe('session observation and topics', () => {
     expect(harness.telegram.sent).toHaveLength(2)
     expect(harness.telegram.sent[1]?.text).toContain('standalone')
     expect(harness.telegram.sent[1]?.text).toContain('Named session')
+
+    // A paired notice whose dispatch finds an inactive mapping is retained as one
+    // plain message and delivered once when the mapping recovers.
+    const threadId = harness.state.state.topics['session-a']?.threadId ?? 0
+    let release: (() => void) | undefined
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const send = harness.telegram.sendMessage.bind(harness.telegram)
+    let attempts = 0
+    harness.telegram.sendMessage = async (...args) => {
+      attempts += 1
+      if (attempts === 1) await gate
+      return send(...args)
+    }
+    const blocker = harness.outbox.send(threadId, 'blocker')
+    await waitFor(() => attempts === 1)
+    const sendResolved = vi.spyOn(harness.outbox, 'sendResolved')
+    harness.observer.observeAgentError(agent, 3, new Error('deferred boom'))
+    await waitFor(() => sendResolved.mock.calls.length > 0)
+    // The mapping stops being active while the notice waits for its slot.
+    harness.state.save((state) => {
+      const record = state.topics['session-a']
+      if (record !== undefined) record.status = 'failed'
+    })
+    session.push(turnEnd(3, 'error', { message: 'deferred boom' }))
+    harness.observer.observe(session, turnEnd(3, 'error', { message: 'deferred boom' }))
+    release?.()
+    await blocker
+    await harness.observer.idle()
+    await harness.outbox.idle()
+    // The paired turn end must not send a second notice while the first is retained.
+    expect(harness.telegram.sent.filter((sent) => sent.text.includes('deferred boom'))).toEqual([])
+    harness.state.save((state) => {
+      const record = state.topics['session-a']
+      if (record === undefined) return
+      record.status = 'active'
+      record.threadId = threadId
+    })
+    harness.observer.flushCompletion('session-a', threadId)
+    await harness.outbox.idle()
+    const deferred = harness.telegram.sent.filter((sent) => sent.text.includes('deferred boom'))
+    expect(deferred).toHaveLength(1)
+    expect(deferred[0]?.parseMode).toBeUndefined()
+    expect(deferred[0]?.threadId).toBe(threadId)
+    sendResolved.mockRestore()
   })
 
   it('streams each assistant message and suppresses the duplicate completion', async () => {
@@ -3357,7 +3403,7 @@ describe('topic creation and marker regressions', () => {
     expect(edits).toBe(1)
   })
 
-  it('treats a streamed partial delivery as terminal without replaying its suffix', async () => {
+  it('treats a streamed second-part rejection as terminal through turn end and recovery', async () => {
     const harness = createHarness({ maxTextChars: 5 })
     const session = harness.sessions.add(new FakeSession('session-a'))
     harness.titles.titles.set('session-a', 'Streamed suffix')
@@ -3379,11 +3425,59 @@ describe('topic creation and marker regressions', () => {
     await harness.outbox.idle()
     expect(harness.telegram.sent.map((sent) => sent.text)).toEqual(['sssss'])
     expect(harness.warnings.some((line) => line.includes('1 accepted part'))).toBe(true)
-    // A later drain must not replay the suffix the definitive rejection carried.
+    // The turn ends after the accepted prefix; the handled identity suppresses the completion.
+    session.push(turnEnd(1))
+    harness.observer.observe(session, turnEnd(1))
+    await harness.observer.idle()
+    await harness.outbox.idle()
+    expect(harness.telegram.sent).toHaveLength(1)
+    // A later recovery drain must not replay the suffix the definitive rejection carried.
     harness.observer.flushCompletion('session-a')
     await harness.observer.idle()
     await harness.outbox.idle()
     expect(harness.telegram.sent).toHaveLength(1)
+    // No third attempt: the two calls were the accepted part and its rejection.
+    expect(sends).toBe(2)
+  })
+
+  it('treats a streamed suspension between parts as terminal through turn end and recovery', async () => {
+    const harness = createHarness({ maxTextChars: 5 })
+    const session = harness.sessions.add(new FakeSession('session-a'))
+    harness.titles.titles.set('session-a', 'Suspended streamed suffix')
+    await harness.topics.ensure('session-a', 'Suspended streamed suffix')
+    const original = harness.telegram.sendMessage.bind(harness.telegram)
+    let sends = 0
+    harness.telegram.sendMessage = async (...args) => {
+      sends += 1
+      const sent = await original(...args)
+      if (sends === 1) {
+        // The gate closes and reopens while part two waits for its slot.
+        harness.state.setAudience(false, 'suspended between parts')
+        harness.state.setAudience(true)
+      }
+      return sent
+    }
+    const message = assistant(1, 'q'.repeat(12))
+    session.push(turnStart(1), message)
+    harness.observer.observe(session, turnStart(1))
+    harness.observer.observe(session, message)
+    await harness.observer.idle()
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    await harness.outbox.idle()
+    expect(harness.telegram.sent.map((sent) => sent.text)).toEqual(['qqqqq'])
+    expect(harness.warnings.some((line) => line.includes('1 accepted part'))).toBe(true)
+    expect(harness.telegram.sendAttempts).toBe(1)
+    // The turn ends after delivery resumed; the accepted prefix suppresses the
+    // completion, and a recovery drain replays no suffix.
+    session.push(turnEnd(1))
+    harness.observer.observe(session, turnEnd(1))
+    await harness.observer.idle()
+    await harness.outbox.idle()
+    harness.observer.flushCompletion('session-a')
+    await harness.observer.idle()
+    await harness.outbox.idle()
+    expect(harness.telegram.sent).toHaveLength(1)
+    expect(harness.telegram.sendAttempts).toBe(1)
   })
 
   it('treats a direct partial completion as terminal without replaying its suffix', async () => {

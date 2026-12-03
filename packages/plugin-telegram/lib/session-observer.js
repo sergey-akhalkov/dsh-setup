@@ -106,14 +106,40 @@ export class SessionObserver {
                 return;
             }
             const text = `❌ Session error (${sessionName(title, sessionId)}): ${errorMessageOf(error)}`;
-            if (this.options.topics.currentThreadId(sessionId) === undefined) {
+            const retain = () => {
                 this.decideError(sessionId, turn, 'retained');
                 // A retained error notice keeps the single-message trim contract.
                 this.retainCompletion(sessionId, turn, text, title, false, true);
+            };
+            if (this.options.topics.currentThreadId(sessionId) === undefined) {
+                retain();
                 return;
             }
-            this.decideError(sessionId, turn, 'sent');
-            await this.options.outbox.sendResolved(() => this.options.topics.currentThreadId(sessionId), text, { maxChars: this.options.maxTextChars, single: true });
+            let sent;
+            try {
+                sent = await this.options.outbox.sendResolved(() => this.options.topics.currentThreadId(sessionId), text, { maxChars: this.options.maxTextChars, single: true });
+            }
+            catch (failure) {
+                if (failure instanceof TelegramError && failure.code === 'suspended') {
+                    this.refuseErrorNotice(sessionId, turn);
+                    return;
+                }
+                // Any other dispatch failure is terminal; the enqueue warning reports it
+                // and the paired turn-end error must not replay the notice.
+                this.decideError(sessionId, turn, 'refused');
+                throw failure;
+            }
+            // Only Telegram acceptance counts as sent: an inactive mapping at dispatch
+            // is recoverable, so the notice waits for its activation instead of vanishing.
+            if (sent > 0) {
+                this.decideError(sessionId, turn, 'sent');
+                return;
+            }
+            if (this.options.topics.isArchived(sessionId)) {
+                this.decideError(sessionId, turn, 'refused');
+                return;
+            }
+            retain();
         }, `agent error handling failed for ${sessionId}`);
     }
     /** Claim and warn one refused agent-error notice, once per turn. */
