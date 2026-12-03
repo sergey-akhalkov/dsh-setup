@@ -487,6 +487,7 @@ function Assert-SetupManifest($Manifest, [string]$SourceLabel, [string]$Expected
   }
   $version = [string]$Manifest.version
   $null = ConvertTo-DshVersion $version
+  Assert-SetupVersionFloor $version $SourceLabel
   if ($ExpectedVersion -and $version -ne $ExpectedVersion) {
     throw "Refusing the setup source '$SourceLabel': its package manifest declares version '$version', but $ExpectedVersion was resolved."
   }
@@ -583,6 +584,15 @@ function Resolve-PackedSetupArchive(
   $digest = Get-SetupBytesDigest $bytes
   $version = Read-SetupArchive $bytes $SourceLabel $ExpectedVersion
   $fileName = "setup-$version-$digest.tgz"
+  # A retained archive is an input on reruns, so its digest is checked in both
+  # modes; only creating the directory and writing bytes is normal-run work.
+  $retainedFile = Join-Path (Join-Path $ProfileDirectory $SetupArchivesDirectory) $fileName
+  if (Test-Path -LiteralPath $retainedFile) {
+    $retainedDigest = (Get-FileHash -LiteralPath $retainedFile -Algorithm SHA256).Hash.ToLowerInvariant()
+    if ($retainedDigest -ne $digest) {
+      throw "Refusing the retained setup archive '$retainedFile': its content no longer matches its digest. Remove it and rerun."
+    }
+  }
   if ($Retain) {
     $fileName = Save-SetupArchive $bytes $version $digest $ProfileDirectory
   }
@@ -627,6 +637,11 @@ function Resolve-GitSetupSource([string]$ReferenceSpec, [string]$SourceLabel, [s
       throw "Refusing the setup Git source '$SourceLabel': cannot fetch ${url}: $($output -join ' ')"
     }
     $output = @(& git -C $clone rev-parse --verify "$reference^{commit}" 2>&1)
+    if ($LASTEXITCODE -ne 0) {
+      # A fresh clone has the default branch checked out, so a supplied branch
+      # name exists only as origin/<branch>; resolve it there and pin the SHA.
+      $output = @(& git -C $clone rev-parse --verify "origin/$reference^{commit}" 2>&1)
+    }
     if ($LASTEXITCODE -ne 0) {
       throw "Refusing the setup Git source '$SourceLabel': cannot resolve '$reference': $($output -join ' ')"
     }
@@ -689,6 +704,7 @@ function Resolve-RegistrySetupSpec(
   }
   $version = ''
   if ($match.Groups['version'].Success) { $version = [string]$match.Groups['version'].Value }
+  $requestedVersion = $SetupVersion
   $registry = [string]$env:npm_config_registry
   if (-not $registry) { $registry = 'https://registry.npmjs.org' }
   $metadataUrl = "$($registry.TrimEnd('/'))/$([uri]::EscapeDataString($name))"
@@ -702,6 +718,9 @@ function Resolve-RegistrySetupSpec(
   }
   if (-not $version) {
     throw "Refusing the setup registry spec '$Spec': the registry has no latest version; pass name@version."
+  }
+  if ($requestedVersion -and $version -ne $requestedVersion) {
+    throw "Refusing the setup registry spec '$Spec': it resolves $name@$version, but -SetupVersion $requestedVersion was requested. Pin the same version or drop -SetupVersion."
   }
   $entry = $null
   if (Test-HasProperty $metadata 'versions') {
@@ -2310,6 +2329,9 @@ try {
     $removals = @($legacyBundles | ForEach-Object { "dsh plugin --profile $Profile remove $_" }) -join '; '
     throw "Refusing the legacy dsh-setup profile ($names). This installer does not migrate the legacy identity and changed no file. Remove each legacy bundle first: $removals. Then rerun: $(Get-InstallerRerunCommand). Install either the full $SetupPackage or the matching @dsh-studio/plugin-* bundle, never both."
   }
+  if ($Profile -eq 'desktop' -and (Test-HarnessHosted)) {
+    throw "Refusing to install into the 'desktop' profile from a shell run by DeepSeek Harness: closing the app would terminate this session. Run install.ps1 from an external PowerShell window, or run 'pnpm dogfood' to verify this checkout against a copy of the profile without touching the live profile."
+  }
   $patchPath = Join-Path $profileDirectory 'cordis.patch.yml'
   $patchHash = if (Test-Path -LiteralPath $patchPath) { (Get-FileHash -LiteralPath $patchPath -Algorithm SHA256).Hash } else { $null }
 
@@ -2338,10 +2360,6 @@ try {
   if ($DryRun) {
     Write-Step "Dry run: no changes were made"
     return
-  }
-
-  if ($Profile -eq 'desktop' -and (Test-HarnessHosted)) {
-    throw "Refusing to install into the 'desktop' profile from a shell run by DeepSeek Harness: closing the app would terminate this session. Run install.ps1 from an external PowerShell window, or run 'pnpm dogfood' to verify this checkout against a copy of the profile without touching the live profile."
   }
 
   # Back up the profile's own files before anything is stopped or changed: the
