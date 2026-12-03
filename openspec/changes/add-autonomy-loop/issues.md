@@ -115,7 +115,10 @@ predicate listed above; the concrete repros are recorded here so the design pass
 - A question reply during a guard follow-up lets Stop be overridden by the supervisor.
 - A disabled restart hold set after retiring a committed claim is ignored by the first
   watchdog tick.
-- A failed goal block deletes the unverified recovery claim, so the next restart re-arms.
+- ~~A failed goal block deletes the unverified recovery claim, so the next restart re-arms~~ FIXED in
+  ce10f7f: terminate returns whether the block landed; claim removal happens only after a successful
+  block in recoveryFailure, the restart-claim branches, recoveryVeto, roundLimitClaimAllows, the armed
+  reconcile branch, retryOrBlock and the runRecovery paths (three red-first regressions).
 - A failed claim or withholding read is treated as absent, letting recovery extend and resume.
 - ~~Restart for a cleared goal sends the replacement goal to recoveryFailure~~ FIXED in 117877f9:
   claims for cleared/replaced goals are retired at the clear/create handlers, the restart reconcile, the
