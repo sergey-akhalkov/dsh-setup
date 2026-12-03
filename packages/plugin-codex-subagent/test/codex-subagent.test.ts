@@ -619,6 +619,7 @@ interface FakeContext {
   tools: FakeTool[]
   activations: Record<string, unknown>[]
   llmRegistrations: FakeLlmRegistration[]
+  childCwd: string
   ctx: {
     subagents: {
       registerProvider: (provider: FakeProvider) => () => void
@@ -629,6 +630,8 @@ interface FakeContext {
         dispose: () => Promise<void>
       }>
     }
+    sessions: { get: (id: string) => unknown }
+    workingDirectory: { get: (session: unknown) => string }
     subprocess: { spawn: (spec: SpawnSpec) => FakeHandle }
     tools: { register: (tool: FakeTool) => () => void }
     llm: {
@@ -638,11 +641,26 @@ interface FakeContext {
   }
 }
 
-function createContext(spawn: (spec: SpawnSpec) => FakeHandle): FakeContext {
+interface FakeContextOptions {
+  /** Effective child Session directory; defaults to a fresh temporary directory. */
+  childCwd?: string
+  /** Session lookup override; default returns a fresh marker for every non-empty id. */
+  session?: (id: string) => unknown
+  /** Effective directory override; default returns `childCwd`. */
+  workingDirectory?: (session: unknown) => string
+}
+
+function createContext(
+  spawn: (spec: SpawnSpec) => FakeHandle,
+  options: FakeContextOptions = {},
+): FakeContext {
   const providers = new Map<string, FakeProvider>()
   const tools: FakeTool[] = []
   const activations: Record<string, unknown>[] = []
   const llmRegistrations: FakeLlmRegistration[] = []
+  const childCwd = options.childCwd ?? temporaryDirectory()
+  const sessionFor = options.session ?? ((id: string) => ({ id }))
+  const cwdFor = options.workingDirectory ?? (() => childCwd)
   const ctx = {
     subagents: {
       registerProvider(provider: FakeProvider): () => void {
@@ -667,6 +685,8 @@ function createContext(spawn: (spec: SpawnSpec) => FakeHandle): FakeContext {
         })
       },
     },
+    sessions: { get: sessionFor },
+    workingDirectory: { get: cwdFor },
     subprocess: { spawn },
     tools: {
       register(tool: FakeTool): () => void {
@@ -682,7 +702,7 @@ function createContext(spawn: (spec: SpawnSpec) => FakeHandle): FakeContext {
     },
     logger: { warn: () => {} },
   }
-  return { providers, tools, activations, llmRegistrations, ctx }
+  return { providers, tools, activations, llmRegistrations, childCwd, ctx }
 }
 
 function writeExecutable(directory: string, name: string): string {
@@ -1254,6 +1274,8 @@ describe('codex-cli LLM adapter contract', () => {
     plugin.apply(ctx)
 
     expect(plugin.inject).toContain('llm')
+    expect(plugin.inject).toContain('sessions')
+    expect(plugin.inject).toContain('workingDirectory')
     expect(llmRegistrations).toHaveLength(1)
     const registration = llmRegistrations[0]
     if (registration === undefined) throw new Error('codex-cli adapter was not registered')
@@ -1423,8 +1445,10 @@ async function adapterFor(
   modes: readonly AppServerMode[],
   options: FakeAppServerOptions = {},
   config: Record<string, unknown> = {},
+  context: FakeContextOptions = {},
 ): Promise<{
   directory: string
+  childCwd: string
   executable: string
   spawn: ReturnType<typeof createAdapterSpawn>
   adapter: FakeLlmAdapter
@@ -1433,11 +1457,17 @@ async function adapterFor(
   const directory = temporaryDirectory()
   const executable = writeExecutable(directory, 'codex.exe')
   const spawn = createAdapterSpawn(modes, options)
-  const { ctx, llmRegistrations } = createContext(spawn.spawn)
-  plugin.apply(ctx, { codexPath: executable, ...config })
-  const registration = llmRegistrations[0]
+  const fake = createContext(spawn.spawn, { childCwd: directory, ...context })
+  plugin.apply(fake.ctx, { codexPath: executable, ...config })
+  const registration = fake.llmRegistrations[0]
   if (registration === undefined) throw new Error('codex-cli adapter was not registered')
-  return { directory, executable, spawn, adapter: registration.adapter }
+  return {
+    directory,
+    childCwd: fake.childCwd,
+    executable,
+    spawn,
+    adapter: registration.adapter,
+  }
 }
 
 describe('codex-cli LLM adapter stream', () => {
@@ -1620,20 +1650,20 @@ describe('codex-cli LLM adapter stream', () => {
   })
 
   it('starts a persistent thread with the fixed read-only sandbox and approval parameters', async () => {
-    const { adapter, spawn } = await adapterFor(['success'])
+    const { adapter, childCwd, spawn } = await adapterFor(['success'])
     await collectAdapterChunks(adapter.stream(createAdapterRequest()))
 
     const appServer = spawn.appServers[0]
     const threadStart = appServer?.requests.find((request) => request.method === 'thread/start')
     expect(threadStart?.params).toMatchObject({
-      cwd: process.cwd(),
+      cwd: childCwd,
       ephemeral: false,
       sandbox: 'read-only',
       approvalPolicy: 'on-request',
       approvalsReviewer: 'auto_review',
       model: 'gpt-6.2-astra',
     })
-    expect(spawn.specs.find((spec) => spec.argv.includes('app-server'))?.cwd).toBe(process.cwd())
+    expect(spawn.specs.find((spec) => spec.argv.includes('app-server'))?.cwd).toBe(childCwd)
     const appServerSpec = spawn.specs.find((spec) => spec.argv.includes('app-server'))
     expect(appServerSpec?.argv.slice(-2)).toEqual(['app-server', '--stdio'])
     expect(Object.hasOwn(appServerSpec?.env ?? {}, 'CODEX_HOME')).toBe(true)
@@ -1641,7 +1671,7 @@ describe('codex-cli LLM adapter stream', () => {
   })
 
   it('resumes the stored thread for a follow-up without starting another', async () => {
-    const { adapter, spawn } = await adapterFor(['success', 'success'])
+    const { adapter, childCwd, spawn } = await adapterFor(['success', 'success'])
     const first = await collectAdapterChunks(adapter.stream(createAdapterRequest()))
     expect(finishOf(first).reason).toEqual({ kind: 'stop' })
     const second = await collectAdapterChunks(adapter.stream(createAdapterRequest()))
@@ -1658,11 +1688,211 @@ describe('codex-cli LLM adapter stream', () => {
       spawn.appServers[1]?.requests.find((request) => request.method === 'thread/resume')?.params,
     ).toMatchObject({
       threadId: 'thread-1',
-      cwd: process.cwd(),
+      cwd: childCwd,
       sandbox: 'read-only',
       approvalPolicy: 'on-request',
       approvalsReviewer: 'auto_review',
     })
+  })
+
+  it('cold-resumes a matching thread from a separate plugin instance without crossing children', async () => {
+    const childCwd = temporaryDirectory()
+    const statePath = join(childCwd, '.dsh', 'delegation', 'codex-visible-threads.json')
+    const first = await adapterFor(['success'], { threadId: 'thread-cold-1' }, {}, { childCwd })
+    const firstChunks = await collectAdapterChunks(first.adapter.stream(createAdapterRequest()))
+    expect(finishOf(firstChunks).reason).toEqual({ kind: 'stop' })
+    expect(JSON.parse(readFileSync(statePath, 'utf8'))).toEqual({
+      version: 1,
+      threads: [
+        {
+          sessionId: 'child-session-1',
+          threadId: 'thread-cold-1',
+          cwd: childCwd,
+          model: 'gpt-6.2-astra',
+          effort: null,
+        },
+      ],
+    })
+
+    const second = await adapterFor(['success'], { threadId: 'thread-cold-2' }, {}, { childCwd })
+    const secondChunks = await collectAdapterChunks(second.adapter.stream(createAdapterRequest()))
+    expect(finishOf(secondChunks).reason).toEqual({ kind: 'stop' })
+    expect(
+      second.spawn.appServers[0]?.requests.some((request) => request.method === 'thread/start'),
+    ).toBe(false)
+    expect(
+      second.spawn.appServers[0]?.requests.find((request) => request.method === 'thread/resume')
+        ?.params,
+    ).toMatchObject({ threadId: 'thread-cold-1', cwd: childCwd })
+
+    // Another child Session in the same cwd keeps its own persistent thread.
+    const other = await adapterFor(
+      ['success'],
+      { threadId: 'thread-other-child' },
+      {},
+      { childCwd },
+    )
+    const otherChunks = await collectAdapterChunks(
+      other.adapter.stream(createAdapterRequest({ sessionId: 'child-session-2' })),
+    )
+    expect(finishOf(otherChunks).reason).toEqual({ kind: 'stop' })
+    expect(
+      other.spawn.appServers[0]?.requests.some((request) => request.method === 'thread/resume'),
+    ).toBe(false)
+    expect(
+      other.spawn.appServers[0]?.requests.find((request) => request.method === 'thread/start')
+        ?.params,
+    ).toMatchObject({ cwd: childCwd })
+  })
+
+  it('starts a fresh thread when the stored cwd, model, or effort does not match', async () => {
+    const childCwd = temporaryDirectory()
+    const otherCwd = temporaryDirectory()
+    const stateDir = join(childCwd, '.dsh', 'delegation')
+    const statePath = join(stateDir, 'codex-visible-threads.json')
+    mkdirSync(stateDir, { recursive: true })
+    writeFileSync(
+      statePath,
+      JSON.stringify({
+        version: 1,
+        threads: [
+          {
+            sessionId: 'child-session-1',
+            threadId: 'thread-stale-cwd',
+            cwd: otherCwd,
+            model: 'gpt-6.2-astra',
+            effort: null,
+          },
+        ],
+      }),
+      'utf8',
+    )
+    const { adapter, spawn } = await adapterFor(
+      ['success', 'success', 'success'],
+      {},
+      {},
+      {
+        childCwd,
+      },
+    )
+
+    const first = await collectAdapterChunks(adapter.stream(createAdapterRequest()))
+    expect(finishOf(first).reason).toEqual({ kind: 'stop' })
+    const second = await collectAdapterChunks(
+      adapter.stream(createAdapterRequest({ model: 'gpt-6.2-astra-2' })),
+    )
+    expect(finishOf(second).reason).toEqual({ kind: 'stop' })
+    const third = await collectAdapterChunks(
+      adapter.stream(createAdapterRequest({ model: 'gpt-6.2-astra-2', reasoningEffort: 'high' })),
+    )
+    expect(finishOf(third).reason).toEqual({ kind: 'stop' })
+
+    expect(spawn.appServers).toHaveLength(3)
+    for (const appServer of spawn.appServers) {
+      expect(appServer.requests.some((request) => request.method === 'thread/start')).toBe(true)
+      expect(appServer.requests.some((request) => request.method === 'thread/resume')).toBe(false)
+    }
+    expect(JSON.parse(readFileSync(statePath, 'utf8'))).toEqual({
+      version: 1,
+      threads: [
+        {
+          sessionId: 'child-session-1',
+          threadId: 'thread-1',
+          cwd: childCwd,
+          model: 'gpt-6.2-astra-2',
+          effort: 'high',
+        },
+      ],
+    })
+  })
+
+  it('starts a fresh thread for a corrupt or malformed store record', async () => {
+    const childCwd = temporaryDirectory()
+    const stateDir = join(childCwd, '.dsh', 'delegation')
+    const statePath = join(stateDir, 'codex-visible-threads.json')
+    mkdirSync(stateDir, { recursive: true })
+
+    writeFileSync(statePath, '{ this is not json', 'utf8')
+    const first = await adapterFor(['success'], { threadId: 'thread-corrupt' }, {}, { childCwd })
+    const firstChunks = await collectAdapterChunks(first.adapter.stream(createAdapterRequest()))
+    expect(finishOf(firstChunks).reason).toEqual({ kind: 'stop' })
+    expect(
+      first.spawn.appServers[0]?.requests.some((request) => request.method === 'thread/start'),
+    ).toBe(true)
+    expect(
+      first.spawn.appServers[0]?.requests.some((request) => request.method === 'thread/resume'),
+    ).toBe(false)
+
+    writeFileSync(
+      statePath,
+      JSON.stringify({ version: 1, threads: [{ sessionId: 'child-session-1', threadId: 42 }] }),
+      'utf8',
+    )
+    const second = await adapterFor(['success'], { threadId: 'thread-malformed' }, {}, { childCwd })
+    const secondChunks = await collectAdapterChunks(second.adapter.stream(createAdapterRequest()))
+    expect(finishOf(secondChunks).reason).toEqual({ kind: 'stop' })
+    expect(
+      second.spawn.appServers[0]?.requests.some((request) => request.method === 'thread/start'),
+    ).toBe(true)
+    expect(
+      second.spawn.appServers[0]?.requests.some((request) => request.method === 'thread/resume'),
+    ).toBe(false)
+    expect(JSON.parse(readFileSync(statePath, 'utf8'))).toEqual({
+      version: 1,
+      threads: [
+        {
+          sessionId: 'child-session-1',
+          threadId: 'thread-malformed',
+          cwd: childCwd,
+          model: 'gpt-6.2-astra',
+          effort: null,
+        },
+      ],
+    })
+  })
+
+  it('fails the turn when a matching stored thread cannot be resumed', async () => {
+    const childCwd = temporaryDirectory()
+    const first = await adapterFor(['success'], { threadId: 'thread-gone' }, {}, { childCwd })
+    await collectAdapterChunks(first.adapter.stream(createAdapterRequest()))
+
+    const second = await adapterFor(
+      ['success'],
+      { resumeError: 'no rollout found for thread id thread-gone' },
+      {},
+      { childCwd },
+    )
+    const chunks = await collectAdapterChunks(second.adapter.stream(createAdapterRequest()))
+    const finish = finishOf(chunks)
+    expect(finish.reason).toMatchObject({ kind: 'error' })
+    expect((finish.reason as { failure: { message: string } }).failure.message).toContain(
+      'stage: thread-start',
+    )
+    expect(
+      second.spawn.appServers[0]?.requests.some((request) => request.method === 'thread/start'),
+    ).toBe(false)
+  })
+
+  it('fails the turn before spawn when the child Session or its working directory is missing', async () => {
+    const missingSession = await adapterFor([], {}, {}, { session: () => undefined })
+    const missingFinish = finishOf(
+      await collectAdapterChunks(missingSession.adapter.stream(createAdapterRequest())),
+    )
+    expect(missingFinish.reason).toMatchObject({ kind: 'error' })
+    expect((missingFinish.reason as { failure: { message: string } }).failure.message).toContain(
+      'is not registered',
+    )
+    expect(missingSession.spawn.argv).toEqual([])
+
+    const unusableCwd = await adapterFor([], {}, {}, { workingDirectory: () => 'relative/cwd' })
+    const unusableFinish = finishOf(
+      await collectAdapterChunks(unusableCwd.adapter.stream(createAdapterRequest())),
+    )
+    expect(unusableFinish.reason).toMatchObject({ kind: 'error' })
+    expect((unusableFinish.reason as { failure: { message: string } }).failure.message).toContain(
+      'is not usable',
+    )
+    expect(unusableCwd.spawn.argv).toEqual([])
   })
 })
 

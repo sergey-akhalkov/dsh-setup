@@ -1661,7 +1661,7 @@ async function startCodexRun(request, spec) {
 * @module @dsh-setup/plugin-codex-subagent
 */
 const name = "@dsh-setup/plugin-codex-subagent";
-const inject = ["llm", "subagents", "subprocess", "tools"];
+const inject = ["llm", "sessions", "subagents", "subprocess", "tools", "workingDirectory"];
 /** Read-only provider instance for review/answer rules. */
 const READ_ONLY_PROVIDER_NAME = "codex-subagent";
 /** Workspace-write provider instance for isolated patch rules. */
@@ -1779,6 +1779,89 @@ var CodexProvider = class {
 	}
 };
 //#region codex-cli LLM adapter
+/** Local scratch file mapping child Session ids to their Codex thread ids. */
+const VISIBLE_THREAD_STATE_FILE = "codex-visible-threads.json";
+/**
+ * Local scratch path for visible-child thread ids, inside the delegation state
+ * of the child Session's effective working directory.
+ * @param cwd - child Session working directory.
+ * @returns the state file path.
+ */
+function visibleThreadStatePath(cwd) {
+	return join(cwd, ".dsh", "delegation", VISIBLE_THREAD_STATE_FILE);
+}
+/**
+ * Read valid visible-thread entries. A missing, corrupt, or foreign file is
+ * treated as empty so the child starts a fresh thread instead of failing.
+ * @param cwd - child Session working directory.
+ * @returns the valid entries.
+ */
+function readVisibleThreads(cwd) {
+	try {
+		const parsed = JSON.parse(readFileSync(visibleThreadStatePath(cwd), "utf8"));
+		if (parsed === null || typeof parsed !== "object" || !Array.isArray(parsed.threads)) return [];
+		return parsed.threads.filter((entry) => entry !== null && typeof entry === "object" && typeof entry.sessionId === "string" && entry.sessionId.length > 0 && typeof entry.threadId === "string" && entry.threadId.length > 0 && typeof entry.cwd === "string" && (entry.model === null || typeof entry.model === "string") && (entry.effort === null || typeof entry.effort === "string"));
+	} catch {
+		return [];
+	}
+}
+/**
+ * Find a reusable thread for one child Session, confined to the same effective
+ * cwd, model, and reasoning effort. A mismatched entry is ignored so a child
+ * never resumes another child's or another route's thread.
+ * @param cwd - child Session working directory.
+ * @param sessionId - child Session id.
+ * @param model - effective model id, or null for the Codex default.
+ * @param effort - reasoning effort, or null when unset.
+ * @returns the persisted thread id, when reusable.
+ */
+function findVisibleThread(cwd, sessionId, model, effort) {
+	const entry = readVisibleThreads(cwd).find((candidate) => candidate.sessionId === sessionId);
+	return entry === void 0 || entry.cwd !== cwd || entry.model !== model || entry.effort !== effort ? void 0 : entry.threadId;
+}
+let visibleThreadStateTail = Promise.resolve();
+/**
+ * Persist one child Session's thread id under its effective working directory.
+ * Writes are serialized and merged with concurrent children; failure is
+ * best-effort and never fails the turn.
+ * @param cwd - child Session working directory.
+ * @param sessionId - child Session id.
+ * @param threadId - started thread id.
+ * @param model - effective model id, or null for the Codex default.
+ * @param effort - reasoning effort, or null when unset.
+ * @returns a promise settling after the write attempt.
+ */
+function rememberVisibleThread(cwd, sessionId, threadId, model, effort) {
+	const write = visibleThreadStateTail.then(() => {
+		const threads = readVisibleThreads(cwd).filter((entry) => entry.sessionId !== sessionId);
+		threads.push({
+			sessionId,
+			threadId,
+			cwd,
+			model,
+			effort
+		});
+		const path = visibleThreadStatePath(cwd);
+		mkdirSync(dirname(path), { recursive: true });
+		const temporary = `${path}.${process.pid}.${randomUUID()}.tmp`;
+		try {
+			writeFileSync(temporary, `${JSON.stringify({
+				version: 1,
+				threads
+			}, null, 2)}\n`, {
+				encoding: "utf8",
+				mode: 384
+			});
+			renameSync(temporary, path);
+		} finally {
+			try {
+				rmSync(temporary, { force: true });
+			} catch {}
+		}
+	});
+	visibleThreadStateTail = write.catch(() => {});
+	return write.catch(() => {});
+}
 /** Hidden internal LLM route backing the visible native child. */
 const LLM_PROVIDER_NAME = "codex-cli";
 /** Documented sentinel selecting the user's Codex configuration default model. */
@@ -2085,12 +2168,29 @@ async function* streamCodexAdapter(options, spec) {
 var CodexCliLlmAdapter = class extends LlmAdapter {
 	ctx;
 	config;
-	/** In-process thread ids by child Session; the child-keyed disk store replaces this in the follow-up slice. */
-	visibleThreads = new Map();
 	constructor(ctx, config) {
 		super();
 		this.ctx = ctx;
 		this.config = config;
+	}
+	/**
+	 * Resolve the child Session and its effective working directory. A missing
+	 * Session, unreadable directory, or unusable path fails before any spawn.
+	 * @param sessionId - child Session id from the model request.
+	 * @returns the effective absolute child cwd.
+	 */
+	childSessionCwd(sessionId) {
+		if (sessionId === void 0) throw new Error(`${CODEX_ERROR_PREFIX}the model request carries no child Session id`);
+		const session = this.ctx.sessions.get(sessionId);
+		if (session === void 0) throw new Error(`${CODEX_ERROR_PREFIX}the child Session ${JSON.stringify(sessionId)} is not registered`);
+		let cwd;
+		try {
+			cwd = this.ctx.workingDirectory.get(session);
+		} catch (error) {
+			throw new Error(`${CODEX_ERROR_PREFIX}could not resolve the child Session working directory: ${thrown(error).message}`);
+		}
+		if (typeof cwd !== "string" || !isAbsolute(cwd)) throw new Error(`${CODEX_ERROR_PREFIX}the child Session working directory is not usable: ${JSON.stringify(cwd)}`);
+		return assertUsableCwd("subagent-codex", "child cwd", cwd);
 	}
 	providerInfo(provider) {
 		return {
@@ -2115,19 +2215,29 @@ var CodexCliLlmAdapter = class extends LlmAdapter {
 	}
 	async *stream(options) {
 		const sessionId = options.sessionId === void 0 ? void 0 : String(options.sessionId);
+		const model = options.model === CODEX_DEFAULT_MODEL ? void 0 : options.model;
+		const reasoningEffort = options.reasoningEffort === void 0 ? void 0 : String(options.reasoningEffort);
+		let cwd;
+		try {
+			cwd = this.childSessionCwd(sessionId);
+		} catch (error) {
+			yield adapterErrorFinish(thrown(error).message);
+			return;
+		}
+		const storedModel = model ?? null;
+		const storedEffort = reasoningEffort ?? null;
 		yield* streamCodexAdapter(options, {
-			// shortcut: host process cwd until the child Session cwd wiring lands; then resolve ctx.workingDirectory.get(childSession) for the store match.
-			cwd: process.cwd(),
+			cwd,
 			sandbox: VISIBLE_CODEX_SANDBOX,
 			permissionMode: VISIBLE_CODEX_PERMISSION_MODE,
-			model: options.model === CODEX_DEFAULT_MODEL ? void 0 : options.model,
-			reasoningEffort: options.reasoningEffort === void 0 ? void 0 : String(options.reasoningEffort),
+			model,
+			reasoningEffort,
 			codexPath: this.config.codexPath,
 			env: this.config.env,
 			graceMs: this.config.disposeGraceMs,
-			threadId: sessionId === void 0 ? void 0 : this.visibleThreads.get(sessionId),
+			threadId: findVisibleThread(cwd, sessionId, storedModel, storedEffort),
 			rememberThread: (threadId) => {
-				if (sessionId !== void 0) this.visibleThreads.set(sessionId, threadId);
+				rememberVisibleThread(cwd, sessionId, threadId, storedModel, storedEffort);
 			},
 			spawn: (spawnSpec) => this.ctx.subprocess.spawn(spawnSpec)
 		});

@@ -136,10 +136,21 @@ function createContext() {
     string,
     { name: string; start: (request: unknown) => Promise<unknown> }
   >()
+  const childSession = { id: 'manual-child', cwd: repoRoot }
   const ctx = {
     subagents: {
       registerProvider(provider: { name: string }) {
         providers.set(provider.name, provider as never)
+      },
+    },
+    sessions: {
+      get() {
+        return childSession
+      },
+    },
+    workingDirectory: {
+      get() {
+        return childSession.cwd
       },
     },
     subprocess: { spawn: realSpawn },

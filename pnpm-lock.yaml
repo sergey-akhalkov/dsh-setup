@@ -117,6 +117,9 @@ importers:
       '@deepseek-ai/dsh-llm':
         specifier: 0.2.2-rc.2
         version: 0.2.2-rc.2(@deepseek-ai/cordis@4.1.0)(@deepseek-ai/dsh-error@0.2.2-rc.2(@deepseek-ai/cordis@4.1.0))
+      '@deepseek-ai/dsh-session':
+        specifier: 0.2.2-rc.2
+        version: 0.2.2-rc.2(@deepseek-ai/cordis@4.1.0)(@deepseek-ai/dsh-error@0.2.2-rc.2(@deepseek-ai/cordis@4.1.0))(@deepseek-ai/dsh-scope@0.2.2-rc.2(@deepseek-ai/cordis@4.1.0))
       '@deepseek-ai/dsh-subagent':
         specifier: 0.2.2-rc.2
         version: 0.2.2-rc.2(7e720360f69e689087d2c32df4388955)
@@ -129,6 +132,9 @@ importers:
       '@deepseek-ai/dsh-tools':
         specifier: 0.2.2-rc.2
         version: 0.2.2-rc.2(9243c02afbda0c330f1e62374057fbfd)
+      '@deepseek-ai/dsh-working-directory':
+        specifier: 0.2.2-rc.2
+        version: 0.2.2-rc.2(55820de1a201fffa8f4bf12359771ba7)
 
   packages/plugin-dependencies:
     devDependencies:
