@@ -38,7 +38,8 @@ shared `resource:merge-gate`.
 - [x] 5.1 Update the bundle defaults and generated patch, update `scripts/validate-composition.ts` for the new effective autonomy defaults, then run `pnpm gen` and `pnpm build`; verify `pnpm validate:composition`, `pnpm gen:check`, and `pnpm validate:repo` pass.
 - [x] 5.2 Add the session-1950ab52 replay fixture: the first turn closes with no goal, the same decision is asked twice, a final stop arrives, and a reset follow-up settles; verify one adopted goal, one authenticated assumption, one recovery, one follow-up, and no manual resume.
 - [x] 5.3 Update `docs/plugins.md`, the plugin README, and the composition docs with the new defaults and records; verify every documented command runs as written.
-- [ ] 5.4 Run the full gate (`pnpm check`, `pnpm validate:composition`, `pnpm gen:check`, `pnpm validate:repo`) and fix the failures before the change is ready for review.
+- [ ] 5.4 Run the full gate (pnpm check, pnpm validate:composition, pnpm gen:check, pnpm validate:repo) and fix the failures before the change is ready for review.
+  - Prerequisite: the design pass in issues.md (issue 37) lands first; the gate alone does not close this task.
 
   Gate result (2026-12-03): typecheck, lint, build, gen:check (844), validate:composition (20 ok) and
   validate:repo (1886 files) are green; the full test suite reached 5475 passed / 2 failed / 16 skipped
