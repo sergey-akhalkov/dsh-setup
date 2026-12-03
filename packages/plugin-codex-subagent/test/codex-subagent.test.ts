@@ -225,7 +225,14 @@ interface RecordedRequest {
   params?: Record<string, unknown>
 }
 
-type AppServerMode = 'success' | 'mismatch' | 'stall' | 'noncompleted' | 'crash'
+type AppServerMode =
+  | 'success'
+  | 'max-tokens'
+  | 'interrupted'
+  | 'mismatch'
+  | 'stall'
+  | 'noncompleted'
+  | 'crash'
 
 interface FakeAppServer {
   handle: FakeHandle
@@ -238,6 +245,8 @@ interface FakeAppServer {
 interface FakeAppServerOptions {
   threadId?: string
   resumeError?: string
+  /** Set false to simulate an app-server that reports no token usage. */
+  usage?: boolean
 }
 
 function createAppServer(mode: AppServerMode, options: FakeAppServerOptions = {}): FakeAppServer {
@@ -316,13 +325,35 @@ function createAppServer(mode: AppServerMode, options: FakeAppServerOptions = {}
     }
     if (request.method === 'turn/start' && request.id !== undefined) {
       send({ jsonrpc: '2.0', id: request.id, result: { turn: { id: 'turn-1' } } })
+      const usage = {
+        totalTokens: 150,
+        inputTokens: 120,
+        cachedInputTokens: 20,
+        cacheWriteInputTokens: 5,
+        outputTokens: 30,
+        reasoningOutputTokens: 10,
+      }
+      const sendUsage = (): void => {
+        if (options.usage === false) return
+        send({
+          jsonrpc: '2.0',
+          method: 'thread/tokenUsage/updated',
+          params: {
+            threadId: activeThreadId,
+            turnId: 'turn-1',
+            tokenUsage: { total: usage, last: usage, modelContextWindow: 200000 },
+          },
+        })
+      }
       setTimeout(() => {
-        if (mode === 'success') {
+        if (mode === 'success' || mode === 'max-tokens' || mode === 'interrupted') {
           send({
             jsonrpc: '2.0',
             method: 'turn/started',
             params: { threadId: activeThreadId, turn: { id: 'turn-1' } },
           })
+        }
+        if (mode === 'success') {
           send({
             jsonrpc: '2.0',
             method: 'item/completed',
@@ -332,10 +363,50 @@ function createAppServer(mode: AppServerMode, options: FakeAppServerOptions = {}
               item: { type: 'agentMessage', phase: 'final_answer', text: 'review passed' },
             },
           })
+          sendUsage()
           send({
             jsonrpc: '2.0',
             method: 'turn/completed',
             params: { threadId: activeThreadId, turn: { id: 'turn-1', status: 'completed' } },
+          })
+        } else if (mode === 'max-tokens') {
+          send({
+            jsonrpc: '2.0',
+            method: 'item/completed',
+            params: {
+              threadId: activeThreadId,
+              turnId: 'turn-1',
+              item: { type: 'agentMessage', phase: 'partial_answer', text: 'partial answer' },
+            },
+          })
+          sendUsage()
+          send({
+            jsonrpc: '2.0',
+            method: 'turn/completed',
+            params: {
+              threadId: activeThreadId,
+              turn: {
+                id: 'turn-1',
+                status: 'failed',
+                error: { codexErrorInfo: 'contextWindowExceeded' },
+              },
+            },
+          })
+        } else if (mode === 'interrupted') {
+          send({
+            jsonrpc: '2.0',
+            method: 'item/completed',
+            params: {
+              threadId: activeThreadId,
+              turnId: 'turn-1',
+              item: { type: 'agentMessage', phase: 'final_answer', text: 'partial answer' },
+            },
+          })
+          sendUsage()
+          send({
+            jsonrpc: '2.0',
+            method: 'turn/completed',
+            params: { threadId: activeThreadId, turn: { id: 'turn-1', status: 'interrupted' } },
           })
         } else if (mode === 'noncompleted') {
           send({
@@ -437,6 +508,45 @@ function createSpawn(options: {
       if (appServer === undefined) throw new Error('unexpected app-server spawn')
       appServer.spawnArgv.push(spec.argv)
       appServer.spawnSpecs.push(spec)
+      return appServer.handle
+    },
+  }
+}
+
+/**
+ * A spawn that serves `--version` and one fresh app-server process per model
+ * request. The LLM adapter owns one process per request, so follow-up calls
+ * must get their own fake app-server.
+ */
+function createAdapterSpawn(
+  modes: readonly AppServerMode[],
+  options: FakeAppServerOptions = {},
+): {
+  spawn: (spec: SpawnSpec) => FakeHandle
+  appServers: FakeAppServer[]
+  argv: string[][]
+  specs: SpawnSpec[]
+} {
+  const appServers: FakeAppServer[] = []
+  const argv: string[][] = []
+  const specs: SpawnSpec[] = []
+  return {
+    appServers,
+    argv,
+    specs,
+    spawn(spec) {
+      argv.push(spec.argv)
+      specs.push(spec)
+      const shimArgs = Object.keys(spec.env)
+        .filter((key) => key.startsWith(SHIM_ARG_ENV_PREFIX))
+        .map((key) => spec.env[key])
+      if (spec.argv.includes('--version') || shimArgs.includes('--version')) {
+        return versionHandle('codex-cli 0.170.0\n')
+      }
+      const mode = modes[appServers.length]
+      if (mode === undefined) throw new Error('unexpected app-server spawn')
+      const appServer = createAppServer(mode, options)
+      appServers.push(appServer)
       return appServer.handle
     },
   }
@@ -1193,6 +1303,231 @@ describe('codex-cli LLM adapter contract', () => {
     expect(registration.adapter.providerRetryPolicy(CODEX_CLI_CONTRACT.provider)).toMatchObject(
       CODEX_CLI_CONTRACT.retryPolicy,
     )
+  })
+})
+
+/** Token usage projected from the fake `thread/tokenUsage/updated` notification. */
+const ADAPTER_USAGE = {
+  inputTokens: 100,
+  outputTokens: 30,
+  totalTokens: 150,
+  cacheReadTokens: 20,
+  cacheWriteTokens: 5,
+  reasoningTokens: 10,
+} as const
+
+/** Collect every chunk one adapter stream yields. */
+async function collectAdapterChunks(stream: AsyncIterable<unknown>): Promise<unknown[]> {
+  const chunks: unknown[] = []
+  for await (const chunk of stream) chunks.push(chunk)
+  return chunks
+}
+
+/** One assembled model request for the hidden codex-cli route. */
+function createAdapterRequest(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    provider: CODEX_CLI_CONTRACT.provider,
+    model: 'gpt-6.2-astra',
+    sessionId: 'child-session-1',
+    messages: [
+      {
+        id: 'system-message',
+        role: 'system',
+        source: { kind: 'system-prompt' },
+        content: [{ type: 'text', text: 'You are a child agent.' }],
+      },
+      {
+        id: 'user-message',
+        role: 'user',
+        source: { kind: 'user' },
+        content: [{ type: 'text', text: 'Explain the change.' }],
+      },
+    ],
+    ...overrides,
+  }
+}
+
+/** The terminal finish chunk an adapter stream must end with. */
+function finishOf(chunks: readonly unknown[]): { type: string; reason: unknown } {
+  const finish = chunks.at(-1) as { type?: string; reason?: unknown } | undefined
+  if (finish?.type !== 'finish') throw new Error('adapter stream did not end with a finish chunk')
+  return finish as { type: string; reason: unknown }
+}
+
+/** Register the adapter against a fresh fake app-server sequence. */
+async function adapterFor(
+  modes: readonly AppServerMode[],
+  options: FakeAppServerOptions = {},
+  config: Record<string, unknown> = {},
+): Promise<{
+  directory: string
+  executable: string
+  spawn: ReturnType<typeof createAdapterSpawn>
+  adapter: FakeLlmAdapter
+}> {
+  const plugin = await loadPlugin()
+  const directory = temporaryDirectory()
+  const executable = writeExecutable(directory, 'codex.exe')
+  const spawn = createAdapterSpawn(modes, options)
+  const { ctx, llmRegistrations } = createContext(spawn.spawn)
+  plugin.apply(ctx, { codexPath: executable, ...config })
+  const registration = llmRegistrations[0]
+  if (registration === undefined) throw new Error('codex-cli adapter was not registered')
+  return { directory, executable, spawn, adapter: registration.adapter }
+}
+
+describe('codex-cli LLM adapter stream', () => {
+  it('streams text, then usage, then the completed finish', async () => {
+    const { adapter, spawn } = await adapterFor(['success'])
+    const chunks = await collectAdapterChunks(adapter.stream(createAdapterRequest()))
+
+    expect(chunks).toEqual([
+      { type: 'block-start', index: 0, blockType: 'text' },
+      { type: 'text-delta', index: 0, text: 'review passed' },
+      { type: 'block-end', index: 0, block: { type: 'text', text: 'review passed' } },
+      { type: 'usage', usage: ADAPTER_USAGE },
+      { type: 'finish', reason: { kind: 'stop' } },
+    ])
+    const turnStart = spawn.appServers[0]?.requests.find(
+      (request) => request.method === 'turn/start',
+    )
+    expect(turnStart?.params).toEqual({
+      threadId: 'thread-1',
+      input: [{ type: 'text', text: 'Explain the change.', text_elements: [] }],
+    })
+  })
+
+  it('maps a context-window-exceeded turn to a max-tokens finish', async () => {
+    const { adapter } = await adapterFor(['max-tokens'])
+    const chunks = await collectAdapterChunks(adapter.stream(createAdapterRequest()))
+
+    expect(chunks.map((chunk) => (chunk as { type: string }).type)).toEqual([
+      'block-start',
+      'text-delta',
+      'block-end',
+      'usage',
+      'finish',
+    ])
+    expect(finishOf(chunks).reason).toEqual({ kind: 'max-tokens' })
+  })
+
+  it('maps an interrupted turn to an aborted finish', async () => {
+    const { adapter } = await adapterFor(['interrupted'])
+    const chunks = await collectAdapterChunks(adapter.stream(createAdapterRequest()))
+    const finish = finishOf(chunks)
+
+    expect(finish.reason).toMatchObject({ kind: 'aborted', failure: { code: 'ABORTED' } })
+    const failure = (finish.reason as { failure: { message: string } }).failure
+    expect(failure.message).toContain('interrupted')
+  })
+
+  it('maps a failed turn to an error finish with the login remedy', async () => {
+    const { adapter } = await adapterFor(['noncompleted'])
+    const chunks = await collectAdapterChunks(adapter.stream(createAdapterRequest()))
+    const finish = finishOf(chunks)
+
+    expect(finish.reason).toMatchObject({
+      kind: 'error',
+      failure: { status: 401, code: 'INVALID_CREDENTIAL' },
+    })
+    const failure = (finish.reason as { failure: { message: string } }).failure
+    expect(failure.message).toContain('stage: turn')
+    expect(failure.message).toContain('Codex is not authenticated')
+  })
+
+  it('maps a crashed app-server to an error finish', async () => {
+    const { adapter } = await adapterFor(['crash'])
+    const chunks = await collectAdapterChunks(adapter.stream(createAdapterRequest()))
+    const finish = finishOf(chunks)
+
+    expect(finish.reason).toMatchObject({ kind: 'error', failure: { code: 'UNKNOWN' } })
+    const failure = (finish.reason as { failure: { message: string } }).failure
+    expect(failure.message).toContain('stage: process')
+  })
+
+  it('maps a protocol failure to an error finish', async () => {
+    const { adapter } = await adapterFor(['mismatch'])
+    const chunks = await collectAdapterChunks(adapter.stream(createAdapterRequest()))
+    const finish = finishOf(chunks)
+
+    expect(finish.reason).toMatchObject({ kind: 'error', failure: { code: 'UNKNOWN' } })
+    const failure = (finish.reason as { failure: { message: string } }).failure
+    expect(failure.message).toContain('stage: thread-start')
+  })
+
+  it('omits usage when the app-server reports none', async () => {
+    const { adapter } = await adapterFor(['success'], { usage: false })
+    const chunks = await collectAdapterChunks(adapter.stream(createAdapterRequest()))
+
+    expect(chunks.map((chunk) => (chunk as { type: string }).type)).toEqual([
+      'block-start',
+      'text-delta',
+      'block-end',
+      'finish',
+    ])
+    expect(finishOf(chunks).reason).toEqual({ kind: 'stop' })
+  })
+
+  it('fails the stream with the discovery remedy before spawning', async () => {
+    const { adapter, spawn } = await adapterFor(
+      [],
+      {},
+      { codexPath: join(temporaryDirectory(), 'missing.exe') },
+    )
+    const chunks = await collectAdapterChunks(adapter.stream(createAdapterRequest()))
+    const finish = finishOf(chunks)
+
+    expect(finish.reason).toMatchObject({ kind: 'error', failure: { code: 'UNKNOWN' } })
+    const failure = (finish.reason as { failure: { message: string } }).failure
+    expect(failure.message).toContain('is not an executable file')
+    expect(failure.message).toContain('codex_subagent_status')
+    expect(spawn.argv.some((argv) => argv.includes('app-server'))).toBe(false)
+  })
+
+  it('starts a persistent thread with the fixed read-only sandbox and approval parameters', async () => {
+    const { adapter, spawn } = await adapterFor(['success'])
+    await collectAdapterChunks(adapter.stream(createAdapterRequest()))
+
+    const appServer = spawn.appServers[0]
+    const threadStart = appServer?.requests.find((request) => request.method === 'thread/start')
+    expect(threadStart?.params).toMatchObject({
+      cwd: process.cwd(),
+      ephemeral: false,
+      sandbox: 'read-only',
+      approvalPolicy: 'on-request',
+      approvalsReviewer: 'auto_review',
+      model: 'gpt-6.2-astra',
+    })
+    expect(spawn.specs.find((spec) => spec.argv.includes('app-server'))?.cwd).toBe(process.cwd())
+    const appServerSpec = spawn.specs.find((spec) => spec.argv.includes('app-server'))
+    expect(appServerSpec?.argv.slice(-2)).toEqual(['app-server', '--stdio'])
+    expect(Object.hasOwn(appServerSpec?.env ?? {}, 'CODEX_HOME')).toBe(true)
+    expect(appServerSpec?.env.CODEX_HOME).toBeUndefined()
+  })
+
+  it('resumes the stored thread for a follow-up without starting another', async () => {
+    const { adapter, spawn } = await adapterFor(['success', 'success'])
+    const first = await collectAdapterChunks(adapter.stream(createAdapterRequest()))
+    expect(finishOf(first).reason).toEqual({ kind: 'stop' })
+    const second = await collectAdapterChunks(adapter.stream(createAdapterRequest()))
+    expect(finishOf(second).reason).toEqual({ kind: 'stop' })
+
+    expect(spawn.appServers).toHaveLength(2)
+    expect(
+      spawn.appServers[0]?.requests.find((request) => request.method === 'thread/start')?.params,
+    ).toMatchObject({ ephemeral: false })
+    expect(spawn.appServers[1]?.requests.some((request) => request.method === 'thread/start')).toBe(
+      false,
+    )
+    expect(
+      spawn.appServers[1]?.requests.find((request) => request.method === 'thread/resume')?.params,
+    ).toMatchObject({
+      threadId: 'thread-1',
+      cwd: process.cwd(),
+      sandbox: 'read-only',
+      approvalPolicy: 'on-request',
+      approvalsReviewer: 'auto_review',
+    })
   })
 })
 

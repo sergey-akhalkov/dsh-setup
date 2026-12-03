@@ -717,6 +717,33 @@ function failureInfo(turn) {
 	}
 	return info !== null && typeof info === "object" && !Array.isArray(info) ? objectFailureInfo(info) : { category: "unknown" };
 }
+/**
+ * Map one Codex token breakdown to DSH usage counts. Codex reports prompt
+ * input including cache hits; DSH counts uncached input and cache reads
+ * separately, so cache reads are subtracted from the prompt count.
+ * @param value - `ThreadTokenUsage.last` from `thread/tokenUsage/updated`.
+ * @returns the mapped usage, or undefined when the counts are unusable.
+ */
+function tokenUsageFromBreakdown(value) {
+	if (value === null || typeof value !== "object" || Array.isArray(value)) return void 0;
+	const count = (field) => typeof field === "number" && Number.isSafeInteger(field) && field >= 0 ? field : void 0;
+	const input = count(value.inputTokens);
+	const cached = count(value.cachedInputTokens);
+	const output = count(value.outputTokens);
+	const reasoning = count(value.reasoningOutputTokens);
+	const cacheWrite = value.cacheWriteInputTokens === void 0 ? 0 : count(value.cacheWriteInputTokens);
+	const total = value.totalTokens === void 0 ? void 0 : count(value.totalTokens);
+	if (input === void 0 || cached === void 0 || output === void 0 || reasoning === void 0 || cacheWrite === void 0 || cached > input) return void 0;
+	if (value.totalTokens !== void 0 && total === void 0) return void 0;
+	return {
+		inputTokens: input - cached,
+		outputTokens: output,
+		...total === void 0 ? {} : { totalTokens: total },
+		cacheReadTokens: cached,
+		cacheWriteTokens: cacheWrite,
+		reasoningTokens: reasoning
+	};
+}
 function unattendedDiagnostic(mode, request, decision, reason) {
 	return `Codex unattended decision (mode: ${mode}; request: ${request}; decision: ${decision}): ${reason}`;
 }
@@ -770,6 +797,8 @@ var CodexAppServerWire = class {
 	lastUnphasedAnswer;
 	diagnostic;
 	failure;
+	terminalStatus;
+	lastUsage;
 	diagnosticOrder = 0;
 	observationOrder = 0;
 	pendingDiagnostic;
@@ -911,6 +940,7 @@ var CodexAppServerWire = class {
 			throw error;
 		}
 		const status = terminal.status;
+		this.terminalStatus = String(status);
 		if (status !== "completed") {
 			const parsed = failureInfo(terminal);
 			this.recordFailure(parsed.httpStatus === void 0 ? {
@@ -980,6 +1010,20 @@ var CodexAppServerWire = class {
 	*/
 	collectFailure() {
 		return this.failure;
+	}
+	/**
+	* The validated terminal turn status, when a terminal notification arrived.
+	* @returns `completed`, `interrupted`, or `failed`.
+	*/
+	collectTerminalStatus() {
+		return this.terminalStatus;
+	}
+	/**
+	* The last usable token usage reported for this turn.
+	* @returns the mapped DSH usage, when the app-server reported counts.
+	*/
+	collectUsage() {
+		return this.lastUsage;
 	}
 	/** Detach JSON-RPC listeners and reject outstanding requests. Idempotent. */
 	close() {
@@ -1141,6 +1185,24 @@ var CodexAppServerWire = class {
 			else if (item.phase === "partial_answer") this.lastPartialAnswer = text;
 			else if (item.phase === null) this.lastUnphasedAnswer = text;
 			else if (item.phase !== "commentary") throw new Error(`subagent-codex: app-server returned an unknown agent message phase ${JSON.stringify(item.phase)}`);
+			return;
+		}
+		if (method === "thread/tokenUsage/updated") {
+			if (string(params.threadId, "thread/tokenUsage/updated thread id") !== this.threadId) return;
+			const id = string(params.turnId, "thread/tokenUsage/updated turn id");
+			if (this.turnId === void 0) {
+				if (this.turnCompleted !== void 0) {
+					this.observePendingTurnId(id);
+					this.earlyTurnNotifications.push({
+						method,
+						params,
+						order: this.nextObservationOrder()
+					});
+				}
+				return;
+			}
+			if (id !== this.turnId) return;
+			this.lastUsage = tokenUsageFromBreakdown(object(params.tokenUsage, "thread/tokenUsage/updated token usage").last);
 			return;
 		}
 		if (method !== "turn/completed") return;
@@ -1695,6 +1757,263 @@ const CODEX_ZERO_RETRY_POLICY = resolveRetryPolicy({
 	maxRetries: 0,
 	retryableCodes: ["EMPTY_RESPONSE"]
 }, "codex-cli retryPolicy");
+/** Fixed permission mode for the visible child: non-interactive approvals routed to Codex auto-review. */
+const VISIBLE_CODEX_PERMISSION_MODE = "approve-for-me";
+/** Fixed sandbox for the visible child; write work stays on the external provider. */
+const VISIBLE_CODEX_SANDBOX = "read-only";
+/**
+ * Select the latest user message's text blocks as the one-shot Codex task. The
+ * child's system prompt, tools, and prior DSH turns stay out of Codex; its own
+ * thread carries the conversation.
+ * @param options - assembled DSH model request.
+ * @returns the ordered text blocks for `turn/start`.
+ */
+function adapterTaskText(options) {
+	const messages = Array.isArray(options.messages) ? options.messages : [];
+	const user = [...messages].reverse().find((message) => message !== null && typeof message === "object" && message.role === "user");
+	const content = user?.content;
+	if (!Array.isArray(content)) throw new Error(`${CODEX_ERROR_PREFIX}the model request carries no user task text`);
+	const texts = content.filter((block) => block !== null && typeof block === "object" && block.type === "text" && typeof block.text === "string").map((block) => block.text);
+	if (texts.length === 0 || texts.every((text) => text.trim().length === 0)) throw new Error(`${CODEX_ERROR_PREFIX}the model request carries no user task text`);
+	return texts;
+}
+/**
+ * A terminal error finish with a safe diagnostic.
+ * @param message - diagnostic text.
+ * @param status - provider HTTP status, when known.
+ * @param code - DSH failure code.
+ * @returns the finish chunk.
+ */
+function adapterErrorFinish(message, status, code = "UNKNOWN") {
+	return {
+		type: "finish",
+		reason: {
+			kind: "error",
+			failure: {
+				message,
+				code,
+				...status === void 0 ? {} : { status }
+			}
+		}
+	};
+}
+/**
+ * A terminal aborted finish.
+ * @param message - diagnostic text.
+ * @returns the finish chunk.
+ */
+function adapterAbortedFinish(message) {
+	return {
+		type: "finish",
+		reason: {
+			kind: "aborted",
+			failure: {
+				message,
+				code: "ABORTED"
+			}
+		}
+	};
+}
+/**
+ * Compose the external provider's failure facts, login remedy, and unattended
+ * permission diagnostic for one adapter turn.
+ * @param facts - stage/category/status facts.
+ * @param executable - resolved CLI path for the login remedy.
+ * @param permission - unattended permission diagnostic, when observed.
+ * @returns the multi-line diagnostic.
+ */
+function adapterFailureDiagnostic(facts, executable, permission) {
+	const login = facts.httpStatus === 401 ? codexLoginHint(executable) : void 0;
+	return [
+		failureDiagnostic(facts),
+		...login === void 0 ? [] : [login],
+		...permission === void 0 ? [] : [permission]
+	].join("\n");
+}
+/**
+ * One DSH model request as one Codex app-server process: initialize, start or
+ * resume a persistent thread, run one turn, and settle the adapter stream.
+ * @param options - assembled DSH model request.
+ * @param spec - resolved CLI/config, fixed sandbox and permission mode, cwd, thread reuse, and spawn seam.
+ * @returns text, usage, and terminal finish chunks.
+ */
+async function* streamCodexAdapter(options, spec) {
+	const signal = options.signal;
+	let texts;
+	try {
+		texts = adapterTaskText(options);
+	} catch (error) {
+		yield adapterErrorFinish(thrown(error).message);
+		return;
+	}
+	if (signal?.aborted) {
+		yield adapterAbortedFinish("subagent-codex: the Codex turn was aborted before app-server startup");
+		return;
+	}
+	let codex;
+	try {
+		codex = await resolveCodexCli({
+			codexPath: spec.codexPath,
+			env: spec.env,
+			cwd: spec.cwd,
+			graceMs: spec.graceMs,
+			signal,
+			spawn: spec.spawn
+		});
+	} catch (error) {
+		if (signal?.aborted) yield adapterAbortedFinish("subagent-codex: the Codex turn was aborted before app-server startup");
+		else yield adapterErrorFinish(thrown(error).message);
+		return;
+	}
+	let child;
+	let shimCleanup = () => {};
+	try {
+		const plan = codexSpawnPlan(codex.path, codexAppServerArgs());
+		shimCleanup = plan.cleanup;
+		child = spec.spawn({
+			argv: plan.argv,
+			cwd: spec.cwd,
+			stdio: {
+				stdin: "pipe",
+				stdout: "pipe",
+				stderr: "pipe"
+			},
+			graceMs: spec.graceMs,
+			env: {
+				...spec.env,
+				...plan.env,
+				CODEX_HOME: void 0
+			}
+		});
+	} catch (error) {
+		shimCleanup();
+		yield adapterErrorFinish(`subagent-codex: could not start the Codex app-server: ${thrown(error).message}`);
+		return;
+	}
+	const wire = new CodexAppServerWire(child.stdout, child.stdin, spec.permissionMode, spec.model, spec.sandbox, spec.reasoningEffort);
+	const onStderr = (chunk) => {
+		const bytes = typeof chunk === "string" ? Buffer.from(chunk) : chunk;
+		try {
+			writeFileSync(process.stderr.fd, bytes);
+		} catch {}
+	};
+	child.stderr?.on("data", onStderr);
+	const processFailure = child.done.then((outcome) => {
+		throw new CodexRunFailure({
+			stage: "process",
+			category: "process",
+			outcome,
+			codexVersion: codex.version
+		});
+	}, (error) => {
+		throw new CodexRunFailure({
+			stage: "process",
+			category: "unknown",
+			codexVersion: codex.version
+		}, thrown(error));
+	});
+	processFailure.catch(() => {});
+	const runAbort = new AbortController();
+	const requestCancel = () => {
+		if (runAbort.signal.aborted) return;
+		runAbort.abort(/* @__PURE__ */ new Error("subagent-codex: the Codex turn was aborted"));
+		wire.interrupt();
+	};
+	const onAbort = () => {
+		requestCancel();
+	};
+	if (signal?.aborted) requestCancel();
+	else signal?.addEventListener("abort", onAbort, { once: true });
+	const publishedProcessFailure = processFailure.catch(async (error) => {
+		await new Promise((resolve) => {
+			setImmediate(resolve);
+		});
+		throw error;
+	});
+	publishedProcessFailure.catch(() => {});
+	let stage = "initialize";
+	try {
+		wire.start();
+		await Promise.race([wire.initialize(runAbort.signal), processFailure]);
+		stage = "thread-start";
+		if (spec.threadId === void 0) {
+			const threadId = await Promise.race([wire.startThread(spec.cwd, runAbort.signal, false), processFailure]);
+			spec.rememberThread?.(threadId);
+		} else await Promise.race([wire.resumeThread(spec.threadId, spec.cwd, runAbort.signal), processFailure]);
+		stage = "turn";
+		const terminal = await Promise.race([wire.runTurn(texts, runAbort.signal), publishedProcessFailure]);
+		const usage = wire.collectUsage();
+		const text = terminal.output.map((block) => block.text).join("");
+		if (text.length > 0) {
+			yield {
+				type: "block-start",
+				index: 0,
+				blockType: "text"
+			};
+			yield {
+				type: "text-delta",
+				index: 0,
+				text
+			};
+			yield {
+				type: "block-end",
+				index: 0,
+				block: {
+					type: "text",
+					text
+				}
+			};
+		}
+		if (usage !== void 0) yield {
+			type: "usage",
+			usage
+		};
+		yield {
+			type: "finish",
+			reason: { kind: terminal.stopReason === "max-tokens" ? "max-tokens" : "stop" }
+		};
+	} catch (error) {
+		const usage = wire.collectUsage();
+		if (signal?.aborted || runAbort.signal.aborted) {
+			if (usage !== void 0) yield {
+				type: "usage",
+				usage
+			};
+			yield adapterAbortedFinish("subagent-codex: the Codex turn was aborted");
+			return;
+		}
+		if (wire.collectTerminalStatus() === "interrupted") {
+			if (usage !== void 0) yield {
+				type: "usage",
+				usage
+			};
+			yield adapterAbortedFinish("subagent-codex: the Codex turn was interrupted");
+			return;
+		}
+		const facts = error instanceof CodexRunFailure ? {
+			...error.facts,
+			codexVersion: codex.version
+		} : {
+			...(wire.collectFailure() ?? {
+				stage,
+				category: "unknown"
+			}),
+			codexVersion: codex.version
+		};
+		if (usage !== void 0) yield {
+			type: "usage",
+			usage
+		};
+		yield adapterErrorFinish(adapterFailureDiagnostic(facts, codex.path, wire.collectDiagnostic()), facts.httpStatus, facts.httpStatus === 401 ? "INVALID_CREDENTIAL" : "UNKNOWN");
+	} finally {
+		signal?.removeEventListener("abort", onAbort);
+		child.stderr?.off("data", onStderr);
+		try {
+			await disposeCodexChild(wire, child, codex.version);
+		} catch {}
+		shimCleanup();
+	}
+}
 /**
  * Internal LLM route backed by the Codex CLI. It advertises no public model, so
  * the root Session picker and `/model` stay unchanged; the visible child pins
@@ -1703,6 +2022,8 @@ const CODEX_ZERO_RETRY_POLICY = resolveRetryPolicy({
 var CodexCliLlmAdapter = class extends LlmAdapter {
 	ctx;
 	config;
+	/** In-process thread ids by child Session; the child-keyed disk store replaces this in the follow-up slice. */
+	visibleThreads = new Map();
 	constructor(ctx, config) {
 		super();
 		this.ctx = ctx;
@@ -1729,8 +2050,24 @@ var CodexCliLlmAdapter = class extends LlmAdapter {
 			reasoning: { efforts: CODEX_REASONING_EFFORTS }
 		};
 	}
-	async *stream(_options) {
-		throw new Error(`${CODEX_ERROR_PREFIX}the codex-cli model stream is not implemented yet`);
+	async *stream(options) {
+		const sessionId = options.sessionId === void 0 ? void 0 : String(options.sessionId);
+		yield* streamCodexAdapter(options, {
+			// shortcut: host process cwd until the child Session cwd wiring lands; then resolve ctx.workingDirectory.get(childSession) for the store match.
+			cwd: process.cwd(),
+			sandbox: VISIBLE_CODEX_SANDBOX,
+			permissionMode: VISIBLE_CODEX_PERMISSION_MODE,
+			model: options.model === CODEX_DEFAULT_MODEL ? void 0 : options.model,
+			reasoningEffort: options.reasoningEffort === void 0 ? void 0 : String(options.reasoningEffort),
+			codexPath: this.config.codexPath,
+			env: this.config.env,
+			graceMs: this.config.disposeGraceMs,
+			threadId: sessionId === void 0 ? void 0 : this.visibleThreads.get(sessionId),
+			rememberThread: (threadId) => {
+				if (sessionId !== void 0) this.visibleThreads.set(sessionId, threadId);
+			},
+			spawn: (spawnSpec) => this.ctx.subprocess.spawn(spawnSpec)
+		});
 	}
 };
 //#endregion
