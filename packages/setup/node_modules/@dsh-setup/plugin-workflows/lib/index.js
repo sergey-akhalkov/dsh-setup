@@ -9099,7 +9099,9 @@ export function apply(ctx, config = {}) {
                 const closeLiveDigest = reviewScheduler?.digestFor(current.id);
                 const closeLiveScopeDigest = reviewScheduler?.scopeDigestFor(current.id);
                 const review = reviewOwned && reviewStep !== undefined && typeof current.context.name === 'string'
-                    ? await reviewCloseStatus(workspace, current.context.name, definition, reviewStep, current, reviewOpenRuns, reviewScheduler?.liveRunById(current.id) !== undefined, closeLiveDigest, closeLiveScopeDigest, closeExpectedDigest, dispatchFailure, siblingUnitRunId, siblingUnitRunId === undefined ? undefined : reviewScheduler?.digestFor(siblingUnitRunId), siblingUnitRunId === undefined
+                    ? await reviewCloseStatus(workspace, current.context.name, definition, reviewStep, current, reviewOpenRuns, reviewScheduler?.liveRunById(current.id) !== undefined, closeLiveDigest, closeLiveScopeDigest, closeExpectedDigest, dispatchFailure, siblingUnitRunId, siblingUnitRunId === undefined
+                        ? undefined
+                        : reviewScheduler?.digestFor(siblingUnitRunId), siblingUnitRunId === undefined
                         ? undefined
                         : reviewScheduler?.scopeDigestFor(siblingUnitRunId), reviewTimeoutMs())
                     : undefined;

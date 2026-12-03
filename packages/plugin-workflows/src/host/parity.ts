@@ -1782,7 +1782,10 @@ export function checkpointCloseIssue(input: {
     const decisions = persistedDecisions(record)
     // One recorded answer covers only the questions it actually answered: an
     // `answered` entry for the ask call does not settle its siblings.
-    const answersDecision = (reply: { askCallId: string; questionIds?: readonly string[] }): boolean => {
+    const answersDecision = (reply: {
+      askCallId: string
+      questionIds?: readonly string[]
+    }): boolean => {
       const answered = reply.questionIds ?? []
       if (answered.length === 0) {
         return decisions.some(

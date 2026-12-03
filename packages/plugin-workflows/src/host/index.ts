@@ -10843,7 +10843,9 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
                   closeExpectedDigest,
                   dispatchFailure,
                   siblingUnitRunId,
-                  siblingUnitRunId === undefined ? undefined : reviewScheduler?.digestFor(siblingUnitRunId),
+                  siblingUnitRunId === undefined
+                    ? undefined
+                    : reviewScheduler?.digestFor(siblingUnitRunId),
                   siblingUnitRunId === undefined
                     ? undefined
                     : reviewScheduler?.scopeDigestFor(siblingUnitRunId),
@@ -11030,9 +11032,7 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
                     (entry) => entry.id === liveUnit.definition.id,
                   )
                   if (liveDefinition === undefined) return false
-                  const liveStep = liveDefinition.steps.find(
-                    (entry) => entry.executor === 'review',
-                  )
+                  const liveStep = liveDefinition.steps.find((entry) => entry.executor === 'review')
                   if (liveStep === undefined) return false
                   return (
                     reviewStoreOf(liveDefinition, liveStep) ===
