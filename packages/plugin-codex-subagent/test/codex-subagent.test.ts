@@ -2514,6 +2514,28 @@ describe('codex_subagent tool', () => {
     ).rejects.toThrow(/calling agent/u)
     expect(activations).toHaveLength(0)
   })
+
+  it('documents the native child, its route, metrics, and the write path', async () => {
+    const { tool } = await subagentTool()
+    const description = tool.description ?? ''
+
+    expect(description).toMatch(/native local child/u)
+    expect(description).toMatch(/`codex-cli`/u)
+    expect(description).toMatch(/codex-default/u)
+    expect(description).toMatch(/running\/completed\/failed status/u)
+    expect(description).toMatch(/active-turn duration/u)
+    expect(description).toMatch(/token usage when Codex reports it/u)
+    expect(description).toMatch(/openable text transcript/u)
+    expect(description).toMatch(/send_message/u)
+    expect(description).toMatch(/Stop/u)
+    expect(description).toMatch(/shuts the child down/u)
+    expect(description).toMatch(/read-only sandbox/u)
+    expect(description).toMatch(/codex-subagent-write/u)
+    expect(description).toMatch(/isolated worktree/u)
+    expect(description).not.toMatch(/external entry/u)
+    expect(description).not.toMatch(/no follow-up/iu)
+    expect(description).not.toMatch(/patch rule/iu)
+  })
 })
 
 describe('package provenance and bundled Codex', () => {
@@ -2574,6 +2596,9 @@ describe('package provenance and bundled Codex', () => {
     }
     expect(locale.meta?.title).toBeTruthy()
     expect(locale.meta?.description).toMatch(/codex/iu)
+    expect(locale.meta?.description).toMatch(/native local child/iu)
+    expect(locale.meta?.description).toMatch(/codex-cli/u)
+    expect(locale.meta?.description).toMatch(/text transcript/u)
     expect(statSync(join(packageDir, 'icon.svg')).size).toBeGreaterThan(100)
   })
 })

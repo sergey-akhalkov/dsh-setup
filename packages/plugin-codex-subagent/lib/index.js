@@ -2193,7 +2193,7 @@ function codexStatusTool(ctx, config) {
 function codexSubagentTool(ctx, config) {
 	return defineTool({
 		name: "codex_subagent",
-		description: "Start a visible Codex subagent on the read-only `codex-subagent` provider: the run is cataloged as an external entry in this Session's subagent list, and its answer arrives later as a settlement notice that starts a new turn. Use it only when the user explicitly asks for a Codex delegation; it accepts no follow-up messages. Write work stays on the `delegate` patch rule.",
+		description: "Start a visible Codex subagent as a native local child on the internal `codex-cli` route: the run is cataloged in this Session's subagent list as a continuable local entry with running/completed/failed status, active-turn duration, token usage when Codex reports it, and an openable text transcript of Codex's answers, commands, and file changes. The tool returns the child name immediately; the final answer arrives later as the native settlement notice that starts a new turn. Use `send_message` to steer it while running or continue its conversation after it finishes, and Stop from its catalog row shuts the child down and ends its active Codex turn. With no row model or effort it uses `codex-default`, the user's Codex configuration. Codex runs in its read-only sandbox under its own approvals and ignores the DSH prompt and tools; write work stays on the external `codex-subagent-write` provider in an isolated worktree.",
 		parameters: {
 			prompt: {
 				type: "string",
