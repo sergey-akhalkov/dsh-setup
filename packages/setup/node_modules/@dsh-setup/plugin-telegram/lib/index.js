@@ -274,6 +274,7 @@ export function apply(ctx, config = {}) {
         config: {
             ownerId: resolvedConfig.ownerId,
             chatId: resolvedConfig.chatId,
+            instanceId: resolvedConfig.instanceId,
             pollTimeoutSec: resolvedConfig.pollTimeoutSec,
             maxTextChars: resolvedConfig.maxTextChars,
         },

@@ -31,8 +31,8 @@ function numericId(value) {
 }
 /**
  * Resolve the row configuration. The bridge is inert and makes no Telegram
- * request without a token, owner id, and chat id; a missing value is reported
- * as one informational line by the caller.
+ * request without a token, owner id, chat id, and instance id; a missing value
+ * is reported as one informational line by the caller.
  */
 export function resolveConfig(config) {
     const value = config ?? {};
@@ -47,12 +47,19 @@ export function resolveConfig(config) {
     const chatId = numericId(value.chatId);
     if (chatId === undefined)
         return { kind: 'inert', reason: 'chatId is not configured' };
+    const instanceId = typeof value.instanceId === 'string' ? value.instanceId.trim() : '';
+    if (instanceId === '')
+        return { kind: 'inert', reason: 'instanceId is not configured' };
+    if (!/^[A-Za-z0-9._-]{1,64}$/.test(instanceId)) {
+        return { kind: 'inert', reason: 'instanceId must be 1-64 letters, digits, ".", "_", or "-"' };
+    }
     return {
         kind: 'active',
         config: {
             token,
             ownerId,
             chatId,
+            instanceId,
             pollTimeoutSec: Math.min(60, positiveInteger(value.pollTimeoutSec, DEFAULT_CONFIG.pollTimeoutSec)),
             debounceMs: nonNegativeInteger(value.debounceMs, DEFAULT_CONFIG.debounceMs),
             maxTextChars: Math.min(4096, positiveInteger(value.maxTextChars, DEFAULT_CONFIG.maxTextChars)),

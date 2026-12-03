@@ -10,6 +10,8 @@ export interface Config {
     ownerId?: number;
     /** Numeric id of the private forum group, negative for supergroups. */
     chatId?: number;
+    /** Machine-local binding id: 1-64 letters, digits, `.`, `_`, or `-`. */
+    instanceId?: string;
     /** `getUpdates` long-poll timeout in seconds (default 30). */
     pollTimeoutSec?: number;
     /** Quiet window before a typed prompt is admitted (default 400 ms). */
@@ -26,6 +28,7 @@ export interface ResolvedConfig {
     readonly token: string;
     readonly ownerId: number;
     readonly chatId: number;
+    readonly instanceId: string;
     readonly pollTimeoutSec: number;
     readonly debounceMs: number;
     readonly maxTextChars: number;
@@ -52,8 +55,8 @@ export type ConfigState = {
 };
 /**
  * Resolve the row configuration. The bridge is inert and makes no Telegram
- * request without a token, owner id, and chat id; a missing value is reported
- * as one informational line by the caller.
+ * request without a token, owner id, chat id, and instance id; a missing value
+ * is reported as one informational line by the caller.
  */
 export declare function resolveConfig(config: Config | undefined): ConfigState;
 /** Resolve the machine-local state path: the file lives inside the Harness home. */

@@ -41,6 +41,7 @@ export interface BridgeOptions {
     readonly config: {
         readonly ownerId: number;
         readonly chatId: number;
+        readonly instanceId: string;
         readonly pollTimeoutSec: number;
         readonly maxTextChars: number;
     };
