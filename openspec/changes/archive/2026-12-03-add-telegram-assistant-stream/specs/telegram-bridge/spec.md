@@ -558,6 +558,11 @@ error MUST produce one message.
 - **WHEN** the final text exceeds the configured cap
 - **THEN** it is sent as ordered cap-bounded parts with no trim marker
 
+#### Scenario: Oversized text is trimmed
+
+- **WHEN** a single-message edit, approval, question, or notice exceeds the configured cap and cannot be split
+- **THEN** it is trimmed and marked
+
 #### Scenario: Delivered final text is not repeated
 
 - **WHEN** a root session streams its final assistant text and then completes the turn
