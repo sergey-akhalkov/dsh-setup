@@ -11,7 +11,7 @@ import {
   writeFileSync,
 } from 'node:fs'
 import { homedir } from 'node:os'
-import { isAbsolute, join, relative, resolve, sep } from 'node:path'
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { parse } from 'yaml'
 import { resolveDshCli } from './lib/cli.ts'
 import {
@@ -21,11 +21,13 @@ import {
   checkSetupRows,
   DOGFOOD_PROFILE,
   type DogfoodProfileManifest,
+  legacyBundles,
   PROFILE_COPY_FILES,
   patchExplicitDisabled,
   patchRowIds,
   RETIRED_ADAPTER_ROWS,
   readBundles,
+  retainedArchivePaths,
   SETUP_BUNDLE,
 } from './lib/dogfood.ts'
 import { parseDefaults } from './lib/generate.ts'
@@ -181,6 +183,17 @@ function main(): number {
       `the '${ownerProfile}' profile was not found at ${ownerManifestPath}; start DeepSeek Harness once so the profile exists, then rerun`,
     )
   }
+  const ownerManifest = readJson<DogfoodProfileManifest>(ownerManifestPath)
+  // The installer refuses a legacy profile; the dogfood copy must do the same
+  // before it composes or installs, and it never removes or migrates anything.
+  const legacy = legacyBundles(ownerManifest)
+  if (legacy.length > 0) {
+    console.error(`dogfood: refusing the legacy '${ownerProfile}' profile: ${legacy.join(', ')}`)
+    console.error(
+      'dogfood: the installer does not migrate the legacy identity. Rehearse the copy-only migration in docs/install.md on a throwaway copy: remove the legacy bundles there, then rerun the installer. The copied and live profile files are left unchanged.',
+    )
+    return 1
+  }
 
   const pwsh = process.env.PWSH ?? 'pwsh'
   const tmpRoot = join(rootDir, '.tmp')
@@ -203,7 +216,6 @@ function main(): number {
     patch: hashFile(ownerPatchPath),
     cordis: hashFile(ownerCordisPath),
   }
-  const ownerManifest = readJson<DogfoodProfileManifest>(ownerManifestPath)
   const ownerBundles = readBundles(ownerManifest)
   const ownerPatchText = existsSync(ownerPatchPath) ? readFileSync(ownerPatchPath, 'utf8') : ''
   const ownerIds = patchRowIds(ownerPatchText)
@@ -229,6 +241,22 @@ function main(): number {
     console.warn(
       `dogfood: the owner profile has no cordis.patch.yml; the copy starts with an empty patch`,
     )
+  }
+
+  // A packed installation records a profile-relative retained archive; copy it
+  // to the same path before the baseline composition so a cold package store
+  // can resolve the copied manifest.
+  for (const relativePath of retainedArchivePaths(ownerManifest)) {
+    const source = resolve(ownerDir, relativePath)
+    if (!isInside(ownerDir, source)) {
+      throw new Error(`the retained archive ${relativePath} points outside the owner profile`)
+    }
+    if (!existsSync(source)) {
+      throw new Error(`the retained archive ${relativePath} referenced by the profile is missing`)
+    }
+    const target = join(profileDir, relativePath)
+    mkdirSync(dirname(target), { recursive: true })
+    copyFileSync(source, target)
   }
 
   const env: NodeJS.ProcessEnv = {
@@ -307,7 +335,7 @@ function main(): number {
     if (failures.length > 0) throw new Error(failures.join('; '))
 
     step('the installer backed up the profile files before changing them', () => {
-      const backupDir = join(home, '.dsh-setup-backups')
+      const backupDir = join(home, '.dsh-studio-backups')
       if (!existsSync(backupDir)) throw new Error('the backup directory is missing')
       const backups = readdirSync(backupDir)
       const sources = [

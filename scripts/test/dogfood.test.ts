@@ -7,10 +7,12 @@ import {
   checkSetupDefaults,
   checkSetupRows,
   dumpEntryBlock,
+  legacyBundles,
   patchExplicitDisabled,
   patchRowIds,
   RETIRED_ADAPTER_ROWS,
   readBundles,
+  retainedArchivePaths,
 } from '../lib/dogfood.ts'
 import { rootDir } from '../lib/workspace.ts'
 
@@ -181,6 +183,71 @@ describe('checkOwnerRowsPreserved retired adapter rows', () => {
       checkOwnerRowsPreserved(['ui-theme'], DUMP, '', undefined, RETIRED_ADAPTER_ROWS),
     ).toEqual(['owner row "ui-theme" disappeared after installation'])
   })
+
+  it('accepts the orphaned delegation row but still fails for an active missing row', () => {
+    const delegation = '- id: dsh-setup-delegation-rules\n  config:\n    reviewers: {}\n'
+    expect(
+      checkOwnerRowsPreserved(
+        ['dsh-setup-delegation-rules'],
+        delegation,
+        '',
+        undefined,
+        RETIRED_ADAPTER_ROWS,
+      ),
+    ).toEqual([])
+    expect(
+      checkOwnerRowsPreserved(['ui-theme'], DUMP, '', undefined, RETIRED_ADAPTER_ROWS),
+    ).toEqual(['owner row "ui-theme" disappeared after installation'])
+  })
+})
+
+describe('legacyBundles', () => {
+  it('detects the legacy setup and standalone plugin as dependencies or selections', () => {
+    expect(
+      legacyBundles({
+        dependencies: { '@dsh-setup/setup': 'stub', '@dsh-setup/plugin-ponytail': 'stub' },
+        dsh: { profile: { bundles: ['@dsh-setup/plugin-rtk'] } },
+      }),
+    ).toEqual(['@dsh-setup/plugin-ponytail', '@dsh-setup/plugin-rtk', '@dsh-setup/setup'])
+  })
+
+  it('accepts the current identity alone and a retired row id', () => {
+    expect(
+      legacyBundles({
+        dependencies: { '@dsh-studio/setup': 'stub' },
+        dsh: { profile: { bundles: ['@dsh-studio/setup'] } },
+      }),
+    ).toEqual([])
+  })
+})
+
+describe('retainedArchivePaths', () => {
+  it('returns profile-local retained archives as relative paths', () => {
+    expect(
+      retainedArchivePaths({
+        dependencies: {
+          '@dsh-studio/setup': 'file:.dsh-studio-archives/setup-2.0.0-abc123.tgz',
+          other: 'file:./.dsh-studio-archives/other-1.0.0-def456.tar.gz',
+        },
+      }),
+    ).toEqual([
+      '.dsh-studio-archives/setup-2.0.0-abc123.tgz',
+      '.dsh-studio-archives/other-1.0.0-def456.tar.gz',
+    ])
+  })
+
+  it('ignores absolute, escaping, and unrelated file specs', () => {
+    expect(
+      retainedArchivePaths({
+        dependencies: {
+          absolute: 'file:/var/lib/setup.tgz',
+          escaping: 'file:../outside/setup.tgz',
+          plain: 'file:./vendor/setup.tgz',
+          registry: '2.0.0',
+        },
+      }),
+    ).toEqual([])
+  })
 })
 
 describe('patchExplicitDisabled', () => {
@@ -319,7 +386,7 @@ describe('checkSetupRows', () => {
 describe('checkBundleSelection', () => {
   const before = ['@deepseek-ai/dsh-base', '@deepseek-ai/dsh-web-app']
   const installBundles = ['@deepseek-ai/dsh-experimental-terminal-bundle']
-  const after = [...before, '@deepseek-ai/dsh-experimental-terminal-bundle', '@dsh-setup/setup']
+  const after = [...before, '@deepseek-ai/dsh-experimental-terminal-bundle', '@dsh-studio/setup']
 
   it('accepts the installer append-only selection', () => {
     expect(checkBundleSelection(before, after, installBundles)).toEqual([])
@@ -328,27 +395,27 @@ describe('checkBundleSelection', () => {
   it('accepts moving an existing setup bundle last without reordering the owner bundles', () => {
     const owner = [
       '@deepseek-ai/dsh-base',
-      '@dsh-setup/setup',
+      '@dsh-studio/setup',
       '@deepseek-ai/dsh-experimental-inspector-profile',
     ]
     const selected = [
       '@deepseek-ai/dsh-base',
       '@deepseek-ai/dsh-experimental-inspector-profile',
-      '@dsh-setup/setup',
+      '@dsh-studio/setup',
     ]
     expect(checkBundleSelection(owner, selected, [])).toEqual([])
   })
 
   it('reports removed or reordered bundles', () => {
     expect(
-      checkBundleSelection(before, ['@deepseek-ai/dsh-web-app', '@dsh-setup/setup'], []),
+      checkBundleSelection(before, ['@deepseek-ai/dsh-web-app', '@dsh-studio/setup'], []),
     ).toContain('bundle "@deepseek-ai/dsh-base" was removed or reordered')
   })
 
   it('reports a setup bundle that is not last', () => {
     const selection = [
       ...before,
-      '@dsh-setup/setup',
+      '@dsh-studio/setup',
       '@deepseek-ai/dsh-experimental-terminal-bundle',
     ]
     expect(checkBundleSelection(before, selection, installBundles)).toContain(
@@ -359,7 +426,7 @@ describe('checkBundleSelection', () => {
   it('reports duplicate and missing installer bundles', () => {
     const problems = checkBundleSelection(
       before,
-      [...before, '@dsh-setup/setup', '@dsh-setup/setup'],
+      [...before, '@dsh-studio/setup', '@dsh-studio/setup'],
       installBundles,
     )
     expect(problems).toContain('the setup bundle is selected 2 time(s)')

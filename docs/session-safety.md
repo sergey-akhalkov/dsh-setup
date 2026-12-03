@@ -72,7 +72,7 @@ robocopy "$env:USERPROFILE\.dsh\storages" (Join-Path $backup 'storages') /E /COP
 robocopy "$env:USERPROFILE\.dsh\profiles" (Join-Path $backup 'profiles') /E /COPY:DAT /DCOPY:T /R:1 /W:1
 ```
 
-- Keep `AGENTS.md`, `.credentials.yaml`, and `.dsh-setup-backups/` in the same backup when the
+- Keep `AGENTS.md`, `.credentials.yaml`, and `.dsh-studio-backups/` in the same backup when the
   profile matters.
 - A backup is complete only when the session-directory count and the `session_projcache` file count
   match the source (a robocopy exit code below 8 is success; keep the log).
