@@ -9644,7 +9644,15 @@ export function apply(ctx: Context, config?: Config): void {
   function restoreConsumed(agent: Agent, state: AgentState): void {
     const workspace = stateWorkspaceFor(ctx, agent)
     const sessionId = agent.session.id
-    const consumed = readConsumed(workspace, sessionId)
+    // A record that exists but cannot be read is never a zero-counter record: a
+    // transient failure plus a later OK read must not refill an exhausted budget.
+    const status = stateRecordStatus(consumedPath(workspace, sessionId))
+    const consumed = status === 'missing' ? undefined : readConsumed(workspace, sessionId)
+    if (status === 'invalid' || (status === 'ok' && consumed === undefined)) {
+      state.restartHold = true
+      appendStatus(workspace, sessionId, 'withholding', 'the consumed resume record is unreadable')
+      return
+    }
     // The durable counters load even when another safety record is invalid: a
     // withheld resume must never refill an exhausted budget.
     state.resumes = consumed?.resumes ?? 0
@@ -10351,6 +10359,28 @@ export function apply(ctx: Context, config?: Config): void {
     return readKnownClear(workspace, sessionId) === undefined
   }
 
+  /**
+   * Withhold on a safety record that exists but cannot be read: name it in the
+   * durable fault and drop known-clear so no restart reads the session as safe.
+   * A readable kill switch is never overwritten.
+   */
+  function withholdUnreadableRecord(
+    agent: Agent,
+    goal: GoalView,
+    workspace: string,
+    invalid: string,
+  ): void {
+    const sessionId = agent.session.id
+    if (readWithholding(workspace, sessionId) === undefined) {
+      writeWithholding(workspace, sessionId, 'fault', `the ${invalid} record is unreadable`, {
+        goalId: goal.id,
+        revision: goal.revision,
+      })
+    }
+    invalidateKnownClear(workspace, sessionId)
+    appendStatus(workspace, sessionId, 'withholding', `unreadable ${invalid} record`)
+  }
+
   function restartAllowsResume(agent: Agent, state: AgentState, goal: GoalView): boolean {
     const workspace = stateWorkspaceFor(ctx, agent)
     const sessionId = agent.session.id
@@ -10358,15 +10388,7 @@ export function apply(ctx: Context, config?: Config): void {
     // the most dangerous boot state instead of treating the file as absent.
     const invalid = invalidStateRecord(workspace, sessionId)
     if (invalid !== undefined) {
-      // Another safety record being corrupt does not erase a valid kill switch.
-      if (readWithholding(workspace, sessionId) === undefined) {
-        writeWithholding(workspace, sessionId, 'fault', `the ${invalid} record is unreadable`, {
-          goalId: goal.id,
-          revision: goal.revision,
-        })
-      }
-      invalidateKnownClear(workspace, sessionId)
-      appendStatus(workspace, sessionId, 'withholding', `unreadable ${invalid} record`)
+      withholdUnreadableRecord(agent, goal, workspace, invalid)
       return false
     }
     const claim = readRecoveryClaim(workspace, sessionId)
@@ -10972,6 +10994,21 @@ export function apply(ctx: Context, config?: Config): void {
     if (goal === undefined || goal.phase !== 'active') return
     const workspace = stateWorkspaceFor(ctx, agent)
     const sessionId = agent.session.id
+    // A safety record that exists but cannot be read is not an absent veto: a
+    // failed done-plan, claim, or counter read must withhold, never resume past it.
+    const invalid = invalidStateRecord(workspace, sessionId)
+    if (invalid !== undefined) {
+      withholdUnreadableRecord(agent, goal, workspace, invalid)
+      terminate(
+        agent,
+        state,
+        goal,
+        cause,
+        `the ${invalid} record is unreadable, so the recovery cannot verify its vetoes`,
+        'review the goal and resume with /goal resume',
+      )
+      return
+    }
     // A user Stop owns this turn; it also releases any crash-window claim.
     if (readStopMarker(workspace, sessionId) !== undefined) {
       removeStateRecord(recoveryClaimPath(workspace, sessionId))
@@ -11644,6 +11681,8 @@ export function apply(ctx: Context, config?: Config): void {
     expected: 'active' | 'blocked',
     cause: StopCause,
   ): { goal: GoalView; from: number; used: number; extended: number } | undefined {
+    // A held session may not charge a counter it could not read at restore.
+    if (state.restartHold) return undefined
     const from = goal.maxGoalRounds
     let current = goal
     let used = state.extensions.get(goal.id) ?? 0
@@ -11849,7 +11888,28 @@ export function apply(ctx: Context, config?: Config): void {
   function roundLimitClaimAllows(agent: Agent, state: AgentState, goal: GoalView): boolean {
     const workspace = stateWorkspaceFor(ctx, agent)
     const sessionId = agent.session.id
-    const claim = readRecoveryClaim(workspace, sessionId)
+    const claimPath = recoveryClaimPath(workspace, sessionId)
+    const status = stateRecordStatus(claimPath)
+    const claim = status === 'missing' ? undefined : readRecoveryClaim(workspace, sessionId)
+    // An unreadable claim is not an absent claim: never extend past it.
+    if (status === 'invalid' || (status === 'ok' && claim === undefined)) {
+      withholdUnreadableRecord(agent, goal, workspace, 'recovery claim')
+      appendStatus(
+        workspace,
+        sessionId,
+        'withholding',
+        'the round cap was not extended because the recovery claim could not be read',
+      )
+      terminate(
+        agent,
+        state,
+        goal,
+        'restart',
+        'an interrupted compaction recovery could not be read after the restart',
+        'review the goal and resume with /goal resume',
+      )
+      return false
+    }
     if (claim === undefined) return true
     const committed =
       claim.goalId === goal.id &&
@@ -11943,7 +12003,24 @@ export function apply(ctx: Context, config?: Config): void {
     if (state.pendingAskHolds.size > 0) return
     if (restart && goal.activation === 'armed') {
       const workspace = stateWorkspaceFor(ctx, agent)
-      const claim = readRecoveryClaim(workspace, agent.session.id)
+      const sessionId = agent.session.id
+      const claimPath = recoveryClaimPath(workspace, sessionId)
+      const status = stateRecordStatus(claimPath)
+      const claim = status === 'missing' ? undefined : readRecoveryClaim(workspace, sessionId)
+      // An unreadable claim is not an absent claim: block before the driver can
+      // re-arm the goal past an unverified recovery.
+      if (status === 'invalid' || (status === 'ok' && claim === undefined)) {
+        withholdUnreadableRecord(agent, goal, workspace, 'recovery claim')
+        terminate(
+          agent,
+          state,
+          goal,
+          'restart',
+          'an interrupted compaction recovery could not be read after the restart',
+          'review the goal and resume with /goal resume',
+        )
+        return
+      }
       if (claim !== undefined) {
         // An armed goal with an open claim means a compaction recovery was
         // interrupted before its resume; settle it or block visibly.
@@ -11951,18 +12028,13 @@ export function apply(ctx: Context, config?: Config): void {
           claim.goalId === goal.id &&
           claim.phase === 'compacted' &&
           resumeEventCommitted(agent, goal.id, claim.revision)
-        removeStateRecord(recoveryClaimPath(workspace, agent.session.id))
+        removeStateRecord(claimPath)
         if (committed) {
-          appendStatus(
-            workspace,
-            agent.session.id,
-            'recovery',
-            'the claimed resume already committed',
-          )
+          appendStatus(workspace, sessionId, 'recovery', 'the claimed resume already committed')
         } else {
           writeWithholding(
             workspace,
-            agent.session.id,
+            sessionId,
             'fault',
             'an interrupted compaction recovery could not be verified after the restart',
             { goalId: goal.id, revision: goal.revision },
