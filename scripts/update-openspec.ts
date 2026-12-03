@@ -52,7 +52,7 @@ const REGISTRY_URL = `https://registry.npmjs.org/${OPENSPEC_PACKAGE.replace('/',
 const RAW_URL = 'https://raw.githubusercontent.com/Fission-AI/OpenSpec'
 const REQUEST_TIMEOUT_MS = 30_000
 const GENERATE_TIMEOUT_MS = 300_000
-const USER_AGENT = 'dsh-setup-openspec-updater'
+const USER_AGENT = 'dsh-studio-openspec-updater'
 const COMMIT_PATTERN = /^[0-9a-f]{40}$/
 
 interface CliOptions {

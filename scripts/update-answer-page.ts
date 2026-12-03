@@ -18,7 +18,7 @@ import { rootDir } from './lib/workspace.ts'
 
 const PACKAGE_DIR = join(rootDir, 'packages', 'plugin-answer-page')
 const REQUEST_TIMEOUT_MS = 60_000
-const USER_AGENT = 'dsh-setup-answer-page-updater'
+const USER_AGENT = 'dsh-studio-answer-page-updater'
 const COMMIT_PATTERN = /^[0-9a-f]{40}$/
 const REPOSITORY_PATTERN = /^https:\/\/github\.com\/([A-Za-z0-9._-]+)\/([A-Za-z0-9._-]+)$/u
 const VERSION_PATTERN = /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:-[0-9A-Za-z.-]+)?$/

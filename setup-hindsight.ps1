@@ -1,7 +1,7 @@
 #Requires -Version 5.1
 <#
 .SYNOPSIS
-  Run the local Hindsight provisioning phase of the dsh-setup installer.
+  Run the local Hindsight provisioning phase of the dsh-studio installer.
 
 .DESCRIPTION
   Hindsight provisioning now lives in install.ps1 as a second phase. This entry
@@ -14,7 +14,7 @@
   unchanged.
 
 .EXAMPLE
-  irm https://raw.githubusercontent.com/sergey-akhalkov/dsh-setup/main/setup-hindsight.ps1 | iex
+  irm https://raw.githubusercontent.com/sergey-akhalkov/dsh-studio/main/setup-hindsight.ps1 | iex
 
 .EXAMPLE
   pwsh -NoProfile -File setup-hindsight.ps1 -DryRun
@@ -44,6 +44,6 @@ if ($sibling -and (Test-Path -LiteralPath $sibling -PathType Leaf)) {
   return
 }
 
-$installerUrl = 'https://raw.githubusercontent.com/sergey-akhalkov/dsh-setup/main/install.ps1'
+$installerUrl = 'https://raw.githubusercontent.com/sergey-akhalkov/dsh-studio/main/install.ps1'
 $source = Invoke-RestMethod -Uri $installerUrl -TimeoutSec 60
 & ([scriptblock]::Create([string]$source)) -HindsightOnly @PSBoundParameters

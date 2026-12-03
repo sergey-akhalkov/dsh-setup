@@ -30,7 +30,7 @@ import {
 } from './lib/workspace.ts'
 
 /** Market title shown in the Discover tab. */
-const MARKET_TITLE = 'dsh-setup'
+const MARKET_TITLE = 'dsh-studio'
 
 interface LocaleMetaFile {
   meta?: { title?: string; description?: string }
