@@ -1,6 +1,6 @@
 {
   "name": "@dsh-studio/plugin-settings",
-  "version": "1.1.0",
+  "version": "2.0.0",
   "description": "DSH setup settings page: one Settings section that lists setup-owned rows, edits their live configuration with a value reset, and exports or applies the portable visible values",
   "license": "MIT",
   "icon": "./icon.svg",

@@ -1,6 +1,6 @@
 {
   "name": "@dsh-studio/plugin-issue-triage",
-  "version": "1.1.0",
+  "version": "2.0.0",
   "description": "Opt-in issue triage: turns open GitHub issues into evidence-backed verdicts, closes duplicates and already-fixed issues with a comment, clusters the valid ones into at most three change drafts, and reports one summary table",
   "license": "MIT",
   "icon": "./icon.svg",

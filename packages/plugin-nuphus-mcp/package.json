@@ -1,6 +1,6 @@
 {
   "name": "@dsh-studio/plugin-nuphus-mcp",
-  "version": "1.1.0",
+  "version": "2.0.0",
   "description": "Nuphus MCP guidance: the nuphus-discipline skill for desktop automation (screen, windows, mouse and keyboard, Chrome); the setup configures nuphus-mcp through the lazy MCP row (mcp_tools/mcp_call), not a static adapter row",
   "license": "MIT",
   "icon": "./icon.svg",
