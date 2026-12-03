@@ -133,3 +133,5 @@ Lane note: a second tagged section-5 lane runs the gate on the current tree; its
 Round note: the parent rate-limit requirement and the assistant-stream plan now agree on ordered parts; the parked backlog is unchanged.
 
 Close note: the section-2 round is live on the current tree; the backlog and issue 37 stay the single source of truth.
+
+Campaign state: nine changes are finalized in this batch; this change owns the remaining state-machine work, and the Telegram section-13 lane continues independently per the one-change-at-a-time rule of the goal.
