@@ -1,0 +1,293 @@
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { describe, expect, it, vi } from 'vitest'
+import { goalContinuityStateDirectory } from '../lib/index.js'
+import {
+  countCalls,
+  createHarness,
+  directMessage,
+  type FakeGoal,
+  type Harness,
+  type HarnessOptions,
+  lateAnswer,
+} from './harness.js'
+
+/**
+ * The restartHold lifecycle: a failed counter write is its own hold. It survives
+ * user events, and only a later idle retry that lands the write releases it.
+ */
+
+const GOAL_ID = 'goal-counter-hold'
+const WATCHDOG = { watchdogSeconds: 5, watchdogGraceSeconds: 0 } as const
+
+interface CounterFailure {
+  readonly harness: Harness
+  readonly directory: string
+  readonly consumed: string
+}
+
+interface FailureOptions {
+  readonly compaction?: NonNullable<HarnessOptions['compaction']>
+  /** Journal fields to override (defaults to one paid resume at revision 1). */
+  readonly operation?: Record<string, unknown>
+  readonly initialGoal?: Partial<FakeGoal>
+}
+
+/** Block only the counter rewrite: reads keep working so restoreConsumed reconciles. */
+function blockCounterWrite(directory: string, consumed: string): void {
+  // Windows refuses the rename over a read-only target; POSIX refuses the temp
+  // write inside a read-only directory while reads still succeed.
+  if (process.platform === 'win32') chmodSync(consumed, 0o444)
+  else chmodSync(directory, 0o555)
+}
+
+function allowCounterWrites(failure: CounterFailure): void {
+  if (process.platform === 'win32') chmodSync(failure.consumed, 0o666)
+  else chmodSync(failure.directory, 0o755)
+}
+
+/** A restored disarmed goal whose paid resume journal cannot be reconciled onto disk. */
+function failedCounterWrite(options: FailureOptions = {}): CounterFailure {
+  const workspace = mkdtempSync(join(tmpdir(), 'dsh-goal-counter-hold-'))
+  const sessionId = 'session-counter-hold'
+  const directory = goalContinuityStateDirectory(workspace, sessionId)
+  mkdirSync(directory, { recursive: true })
+  const write = (name: string, value: unknown): void => {
+    writeFileSync(join(directory, name), `${JSON.stringify(value)}\n`, 'utf8')
+  }
+  write('known-clear.json', { version: 1, at: 'seeded' })
+  write('consumed.json', { version: 1, resumes: 0, extensions: {} })
+  write('operation.json', {
+    version: 1,
+    kind: 'resume',
+    goalId: GOAL_ID,
+    revision: 1,
+    resumes: 1,
+    extensions: {},
+    ...options.operation,
+  })
+  const consumed = join(directory, 'consumed.json')
+  blockCounterWrite(directory, consumed)
+  const harness = createHarness({
+    workspace,
+    sessionId,
+    restart: true,
+    config: { maxSessionResumes: 1, ...WATCHDOG },
+    ...(options.compaction === undefined ? {} : { compaction: options.compaction }),
+    initialGoal: {
+      id: GOAL_ID,
+      revision: 1,
+      activation: 'disarmed',
+      roundsStarted: 2,
+      ...options.initialGoal,
+    },
+  })
+  return { harness, directory, consumed }
+}
+
+function readRecord(path: string): Record<string, unknown> {
+  return JSON.parse(readFileSync(path, 'utf8')) as Record<string, unknown>
+}
+
+function exists(path: string): boolean {
+  try {
+    readFileSync(path)
+    return true
+  } catch {
+    return false
+  }
+}
+
+describe('restart hold lifecycle', () => {
+  it('keeps a failed counter write held across a question reply and a direct message', async () => {
+    vi.useFakeTimers()
+    const failure = failedCounterWrite()
+    try {
+      await failure.harness.flush()
+      await vi.advanceTimersByTimeAsync(6_000)
+      expect(countCalls(failure.harness, 'resume')).toBe(0)
+
+      // Neither a question reply nor a direct message may release this hold.
+      lateAnswer(failure.harness, 'call-unrelated', 'keep going')
+      directMessage(failure.harness)
+      await vi.advanceTimersByTimeAsync(6_000)
+      await failure.harness.flush()
+
+      expect(countCalls(failure.harness, 'resume')).toBe(0)
+      expect(readRecord(failure.consumed)).toMatchObject({ resumes: 0 })
+      expect(exists(join(failure.directory, 'operation.json'))).toBe(true)
+    } finally {
+      allowCounterWrites(failure)
+      vi.useRealTimers()
+    }
+  })
+
+  it('retries the counter write on a later idle and resumes exactly once', async () => {
+    vi.useFakeTimers()
+    const failure = failedCounterWrite()
+    try {
+      await failure.harness.flush()
+      await vi.advanceTimersByTimeAsync(6_000)
+      expect(countCalls(failure.harness, 'resume')).toBe(0)
+      expect(readRecord(failure.consumed)).toMatchObject({ resumes: 0 })
+
+      allowCounterWrites(failure)
+      await vi.advanceTimersByTimeAsync(6_000)
+      await failure.harness.flush()
+      expect(countCalls(failure.harness, 'resume')).toBe(1)
+      expect(readRecord(failure.consumed)).toMatchObject({ resumes: 1 })
+      expect(exists(join(failure.directory, 'operation.json'))).toBe(false)
+
+      // The charged slot is durable, so no later idle spends it again.
+      await vi.advanceTimersByTimeAsync(30_000)
+      await failure.harness.flush()
+      expect(countCalls(failure.harness, 'resume')).toBe(1)
+    } finally {
+      allowCounterWrites(failure)
+      vi.useRealTimers()
+    }
+  })
+
+  it('issues at most one resume across a second restart', async () => {
+    vi.useFakeTimers()
+    const failure = failedCounterWrite()
+    try {
+      await failure.harness.flush()
+      await vi.advanceTimersByTimeAsync(6_000)
+      allowCounterWrites(failure)
+      await vi.advanceTimersByTimeAsync(6_000)
+      await failure.harness.flush()
+      expect(countCalls(failure.harness, 'resume')).toBe(1)
+      const goal = failure.harness.goals.goal
+      if (goal === undefined) throw new Error('test goal missing')
+
+      const restarted = createHarness({
+        workspace: failure.harness.workspace,
+        sessionId: failure.harness.session.id,
+        restart: true,
+        config: { maxSessionResumes: 1, ...WATCHDOG },
+        initialGoal: {
+          id: goal.id,
+          revision: goal.revision,
+          phase: 'active',
+          activation: 'disarmed',
+          roundsStarted: goal.roundsStarted,
+          maxGoalRounds: goal.maxGoalRounds,
+        },
+      })
+      await restarted.flush()
+      await vi.advanceTimersByTimeAsync(6_000)
+      await restarted.flush()
+
+      expect(countCalls(restarted, 'resume')).toBe(0)
+      expect(countCalls(failure.harness, 'resume') + countCalls(restarted, 'resume')).toBe(1)
+      expect(readRecord(failure.consumed)).toMatchObject({ resumes: 1 })
+    } finally {
+      allowCounterWrites(failure)
+      vi.useRealTimers()
+    }
+  })
+
+  it('still releases the restart-policy hold on a direct message', async () => {
+    vi.useFakeTimers()
+    const harness = createHarness({
+      restart: true,
+      knownClear: true,
+      config: { resumeAfterRestart: false, ...WATCHDOG },
+      initialGoal: { activation: 'disarmed' },
+    })
+    try {
+      await harness.flush()
+      await vi.advanceTimersByTimeAsync(6_000)
+      expect(countCalls(harness, 'resume')).toBe(0)
+
+      directMessage(harness)
+      await vi.advanceTimersByTimeAsync(6_000)
+      await harness.flush()
+      expect(countCalls(harness, 'resume')).toBe(1)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('does not replay a recovery journal while the counter write fails', async () => {
+    const failure = failedCounterWrite({
+      compaction: { compactNow: async () => ({ compacted: true }) },
+    })
+    try {
+      await failure.harness.flush()
+      failure.harness.emitError()
+      await failure.harness.flush()
+
+      expect(countCalls(failure.harness, 'resume')).toBe(0)
+      expect(failure.harness.goals.goal?.blockedReason?.code).toBe('continuity-stopped')
+      expect(exists(join(failure.directory, 'operation.json'))).toBe(true)
+    } finally {
+      allowCounterWrites(failure)
+    }
+  })
+
+  it('keeps an extension journal until its reconciled charge is durable', async () => {
+    vi.useFakeTimers()
+    const failure = failedCounterWrite({
+      operation: { kind: 'extension', resumes: 0, extensions: { [GOAL_ID]: 1 } },
+      initialGoal: { roundsStarted: 5, maxGoalRounds: 5 },
+    })
+    try {
+      await failure.harness.flush()
+      await vi.advanceTimersByTimeAsync(6_000)
+      await failure.harness.flush()
+      // The unpersisted charge keeps both the cap edit and the journal deletion out.
+      expect(countCalls(failure.harness, 'edit')).toBe(0)
+      expect(countCalls(failure.harness, 'resume')).toBe(0)
+      expect(exists(join(failure.directory, 'operation.json'))).toBe(true)
+
+      allowCounterWrites(failure)
+      await vi.advanceTimersByTimeAsync(6_000)
+      await failure.harness.flush()
+      expect(countCalls(failure.harness, 'edit')).toBe(1)
+      expect(countCalls(failure.harness, 'resume')).toBe(1)
+      expect(readRecord(failure.consumed)).toMatchObject({
+        resumes: 1,
+        extensions: { [GOAL_ID]: 1 },
+      })
+      expect(exists(join(failure.directory, 'operation.json'))).toBe(false)
+    } finally {
+      allowCounterWrites(failure)
+      vi.useRealTimers()
+    }
+  })
+
+  it('re-reads a consumed record that becomes readable instead of writing zeros', async () => {
+    const workspace = mkdtempSync(join(tmpdir(), 'dsh-goal-counter-read-'))
+    const sessionId = 'session-counter-read'
+    const directory = goalContinuityStateDirectory(workspace, sessionId)
+    mkdirSync(directory, { recursive: true })
+    writeFileSync(join(directory, 'known-clear.json'), '{"version":1,"at":"seeded"}\n', 'utf8')
+    const consumed = join(directory, 'consumed.json')
+    // The mount read fails; the record is repaired before the deferred reconcile.
+    mkdirSync(consumed, { recursive: true })
+    const harness = createHarness({
+      workspace,
+      sessionId,
+      restart: true,
+      config: { maxSessionResumes: 3, ...WATCHDOG },
+      initialGoal: { id: GOAL_ID, revision: 1, activation: 'disarmed', roundsStarted: 2 },
+    })
+    try {
+      rmSync(consumed, { recursive: true, force: true })
+      writeFileSync(
+        consumed,
+        `${JSON.stringify({ version: 1, resumes: 1, extensions: {} })}\n`,
+        'utf8',
+      )
+      await harness.flush()
+      expect(countCalls(harness, 'resume')).toBe(1)
+      // The loaded counter was 1, so the charged resume is 2, never the zero write.
+      expect(readRecord(consumed)).toMatchObject({ resumes: 2 })
+    } finally {
+      rmSync(workspace, { recursive: true, force: true })
+    }
+  })
+})

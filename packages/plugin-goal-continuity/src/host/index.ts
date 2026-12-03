@@ -807,8 +807,13 @@ interface AgentState {
   shellOutcomes: Map<string, ShellOutcome>
   /** Epoch ms of the latest settled turn, for the idle watchdog grace. */
   lastSettledAt: number
-  /** The restart policy left the goal ineligible until a direct user message. */
+  /** A restart policy or durable veto left the goal ineligible until a direct user message. */
   restartHold: boolean
+  /**
+   * Counter persistence holds continuation: `unreadable` is re-read and
+   * reconciled lazily, and `unsaved` is retried; only durable state releases it.
+   */
+  counterHold: 'unreadable' | 'unsaved' | null
   /** The latest direct user message, kept for adoption objectives. */
   lastDirect: string | undefined
   /** The turn the loop guard reset, whose automatic follow-up owns the recovery. */
@@ -9560,6 +9565,7 @@ export function apply(ctx: Context, config?: Config): void {
         shellOutcomes: new Map(),
         lastSettledAt: 0,
         restartHold: false,
+        counterHold: null,
         lastDirect: undefined,
         resetFollowupTurn: null,
         recovering: false,
@@ -9640,26 +9646,24 @@ export function apply(ctx: Context, config?: Config): void {
     )
   }
 
-  /** Restore the durable counters a restart must keep: no refill, no double charge. */
-  function restoreConsumed(agent: Agent, state: AgentState): void {
+  /**
+   * Load the durable counters and merge a paid journal onto them. A record that
+   * cannot be read is never a zero-counter record, and only a landed write
+   * settles the journal's charge; both outcomes are retried by the hold.
+   */
+  function reconcileConsumed(agent: Agent, state: AgentState): 'loaded' | 'unreadable' | 'unsaved' {
     const workspace = stateWorkspaceFor(ctx, agent)
     const sessionId = agent.session.id
-    // A record that exists but cannot be read is never a zero-counter record: a
-    // transient failure plus a later OK read must not refill an exhausted budget.
     const status = stateRecordStatus(consumedPath(workspace, sessionId))
     const consumed = status === 'missing' ? undefined : readConsumed(workspace, sessionId)
-    if (status === 'invalid' || (status === 'ok' && consumed === undefined)) {
-      state.restartHold = true
-      appendStatus(workspace, sessionId, 'withholding', 'the consumed resume record is unreadable')
-      return
-    }
+    if (status === 'invalid' || (status === 'ok' && consumed === undefined)) return 'unreadable'
     // The durable counters load even when another safety record is invalid: a
     // withheld resume must never refill an exhausted budget.
     state.resumes = consumed?.resumes ?? 0
     state.extensions = new Map(Object.entries(consumed?.extensions ?? {}))
     // An invalid existing record must be preserved and the journal merge refused;
     // merging it would overwrite the record before the validation could see it.
-    if (invalidStateRecord(workspace, sessionId) !== undefined) return
+    if (invalidStateRecord(workspace, sessionId) !== undefined) return 'loaded'
     const pending = readPendingOperation(workspace, sessionId)
     // The reservation precedes the edit: a current-format journal has already
     // spent the counters it names, so a restart must not refund them.
@@ -9673,14 +9677,54 @@ export function apply(ctx: Context, config?: Config): void {
     }
     state.extensions = extensions
     // The journal's charge is already spent: persist the reconciled counters so
-    // a second restart cannot spend it again. A failed write keeps the journal
-    // and holds the goal until the counters land.
+    // a second restart cannot spend it again.
     if (
       pending?.paid === true &&
       !writeConsumed(workspace, sessionId, state.resumes, state.extensions)
     ) {
-      state.restartHold = true
+      return 'unsaved'
     }
+    return 'loaded'
+  }
+
+  /** Restore the durable counters a restart must keep: no refill, no double charge. */
+  function restoreConsumed(agent: Agent, state: AgentState): void {
+    const outcome = reconcileConsumed(agent, state)
+    if (outcome === 'loaded') return
+    state.counterHold = outcome
+    appendStatus(
+      stateWorkspaceFor(ctx, agent),
+      agent.session.id,
+      'withholding',
+      outcome === 'unreadable'
+        ? 'the consumed resume record is unreadable'
+        : 'the reconciled resume counters could not be written',
+    )
+  }
+
+  /**
+   * Whether a counter hold still blocks automatic continuation. An unreadable
+   * record is re-read and reconciled (never overwritten with the unloaded
+   * counters), and an unsaved write is retried; only landed state releases it.
+   */
+  function counterHoldBlocks(agent: Agent, state: AgentState): boolean {
+    if (state.counterHold === null) return false
+    if (state.counterHold === 'unreadable') {
+      // The hold was set before the counters loaded, so a plain write would
+      // persist zeros: retry the read and its journal merge instead.
+      const outcome = reconcileConsumed(agent, state)
+      if (outcome === 'unreadable') return true
+      if (outcome === 'unsaved') {
+        state.counterHold = 'unsaved'
+        return true
+      }
+      state.counterHold = null
+      return false
+    }
+    const workspace = stateWorkspaceFor(ctx, agent)
+    if (!writeConsumed(workspace, agent.session.id, state.resumes, state.extensions)) return true
+    state.counterHold = null
+    return false
   }
 
   /** The latest direct user message text, or undefined before one arrives. */
@@ -10391,6 +10435,9 @@ export function apply(ctx: Context, config?: Config): void {
       withholdUnreadableRecord(agent, goal, workspace, invalid)
       return false
     }
+    // A counter hold vetoes every restart resume, including a verified
+    // compaction claim that resumes through its own path below.
+    if (counterHoldBlocks(agent, state)) return false
     const claim = readRecoveryClaim(workspace, sessionId)
     const settledTurn = settledTurnOf(agent)
     // A user Stop during the crash window wins over any claim.
@@ -11014,6 +11061,18 @@ export function apply(ctx: Context, config?: Config): void {
       removeStateRecord(recoveryClaimPath(workspace, sessionId))
       return
     }
+    // Replaying the recovery journal would delete the only proof of its charge
+    // before the counters are durable. The retry lands them first, or it fails.
+    if (counterHoldBlocks(agent, state)) {
+      recoveryFailure(
+        agent,
+        state,
+        goal,
+        cause,
+        'the resume counters could not be read or persisted, so the recovery cannot resume',
+      )
+      return
+    }
     // A late answer plus its amendment releases the wait before recovery vetoes it.
     if (state.turn !== null) releaseForPlan(ctx, agent, state)
     if (!resolved.recovery.enabled) {
@@ -11351,6 +11410,8 @@ export function apply(ctx: Context, config?: Config): void {
     const goal = readGoal(agent)
     if (goal === undefined || goal.phase !== 'active' || goal.activation !== 'disarmed') return
     if (state.suppression !== null || state.restartHold) return
+    // Retry a failed counter write before this idle path can spend a counter.
+    if (counterHoldBlocks(agent, state)) return
     // A pending ask rebuilt from the session log outlives a failed durable write.
     refreshPendingAskHolds(agent, state)
     if (state.pendingAskHolds.size > 0) return
@@ -11429,9 +11490,12 @@ export function apply(ctx: Context, config?: Config): void {
 
   /** Resume once, retrying once on a stale revision. */
   function resumeWithRetry(agent: Agent, goal: GoalView): GoalView | undefined {
+    // Every plugin-originated resume funnels here: retry a counter hold before
+    // the goal mutation, and refuse to resume while its write still fails.
+    const state = states.get(agent)
+    if (state !== undefined && counterHoldBlocks(agent, state)) return undefined
     // Every resume this supervisor performs is automatic, never the owner's own
     // command; the flag keeps the activation handler from acknowledging it.
-    const state = states.get(agent)
     if (state !== undefined) state.autoResuming += 1
     try {
       return resumeOnce(agent, goal)
@@ -11482,9 +11546,10 @@ export function apply(ctx: Context, config?: Config): void {
     cause: StopCause,
     extension?: { readonly from: number; readonly to: number; readonly used: number },
   ): ResumeResult {
-    // A failed counter write holds every automatic resume: replaying the
-    // reservation before its counters are durable would spend the slot twice.
-    if (state.restartHold) return 'failed'
+    // A counter hold keeps every automatic resume out: replaying the reservation
+    // before its counters are durable would spend the slot twice. The retry lands
+    // the hold's counters first; a still-failing write keeps the hold.
+    if (state.restartHold || counterHoldBlocks(agent, state)) return 'failed'
     const workspace = stateWorkspaceFor(ctx, agent)
     const sessionId = agent.session.id
     const pending = readPendingOperation(workspace, sessionId)
@@ -11681,8 +11746,8 @@ export function apply(ctx: Context, config?: Config): void {
     expected: 'active' | 'blocked',
     cause: StopCause,
   ): { goal: GoalView; from: number; used: number; extended: number } | undefined {
-    // A held session may not charge a counter it could not read at restore.
-    if (state.restartHold) return undefined
+    // A held session may not charge a counter it could not read or persist.
+    if (state.restartHold || counterHoldBlocks(agent, state)) return undefined
     const from = goal.maxGoalRounds
     let current = goal
     let used = state.extensions.get(goal.id) ?? 0
@@ -12053,6 +12118,9 @@ export function apply(ctx: Context, config?: Config): void {
     }
     if (goal.activation !== 'disarmed') return
     if (restart && !restartAllowsResume(agent, state, goal)) return
+    // The counters must be loaded and durable before any branch below reads or
+    // spends them; a still-failing retry leaves the goal held instead.
+    if (counterHoldBlocks(agent, state)) return
     releaseForPlan(ctx, agent, state)
     if (state.suppression !== null) return
     if (
@@ -12073,6 +12141,8 @@ export function apply(ctx: Context, config?: Config): void {
       continueAtCap(agent, state, goal, named)
       return
     }
+    // A policy hold leaves no silent resumeAndNotify failure behind.
+    if (state.restartHold) return
     resumeAndNotify(agent, state, goal, named)
   }
 
