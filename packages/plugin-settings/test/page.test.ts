@@ -675,7 +675,9 @@ describe('settings page states', () => {
     })
     tree = renderPage(initial, forms)
     expect(fileInput(tree).props.disabled).toBe(true)
-    releaseFile?.(JSON.stringify({ version: 1, settings: { 'dsh-studio-worktrees': { count: 7 } } }))
+    releaseFile?.(
+      JSON.stringify({ version: 1, settings: { 'dsh-studio-worktrees': { count: 7 } } }),
+    )
     await flush()
     tree = renderPage(initial, forms)
     expect(textOf(tree)).toContain(t('importApplied'))

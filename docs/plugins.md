@@ -171,8 +171,8 @@ state file is never copied between machines. The served group must contain only 
 bot, and the owner binds it with `/start`. The full security model, setup, limits, shared-token
 `409` backoff, migration, and the pending live transport spike are in [telegram.md](telegram.md).
 
-| Bundle                                                      | Row                  | Setup default | Guide                      |
-| ----------------------------------------------------------- | -------------------- | ------------- | -------------------------- |
+| Bundle                                                      | Row                   | Setup default | Guide                      |
+| ----------------------------------------------------------- | --------------------- | ------------- | -------------------------- |
 | [`@dsh-setup/plugin-telegram`](../packages/plugin-telegram) | `dsh-studio-telegram` | disabled      | [telegram.md](telegram.md) |
 
 | Key              | Default  | Meaning                                                                                                                   |

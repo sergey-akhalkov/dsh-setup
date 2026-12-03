@@ -32,9 +32,9 @@ import {
   recompositionTrigger,
   reconcilePlan,
   removeArgs,
+  resolveHome,
   setupRowIds,
   staleRowTargets,
-  resolveHome,
   workspaceDevPlugins,
 } from '../lib/dev-loop.ts'
 import { SETUP_PACKAGE_NAME, type WorkspacePackage } from '../lib/workspace.ts'
@@ -297,7 +297,10 @@ describe('reconcilePlan', () => {
 
   it('drops a legacy setup selection and keeps unrelated user bundles', () => {
     const plan = reconcilePlan(
-      { '@dsh-setup/setup': 'link:/repo/packages/setup', 'huashu-design': 'github:example/huashu#937' },
+      {
+        '@dsh-setup/setup': 'link:/repo/packages/setup',
+        'huashu-design': 'github:example/huashu#937',
+      },
       ['@dsh-setup/setup', 'huashu-design'],
       SETUP_PACKAGE_NAME,
       managed,

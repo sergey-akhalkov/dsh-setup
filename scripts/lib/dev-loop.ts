@@ -57,7 +57,9 @@ export function managedNames(plugins: readonly DevPlugin[]): string[] {
 
 /** The `@dsh-setup` spelling a reused profile may still carry for a current first-party package. */
 export function legacyPackageName(name: string): string | undefined {
-  return name.startsWith(CURRENT_SCOPE) ? `${LEGACY_SCOPE}${name.slice(CURRENT_SCOPE.length)}` : undefined
+  return name.startsWith(CURRENT_SCOPE)
+    ? `${LEGACY_SCOPE}${name.slice(CURRENT_SCOPE.length)}`
+    : undefined
 }
 
 /** The current package scope, and the legacy spelling its first-party names replace. */
@@ -111,7 +113,11 @@ export function setupRowIds(setupPatchText: string): Set<string> {
     if (typeof record.id === 'string') ids.add(record.id)
     if (!Array.isArray(record.insert)) continue
     for (const row of record.insert) {
-      if (typeof row === 'object' && row !== null && typeof (row as { id?: unknown }).id === 'string') {
+      if (
+        typeof row === 'object' &&
+        row !== null &&
+        typeof (row as { id?: unknown }).id === 'string'
+      ) {
         ids.add((row as { id: string }).id)
       }
     }

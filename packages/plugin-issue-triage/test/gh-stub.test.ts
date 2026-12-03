@@ -116,8 +116,8 @@ describe.skipIf(!onWindows)('gh stub fixture', () => {
     const bodies = (JSON.parse(view.stdout) as { comments: { body: string }[] }).comments.map(
       (comment) => comment.body,
     )
-    expect(bodies.some((body) => body.includes('<!-- dsh-setup:change=ignored-artifacts -->'))).toBe(
-      true,
-    )
+    expect(
+      bodies.some((body) => body.includes('<!-- dsh-setup:change=ignored-artifacts -->')),
+    ).toBe(true)
   })
 })

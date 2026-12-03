@@ -145,7 +145,11 @@ describe('settings Client half', () => {
     expect(calls.locale[0]?.dictionary.nav).toBe('DSH setup')
     expect(calls.injected).toEqual(['settings.section', 'settings.section.icon'])
     const section = calls.slots.find((call) => call.name === 'settings.section')
-    expect(section?.options).toMatchObject({ name: 'settings.section', id: 'dsh-studio', order: 40 })
+    expect(section?.options).toMatchObject({
+      name: 'settings.section',
+      id: 'dsh-studio',
+      order: 40,
+    })
     expect(
       calls.slots.find((call) => call.name === 'settings.section.icon')?.options,
     ).toMatchObject({
