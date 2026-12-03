@@ -97,7 +97,7 @@ The refusal is the one-time cross-scope migration, not a new update rule: after 
 and the update requirement describe. Before the first target-profile write the installer resolves
 the source and verifies its package manifest outside the target profile: the selected index entry
 must carry the new name, an explicit `-SetupVersion` or the release-tag fallback must be at or above
-`1.0.0`, and the `packages/setup` manifest at the resolved commit and subdirectory must declare
+`2.0.0`, and the `packages/setup` manifest at the resolved commit and subdirectory must declare
 `@dsh-studio/setup` with the resolved version, and a local checkout's manifest is read directly. A
 legacy version, tag, entry, or manifest is refused before any write, including in `-DryRun`, and the
 same commit or directory is installed.
@@ -144,7 +144,7 @@ runs; the installer only uses its backups within a failed run.
 ### D9: Release after the repository rename and after the open changes
 
 The code rename lands first; then the owner renames the GitHub repository and verifies Actions,
-Pages, and the `raw` installer URL; then the tag `v1.0.0` publishes the first index at the new URL.
+Pages, and the `raw` installer URL; then the tag `v2.0.0` publishes the first index at the new URL.
 The old index URL is accepted as a 404. The new index has no prior versions, which is correct for a
 new package identity; `fetch-previous-index.ts` already treats a 404 as the expected first release.
 
@@ -153,11 +153,11 @@ market matches installed bundles to listed package names, and the legacy names a
 migration is the documented manual removal followed by the new install; after that, same-scope
 updates follow the ordinary rerun path and the update-visibility requirement.
 
-The v1.0.0 GitHub Release body SHALL append the tracked `docs/release-notes/v1.0.0.md` migration
+The v2.0.0 GitHub Release body SHALL append the tracked `docs/release-notes/v2.0.0.md` migration
 note to the generated notes, because the old install URL is a 404 and any owner with a 0.x profile
 needs the recovery path. The publication change applies only when the Release is created, so the
 accepted rerun behavior — an existing Release and its notes stay unchanged — is preserved. Later
-releases use the generated notes alone. The workflow test covers creation for `v1.0.0` (note read
+releases use the generated notes alone. The workflow test covers creation for `v2.0.0` (note read
 from the tagged commit and appended), creation for a later tag (generated notes only), and the
 existing-release guard; it runs before the tag is pushed, because a rerun of a created Release
 cannot repair its body.
@@ -214,7 +214,7 @@ only these matches:
   `@dsh-setup/plugin-*`, and the stale `dsh-setup-…` row-id examples in `install.ps1`, its
   diagnostics and tests, the migration and dogfood sections of `docs/install.md` (including the
   four `dsh-setup:` section names in the migration instructions), the tracked
-  `docs/release-notes/v1.0.0.md` migration note, and the synced
+  `docs/release-notes/v2.0.0.md` migration note, and the synced
   requirements that intentionally name the old identity:
   `portable-setup` `Project identity and row namespace`, `Legacy setup migration`, `Legacy
   detection precedence`, `Legacy migration documentation`, `Counterpart-bound retargeting`, `Retired
@@ -235,12 +235,12 @@ only these matches:
 
 Everything else that matches `dsh-setup` or `@dsh-setup` is a defect.
 
-### D11: Version 1.0.0 for the first release under the identity
+### D11: Version 2.0.0 for the first release under the identity
 
 The rename changes the installed package identity and (for profiles with row overrides) observable
-configuration ids. `0.x` would understate that; `1.0.0` is the release line's first stable identity.
+configuration ids. `0.x` would understate that; `2.0.0` is the release line's first stable identity.
 The requirement applies to the first release only: later releases under `dsh-studio` keep the
-repository's existing `v<version>` tag rule and are not pinned to `1.0.0`.
+repository's existing `v<version>` tag rule and are not pinned to `2.0.0`.
 
 ### D12: Compatibility readers keep the legacy identity where persisted state outlives the release
 
@@ -287,9 +287,9 @@ name's limit and the upgrade path.
   install from that retained copy, copy referenced archives in the dogfood copy before baseline
   composition, and prove a clean-fixture reinstall with a fresh temporary store in the exercise;
   never clear the developer's shared package store.
-- The v1.0.0 Release body omits the migration note → owners with the old install URL cannot find
-  the recovery path. Mitigation: the tracked `docs/release-notes/v1.0.0.md` note is appended at
-  Release creation, the workflow test covers creation for `v1.0.0` and a later tag plus the
+- The v2.0.0 Release body omits the migration note → owners with the old install URL cannot find
+  the recovery path. Mitigation: the tracked `docs/release-notes/v2.0.0.md` note is appended at
+  Release creation, the workflow test covers creation for `v2.0.0` and a later tag plus the
   existing-release guard before the tag is pushed, and the published body is checked by task 6.9.
 - The installer fixtures use a fabricated index commit → the source-manifest preflight fails before
   the post-install version assertion. Mitigation: back the local index with a fetchable fixture
@@ -380,7 +380,7 @@ name's limit and the upgrade path.
    plugin test added in task 2.5, and `pnpm dogfood` is run against the live Desktop copy to confirm
    its documented legacy refusal.
 4. Owner renames the GitHub repository; verify Actions, Pages, and the `raw` URLs.
-5. Tag `v1.0.0`; verify the new index lists `@dsh-studio/setup` `1.0.0` with a commit pin, and the
+5. Tag `v2.0.0`; verify the new index lists `@dsh-studio/setup` `2.0.0` with a commit pin, and the
    published Release body carries the generated notes plus the tracked migration note.
 6. Owner machine, with the Harness closed: copy the profile manifest and patch aside, remove the
    legacy setup and any standalone legacy plugin, retarget only the stale overrides that have a

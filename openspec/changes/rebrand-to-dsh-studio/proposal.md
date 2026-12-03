@@ -45,9 +45,9 @@ major release with an explicit migration.
   package as managed and stops before starting the host when the effective development profile
   carries a stale first-party row target that has a current counterpart, instead of silently
   dropping an owner's disabled row or mounting the retired review runtime; retired ids stay no-ops.
-- The first release under the new identity is `1.0.0`, tagged `v1.0.0`, after the repository
+- The first release under the new identity is `2.0.0`, tagged `v2.0.0`, after the repository
   rename and the new Pages check; its GitHub Release body carries the generated notes plus the
-  tracked `docs/release-notes/v1.0.0.md` migration note, and later releases keep the normal
+  tracked `docs/release-notes/v2.0.0.md` migration note, and later releases keep the normal
   `v<version>` tag rule.
 - Historical artifacts keep their old spelling: archived changes, historical status notes,
   review records, links to preserved archive directories, and the retired adapter row ids that
@@ -106,7 +106,7 @@ guard.
   manifest at the resolved commit/subdirectory and of explicit directory, Git, or packed-archive
   sources, and a durable content-addressed cache for a verified packed archive;
   `setup-hindsight.ps1` URLs; `scripts/dogfood.ts` legacy-copy refusal and retired delegation-row
-  allowance; `.github/workflows/release.yml` and the tracked `docs/release-notes/v1.0.0.md`
+  allowance; `.github/workflows/release.yml` and the tracked `docs/release-notes/v2.0.0.md`
   migration note for the first Release body.
 - `dsh.json` repository; README and the install, release, contributing, plugin, setup-composition,
   autonomy, worktrees detail, session-safety, Hindsight, Serena, Ponytail, RTK, principles,
@@ -119,7 +119,7 @@ guard.
   fixture store, and two same-version builds), composition, dogfood legacy refusal, retained-archive
   copying and the orphaned delegation entry, dev-loop reconciliation, retired-package mirroring and
   stale row targets, GitHub comment markers, question-timeout settings, plugin wiring, the release
-  workflow's v1.0.0 note path, and the shared screenshot.
+  workflow's v2.0.0 note path, and the shared screenshot.
 - Installed profiles: one reinstall after removing the legacy setup or standalone legacy plugin
   bundles; stale overrides are retargeted only where a current counterpart exists, copied
   observability maps also replace the four `mounted.section` values, and the retired adapter and

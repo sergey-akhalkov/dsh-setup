@@ -31,7 +31,7 @@ the manual removal and reinstall migration.
 A release tag `v<version>` that passes the release gate SHALL publish a GitHub Release for that tag
 whose notes GitHub generates from repository history. For the first release under the
 `dsh-studio` identity, the body SHALL also include the tracked
-`docs/release-notes/v1.0.0.md` migration note. A tag whose validation or Pages deployment fails
+`docs/release-notes/v2.0.0.md` migration note. A tag whose validation or Pages deployment fails
 MUST publish no Release, and a workflow rerun for a tag whose Release already exists MUST leave
 that Release and its notes unchanged.
 
@@ -42,8 +42,8 @@ that Release and its notes unchanged.
 
 #### Scenario: First release includes the migration note
 
-- **WHEN** tag `v1.0.0` passes validation and the Pages deployment
-- **THEN** the Release body contains the generated notes and the tracked `docs/release-notes/v1.0.0.md` migration note
+- **WHEN** tag `v2.0.0` passes validation and the Pages deployment
+- **THEN** the Release body contains the generated notes and the tracked `docs/release-notes/v2.0.0.md` migration note
 
 #### Scenario: Failed validation
 
