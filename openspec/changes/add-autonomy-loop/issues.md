@@ -99,3 +99,13 @@ predicate listed above; the concrete repros are recorded here so the design pass
 - Resolving one decision releases a second unanswered checkpoint decision.
 - A round-limit restart resumes a goal whose persisted checkpoint says done.
 - Earlier work counts toward threshold adoption of a later informational question.
+
+### Latest round reproductions (2026-12-03, sections 2 and 4)
+
+- Round-limit restart extends and resumes a goal while a question is still pending.
+- A question reply during a guard follow-up lets Stop be overridden by the supervisor.
+- A disabled restart hold set after retiring a committed claim is ignored by the first
+  watchdog tick.
+- A failed goal block deletes the unverified recovery claim, so the next restart re-arms.
+- A failed claim or withholding read is treated as absent, letting recovery extend and resume.
+- Restart for a cleared goal sends the replacement goal to recoveryFailure.
