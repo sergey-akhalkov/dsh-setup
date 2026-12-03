@@ -468,6 +468,31 @@ describe('outbound queue', () => {
     expect(oldAcknowledged).toBe(0)
   })
 
+  it('refuses the send when a retry finds the epoch changed after a rate wait', async () => {
+    let epoch = 0
+    const clock = new FakeClock()
+    const telegram = new FakeTelegram()
+    telegram.now = clock.now
+    const outbox = new Outbox({
+      client: telegram,
+      chatId: -100,
+      minIntervalMs: 0,
+      now: clock.now,
+      sleep: clock.sleep,
+      deliveryEpoch: () => epoch,
+    })
+    telegram.sendErrors.push(new TelegramError('rate-limited', 'limited', 7000))
+    const original = telegram.sendMessage.bind(telegram)
+    telegram.sendMessage = (...args) => {
+      epoch += 1
+      return original(...args)
+    }
+    await expect(outbox.sendResolved(() => 1, 'alpha', { maxChars: 20 })).rejects.toMatchObject({
+      code: 'suspended',
+    })
+    expect(telegram.sent).toHaveLength(0)
+  })
+
   it('refuses the send when delivery suspends during a missing-thread repair', async () => {
     let epoch = 0
     const clock = new FakeClock()

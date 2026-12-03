@@ -823,6 +823,11 @@ export class Outbox {
     for (;;) {
       if (attempts > 0) await this.gate()
       attempts += 1
+      // A retry that finds the mapping inactive must not mask a suspension that
+      // happened during its wait: the retained copy is refused, not replayed.
+      if (epoch !== undefined && this.deliveryEpoch?.() !== epoch) {
+        throw new TelegramError('suspended', 'delivery was suspended during the multipart delivery')
+      }
       // The mapping can be archived or replaced while a retry waits.
       if (revalidate !== undefined) {
         const current = revalidate()
@@ -834,9 +839,6 @@ export class Outbox {
       }
       if (this.closed || generation !== this.generation) {
         throw new TelegramError('suspended', 'the group binding changed; the send was dropped')
-      }
-      if (epoch !== undefined && this.deliveryEpoch?.() !== epoch) {
-        throw new TelegramError('suspended', 'delivery was suspended during the multipart delivery')
       }
       if (!force && !this.isEnabled()) {
         throw new TelegramError('suspended', 'delivery is suspended')
