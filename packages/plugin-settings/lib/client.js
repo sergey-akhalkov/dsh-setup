@@ -33,7 +33,7 @@ window.__ModuleLoader__.load({
     var import_dsh_client_ui_primitives2 = require("@deepseek-ai/dsh-client-ui-primitives");
 
     // packages/plugin-settings/src/client/locale.ts
-    var NS = "dsh-setup-settings";
+    var NS = "dsh-studio-settings";
     var EN = {
       nav: "DSH setup",
       title: "DSH setup",
@@ -177,7 +177,7 @@ window.__ModuleLoader__.load({
     var import_react = require("react");
 
     // packages/plugin-settings/src/client/model.ts
-    var SETUP_PREFIX = "dsh-setup-";
+    var SETUP_PREFIX = "dsh-studio-";
     function pathKey(path) {
       return path.map((segment) => segment.replaceAll("%", "%25").replaceAll("/", "%2F")).join("/");
     }
@@ -1888,7 +1888,7 @@ window.__ModuleLoader__.load({
           () => slots.register(
             {
               name: "settings.section",
-              id: "dsh-setup",
+              id: "dsh-studio",
               order: 40,
               label: () => t("nav"),
               locale: NS,
@@ -1905,7 +1905,7 @@ window.__ModuleLoader__.load({
         () => slots.inject(
           "settings.section.icon",
           () => slots.register(
-            { name: "settings.section.icon", id: "dsh-setup", order: 40 },
+            { name: "settings.section.icon", id: "dsh-studio", order: 40 },
             SectionIcon
           )
         )

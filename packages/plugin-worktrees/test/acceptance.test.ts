@@ -777,14 +777,14 @@ describe('acceptance: worktree cleanup', { retry: 0 }, () => {
       'packages',
       'setup',
       'node_modules',
-      '@dsh-setup',
+      '@dsh-studio',
       'plugin-worktrees',
     )
     const host = (await import(pathToFileURL(join(vendored, 'lib', 'index.js')).href)) as {
       name?: string
       apply?: unknown
     }
-    expect(host.name).toBe('@dsh-setup/plugin-worktrees')
+    expect(host.name).toBe('@dsh-studio/plugin-worktrees')
     expect(host.apply).toBeTypeOf('function')
 
     const client = await loadBuiltClient(join(vendored, 'lib', 'client.js'))
@@ -818,7 +818,7 @@ describe('acceptance: worktree cleanup', { retry: 0 }, () => {
       inject: (_deps: readonly string[], callback: (ctx: unknown) => void) => callback(clientCtx),
     }
     ;(client.apply as (ctx: unknown) => void)(clientCtx)
-    expect(tabs[0]?.id).toBe('@dsh-setup/plugin-worktrees/panel')
+    expect(tabs[0]?.id).toBe('@dsh-studio/plugin-worktrees/panel')
     expect(slots[0]?.name).toBe('sidebar.right.pane.tab')
     expect(actualReports).toBeDefined()
     const text = textOf(

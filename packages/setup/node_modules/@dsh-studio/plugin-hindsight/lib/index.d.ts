@@ -26,7 +26,7 @@ export { packArchive, unpackArchive } from './export-zip.js';
  * local daemon if it is missing.
  */
 /** Cordis plugin name, equal to the package name. */
-export declare const name = "@dsh-setup/plugin-hindsight";
+export declare const name = "@dsh-studio/plugin-hindsight";
 /** The official plugin binds the agent lifecycle events. */
 export declare const inject: string[];
 export interface HindsightConfig {

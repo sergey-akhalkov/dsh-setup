@@ -41,7 +41,7 @@ import {
 } from './panel.ts'
 
 /** Panel copy, registered into the Client locale registry. */
-const NS = 'dsh-setup-worktrees-panel'
+const NS = 'dsh-studio-worktrees-panel'
 
 const EN: Record<string, string> = {
   title: 'Worktrees',

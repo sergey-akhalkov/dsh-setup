@@ -92,7 +92,7 @@ function pluginContext(registry: FakeRegistry | undefined, effectEnabled = true)
 describe('OpenSpec workflow contribution', () => {
   it('parses the read-only definition and the four OpenSpec shadow triggers', () => {
     const contribution = readWorkflowContribution()
-    expect(contribution.source).toBe('@dsh-setup/plugin-openspec')
+    expect(contribution.source).toBe('@dsh-studio/plugin-openspec')
     expect(contribution.definitions).toHaveLength(1)
 
     const definition = contribution.definitions[0] as AssetDefinition
@@ -160,7 +160,7 @@ describe('OpenSpec workflow contribution', () => {
     registerWorkflowsContribution(ctx)
 
     expect(injections).toEqual([['workflowsDefinitions']])
-    expect(fake.registered[0]?.source).toBe('@dsh-setup/plugin-openspec')
+    expect(fake.registered[0]?.source).toBe('@dsh-studio/plugin-openspec')
     expect(fake.registered).toEqual([readWorkflowContribution()])
     expect(effectDisposers).toHaveLength(1)
     expect(fake.disposals()).toBe(0)
@@ -192,11 +192,11 @@ describe('OpenSpec workflow contribution', () => {
     try {
       const installed = registry.installed('change-intake')
       expect(installed?.source).toBe('plugin')
-      expect(installed?.plugin).toBe('@dsh-setup/plugin-openspec')
+      expect(installed?.plugin).toBe('@dsh-studio/plugin-openspec')
       expect(installed?.definition.settings.gate).toBe('intake')
       expect(installed?.definition.trigger.match.command).toBe('openspec new change {name}')
       expect(registry.installedTrigger('openspec-tasks-checked')?.plugin).toBe(
-        '@dsh-setup/plugin-openspec',
+        '@dsh-studio/plugin-openspec',
       )
     } finally {
       dispose()

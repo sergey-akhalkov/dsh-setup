@@ -12,7 +12,7 @@ declare module '@deepseek-ai/dsh-llm' {
  * next step, then escalates to a bounded turn reset and a final stop.
  */
 /** Cordis plugin name, equal to the package name. */
-export declare const name = "@dsh-setup/plugin-loop-guard";
+export declare const name = "@dsh-studio/plugin-loop-guard";
 /** Agents are the only service read directly; events are dispatched to the fiber. */
 export declare const inject: string[];
 /** Row configuration. Every field is optional; omission selects the documented default. */

@@ -90,10 +90,10 @@ describe('huashu-design catalog precedence in the shipped registry', () => {
     expect(entries).toHaveLength(1)
     expect(entries[0]?.name).toBe('huashu-design')
     expect(entries[0]?.description).toBe(plugin.DESCRIPTION)
-    expect(entries[0]?.provider).toBe('dsh-setup-huashu-design')
+    expect(entries[0]?.provider).toBe('dsh-studio-huashu-design')
 
     const loaded = await registry.get('huashu-design')
-    expect(loaded?.provider).toBe('dsh-setup-huashu-design')
+    expect(loaded?.provider).toBe('dsh-studio-huashu-design')
     expect(loaded?.content.startsWith(UPSTREAM_BODY)).toBe(true)
     expect(loaded?.content.endsWith(plugin.ADAPTER_NOTE)).toBe(true)
   })

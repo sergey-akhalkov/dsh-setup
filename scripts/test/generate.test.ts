@@ -22,7 +22,7 @@ import type { DshVersions, PackageManifest, WorkspacePackage } from '../lib/work
 const VERSIONS: DshVersions = {
   runtime: '0.2.1-rc.3',
   enginesDsh: '>=0.2.1-rc.3 <0.3.0',
-  repository: 'https://github.com/example/dsh-setup',
+  repository: 'https://github.com/example/dsh-studio',
   installBundles: {
     shipped: ['@deepseek-ai/dsh-experimental-agent-team-profile'],
     registry: ['@deepseek-ai/dsh-subagent-codex'],

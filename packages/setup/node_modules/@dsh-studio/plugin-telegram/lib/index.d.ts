@@ -7,7 +7,7 @@ import type { Context } from '@deepseek-ai/cordis';
 import { type Config } from './config.js';
 import type { AskUserQuestionAnswerLike, SessionControllerLike, SessionQueryLike, SessionsLike, UserQuestionsLike } from './surfaces.js';
 /** Cordis plugin name, equal to the package name. */
-export declare const name = "@dsh-setup/plugin-telegram";
+export declare const name = "@dsh-studio/plugin-telegram";
 /** Host services the bridge composes on; the row stays disabled until configured. */
 export declare const inject: string[];
 /** The surfaces a late question answer needs. */

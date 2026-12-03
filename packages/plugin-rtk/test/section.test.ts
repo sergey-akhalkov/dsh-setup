@@ -61,7 +61,7 @@ function createContext(): ContextHarness {
 describe('rtk plugin always-on rule', () => {
   it('exports the package identity and both injected services', async () => {
     const plugin = await loadPlugin()
-    expect(plugin.name).toBe('@dsh-setup/plugin-rtk')
+    expect(plugin.name).toBe('@dsh-studio/plugin-rtk')
     expect(plugin.inject).toEqual(['skills', 'systemPrompt'])
   })
 
@@ -73,7 +73,7 @@ describe('rtk plugin always-on rule', () => {
     expect(providers).toHaveLength(1)
     expect(sections).toHaveLength(1)
     const section = sections[0]
-    expect(section?.name).toBe('dsh-setup:rtk')
+    expect(section?.name).toBe('dsh-studio:rtk')
     expect(section?.order).toBe(120)
     expect(section?.interpolate).toBe(false)
     expect(section?.text).toBe(rulesAsset)

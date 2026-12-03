@@ -6,11 +6,11 @@ import type { Context } from '@deepseek-ai/cordis';
  * list makes it inert.
  */
 /** Cordis plugin name, equal to the package name. */
-export declare const name = "@dsh-setup/plugin-verification-gate";
+export declare const name = "@dsh-studio/plugin-verification-gate";
 /** No services are read directly; every hook is an event observer. */
 export declare const inject: string[];
 /** The single fragment row this bundle owns. */
-export declare const ROW_ID = "dsh-setup-verification-gate";
+export declare const ROW_ID = "dsh-studio-verification-gate";
 /** Consecutive refusals allowed in one turn before the capped unverified close. */
 export declare const DEFAULT_MAX_BLOCKS = 8;
 /** Row configuration. Both fields are optional; absent means inert. */

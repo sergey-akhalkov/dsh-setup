@@ -90,7 +90,7 @@ const ADAPTER_NOTE = [
   '',
   '---',
   '',
-  'DeepSeek Harness adapter: this skill ships inside @dsh-setup/plugin-issue-triage as first-party guidance for this Harness; it is not pinned upstream text. It runs `gh` and the `openspec` CLI from PATH.',
+  'DeepSeek Harness adapter: this skill ships inside @dsh-studio/plugin-issue-triage as first-party guidance for this Harness; it is not pinned upstream text. It runs `gh` and the `openspec` CLI from PATH.',
 ].join('\n')
 
 interface BundleRow {
@@ -107,7 +107,7 @@ const bundleRows = (parse(bundlePatch) as Array<{ insert?: BundleRow[] }>).flatM
 describe('issue-triage plugin', () => {
   it('exports the package identity and injects only the skills service', async () => {
     const plugin = await loadPlugin()
-    expect(plugin.name).toBe('@dsh-setup/plugin-issue-triage')
+    expect(plugin.name).toBe('@dsh-studio/plugin-issue-triage')
     expect(plugin.inject).toEqual(['skills'])
   })
 
@@ -118,12 +118,12 @@ describe('issue-triage plugin', () => {
 
     expect(providers).toHaveLength(1)
     const provider = providers[0]
-    expect(provider?.name).toBe('dsh-setup-issue-triage')
+    expect(provider?.name).toBe('dsh-studio-issue-triage')
     const candidates = await provider?.list()
     expect(candidates).toHaveLength(1)
     expect(candidates?.[0]).toMatchObject({
       name: 'issue-triage',
-      provider: 'dsh-setup-issue-triage',
+      provider: 'dsh-studio-issue-triage',
       source: 'bundled',
       rank: 600,
       invocation: { modelInvocable: true, userInvocable: true },

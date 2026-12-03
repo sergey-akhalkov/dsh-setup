@@ -12,21 +12,21 @@ import type { SweepOutcome, SweepTrigger } from './sweep.js';
  * fingerprint of the exact content the owner was shown.
  */
 /** The list route: the session workspace's worktree inventory and plan. */
-export declare const WORKTREES_ROUTE = "/api/plugins/dsh-setup-worktrees/list";
+export declare const WORKTREES_ROUTE = "/api/plugins/dsh-studio-worktrees/list";
 /** The detail route: one worktree's commits outside the base and uncommitted files. */
-export declare const WORKTREE_DETAIL_ROUTE = "/api/plugins/dsh-setup-worktrees/detail";
+export declare const WORKTREE_DETAIL_ROUTE = "/api/plugins/dsh-studio-worktrees/detail";
 /** The reports route: the stored sweeps and the latest in-memory write failure. */
-export declare const WORKTREE_REPORTS_ROUTE = "/api/plugins/dsh-setup-worktrees/reports";
+export declare const WORKTREE_REPORTS_ROUTE = "/api/plugins/dsh-studio-worktrees/reports";
 /** The sweep route: `Sweep now`. */
-export declare const WORKTREE_SWEEP_ROUTE = "/api/plugins/dsh-setup-worktrees/sweep";
+export declare const WORKTREE_SWEEP_ROUTE = "/api/plugins/dsh-studio-worktrees/sweep";
 /** The remove route: a safe delete or a fingerprint-bound confirmed delete. */
-export declare const WORKTREE_REMOVE_ROUTE = "/api/plugins/dsh-setup-worktrees/remove";
+export declare const WORKTREE_REMOVE_ROUTE = "/api/plugins/dsh-studio-worktrees/remove";
 /** The overview route: every workspace known to the Host. */
-export declare const WORKTREE_OVERVIEW_ROUTE = "/api/plugins/dsh-setup-worktrees/overview";
+export declare const WORKTREE_OVERVIEW_ROUTE = "/api/plugins/dsh-studio-worktrees/overview";
 /** The sizes route: measure (or rescan) one workspace's linked checkouts. */
-export declare const WORKTREE_SIZES_ROUTE = "/api/plugins/dsh-setup-worktrees/sizes";
+export declare const WORKTREE_SIZES_ROUTE = "/api/plugins/dsh-studio-worktrees/sizes";
 /** The diff route: the bounded read-only review of one worktree. */
-export declare const WORKTREE_DIFF_ROUTE = "/api/plugins/dsh-setup-worktrees/diff";
+export declare const WORKTREE_DIFF_ROUTE = "/api/plugins/dsh-studio-worktrees/diff";
 /** One exact Fetch route of the Host Connection service. */
 export interface FetchRoute {
     readonly path: string;

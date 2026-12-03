@@ -11,7 +11,7 @@ import type { Context } from '@deepseek-ai/cordis'
  */
 
 /** Cordis plugin name, equal to the package name; also the contribution source. */
-export const WORKFLOWS_SOURCE = '@dsh-setup/plugin-openspec'
+export const WORKFLOWS_SOURCE = '@dsh-studio/plugin-openspec'
 
 /** One contribution the engine's `workflowsDefinitions` registry accepts. */
 export interface WorkflowsContribution {

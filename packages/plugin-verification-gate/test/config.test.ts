@@ -96,6 +96,6 @@ describe('verification gate configuration', () => {
     // exact matching and never reaches a shell from this plugin.
     const resolved = resolveConfig({ commands: ['pnpm check; echo not-a-proof'] })
     expect(resolved.commands).toEqual(['pnpm check; echo not-a-proof'])
-    expect(name).toBe('@dsh-setup/plugin-verification-gate')
+    expect(name).toBe('@dsh-studio/plugin-verification-gate')
   })
 })

@@ -7,13 +7,13 @@ import { fileURLToPath } from 'node:url';
  * module, so listing and loading never touch the network. Nothing is always-on.
  */
 /** Cordis plugin name, equal to the package name. */
-export const name = '@dsh-setup/plugin-exploratory-testing';
+export const name = '@dsh-studio/plugin-exploratory-testing';
 /** Service the registration depends on. */
 export const inject = ['skills'];
 /** Skill name advertised in the catalog and loaded on demand. */
 const SKILL_NAME = 'exploratory-testing';
 /** Skill provider name unique inside the global skill layer. */
-const PROVIDER_NAME = 'dsh-setup-exploratory-testing';
+const PROVIDER_NAME = 'dsh-studio-exploratory-testing';
 /**
  * `BUNDLED_SKILL_RANK` from `@deepseek-ai/dsh-skill@0.2.1-rc.3`, hardcoded
  * because the plugin intentionally imports no DSH package at runtime.
@@ -30,7 +30,7 @@ function skillAdapterNote() {
         '',
         '---',
         '',
-        'DeepSeek Harness adapter: this skill ships inside @dsh-setup/plugin-exploratory-testing as first-party guidance for this Harness; it is not pinned upstream text. Its copy-ready artifacts are in `templates.md` in the same package.',
+        'DeepSeek Harness adapter: this skill ships inside @dsh-studio/plugin-exploratory-testing as first-party guidance for this Harness; it is not pinned upstream text. Its copy-ready artifacts are in `templates.md` in the same package.',
     ].join('\n');
 }
 /** Build the provider that lists one candidate and reads its body on demand. */

@@ -22,7 +22,7 @@ describe('vendored setup imports', () => {
       CALL_TOOL: string
       apply: (ctx: unknown, config: unknown, options?: unknown) => void
     }
-    expect(module.name).toBe('@dsh-setup/plugin-mcp-lazy')
+    expect(module.name).toBe('@dsh-studio/plugin-mcp-lazy')
     expect(module.TOOLS_TOOL).toBe('mcp_tools')
     expect(module.CALL_TOOL).toBe('mcp_call')
   })
@@ -83,7 +83,7 @@ describe('vendored setup imports', () => {
       name: string
       inject: string[]
     }
-    expect(module.name).toBe('@dsh-setup/plugin-openspec')
+    expect(module.name).toBe('@dsh-studio/plugin-openspec')
     expect(module.inject).toEqual(['skills'])
   })
 

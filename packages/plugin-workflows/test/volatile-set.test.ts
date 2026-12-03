@@ -34,13 +34,13 @@ function paths(schema: { toJSON(): unknown }): string[] {
 
 /** The design table, verbatim; every row here is a deliberate live decision. */
 const DESIGN = {
-  'dsh-setup-worktrees': ['autoRemove', 'minIdleMinutes', 'staleDays'],
-  'dsh-setup-goal-continuity': [
+  'dsh-studio-worktrees': ['autoRemove', 'minIdleMinutes', 'staleDays'],
+  'dsh-studio-goal-continuity': [
     'checkpoint.laneStaleCheckpoints',
     'checkpoint.maxMessageChars',
     'defaultOnPending',
   ],
-  'dsh-setup-workflows': [
+  'dsh-studio-workflows': [
     'reviewQueue.baseDelayMs',
     'reviewQueue.maxAttempts',
     'reviewQueue.maxDelayMs',
@@ -51,9 +51,9 @@ const DESIGN = {
 describe('projected volatile field sets', () => {
   it('equal the design table exactly', () => {
     expect({
-      'dsh-setup-worktrees': paths(worktrees),
-      'dsh-setup-goal-continuity': paths(goalContinuity),
-      'dsh-setup-workflows': paths(workflows),
+      'dsh-studio-worktrees': paths(worktrees),
+      'dsh-studio-goal-continuity': paths(goalContinuity),
+      'dsh-studio-workflows': paths(workflows),
     }).toEqual(DESIGN)
   })
 })

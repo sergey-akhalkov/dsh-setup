@@ -10,18 +10,18 @@ import { fileURLToPath } from 'node:url';
  * installation, catalog listing, and prompt assembly never touch the network.
  */
 /** Cordis plugin name, equal to the package name. */
-export const name = '@dsh-setup/plugin-working-principles';
+export const name = '@dsh-studio/plugin-working-principles';
 /** Services both registrations depend on. */
 export const inject = ['skills', 'systemPrompt'];
 /** Skill provider name unique inside the global skill layer. */
-const PROVIDER_NAME = 'dsh-setup-working-principles';
+const PROVIDER_NAME = 'dsh-studio-working-principles';
 /**
  * `BUNDLED_SKILL_RANK` from `@deepseek-ai/dsh-skill@0.2.1-rc.3`, hardcoded
  * because the plugin intentionally imports no DSH package at runtime.
  */
 const BUNDLED_SKILL_RANK = 600;
 /** Namespaced prompt-section name, unique inside the system-prompt registry. */
-const SECTION_NAME = 'dsh-setup:working-principles';
+const SECTION_NAME = 'dsh-studio:working-principles';
 /** Prompt variable carrying the effective assumption policy. */
 export const DEFAULT_ON_PENDING_VARIABLE = 'goal_default_on_pending';
 /** Directly after the packaged lazy-dev ruleset (`100`), before plan policy (`500`). */
@@ -60,14 +60,14 @@ function skillAdapterNote() {
         '',
         '---',
         '',
-        'DeepSeek Harness adapter: this skill ships inside @dsh-setup/plugin-working-principles as first-party guidance adapted for this Harness; it is not pinned upstream text. The full contract is `working-principles/contract.md` in the same package.',
+        'DeepSeek Harness adapter: this skill ships inside @dsh-studio/plugin-working-principles as first-party guidance adapted for this Harness; it is not pinned upstream text. The full contract is `working-principles/contract.md` in the same package.',
     ].join('\n');
 }
 export function alwaysOnFooter() {
     return [
         '',
         '',
-        'Always-on: this contract ships in @dsh-setup/plugin-working-principles. Say "stop working principles" or "normal mode" to suspend it; set `alwaysOn: false` on the row to disable it.',
+        'Always-on: this contract ships in @dsh-studio/plugin-working-principles. Say "stop working principles" or "normal mode" to suspend it; set `alwaysOn: false` on the row to disable it.',
     ].join('\n');
 }
 /** Build the provider that lists both candidates and reads a body on demand. */

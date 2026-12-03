@@ -9,7 +9,7 @@
  */
 
 /** Prefix of every setup-owned row id. */
-export const SETUP_PREFIX = 'dsh-setup-'
+export const SETUP_PREFIX = 'dsh-studio-'
 
 /** One schema-declared secret slot, redacted by the Host. */
 export interface SecretView {

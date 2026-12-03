@@ -236,7 +236,7 @@ function fireFile(tree: unknown, file: unknown, value = 'selected'): { value: st
 /** A namespace whose only projected field is a list, so nothing is editable. */
 function fileNamespace(overrides: Partial<NamespaceView> = {}): NamespaceView {
   return namespaceView({
-    ns: 'dsh-setup-question-timeout',
+    ns: 'dsh-studio-question-timeout',
     schema: {
       uid: 500,
       refs: {
@@ -256,7 +256,7 @@ function fileNamespace(overrides: Partial<NamespaceView> = {}): NamespaceView {
 /** A namespace whose whole configuration is one root secret. */
 function secretNamespace(): NamespaceView {
   return namespaceView({
-    ns: 'dsh-setup-secret',
+    ns: 'dsh-studio-secret',
     schema: {
       uid: 600,
       refs: {
@@ -274,7 +274,7 @@ function secretNamespace(): NamespaceView {
 /** A file-only row whose map container holds one configured secret. */
 function nestedSecretFileNamespace(): NamespaceView {
   return namespaceView({
-    ns: 'dsh-setup-vault',
+    ns: 'dsh-studio-vault',
     schema: {
       uid: 800,
       refs: {
@@ -293,7 +293,7 @@ function nestedSecretFileNamespace(): NamespaceView {
 /** A file-only disabled object whose Host marker names a child secret. */
 function disabledSecretFileNamespace(): NamespaceView {
   return namespaceView({
-    ns: 'dsh-setup-disabled-auth',
+    ns: 'dsh-studio-disabled-auth',
     schema: {
       uid: 900,
       refs: {
@@ -312,7 +312,7 @@ function disabledSecretFileNamespace(): NamespaceView {
 /** A file-only union with both a root and a child Host secret marker. */
 function unionSecretFileNamespace(): NamespaceView {
   return namespaceView({
-    ns: 'dsh-setup-union-secret',
+    ns: 'dsh-studio-union-secret',
     schema: {
       uid: 910,
       refs: {
@@ -352,13 +352,13 @@ describe('settings page states', () => {
     const tree = renderPage(mirrorOf([simple]), noopForms)
     const text = textOf(tree)
     expect(text).toContain('Worktrees')
-    expect(text).toContain('dsh-setup-worktrees')
+    expect(text).toContain('dsh-studio-worktrees')
     expect(text).toContain(t('statusEditable'))
     expect(text).toContain(t('rowInheritedOnly'))
     const id = walk(tree).find(
-      (el) => el.type === 'code' && el.props.children === 'dsh-setup-worktrees',
+      (el) => el.type === 'code' && el.props.children === 'dsh-studio-worktrees',
     )
-    expect(id?.props.title).toBe('dsh-setup-worktrees')
+    expect(id?.props.title).toBe('dsh-studio-worktrees')
   })
 
   it('renders the DSH setup title row and the open-config control', () => {
@@ -423,11 +423,11 @@ describe('settings page states', () => {
 
   it('renders every live row and its fields at once without a selection step', () => {
     const tree = renderPage(
-      mirrorOf([namespaceView(), namespaceView({ ns: 'dsh-setup-workflows' })]),
+      mirrorOf([namespaceView(), namespaceView({ ns: 'dsh-studio-workflows' })]),
       noopForms,
     )
-    expect(inputById(tree, 'dsh-setup-dsh-setup-worktrees-count')).toBeDefined()
-    expect(inputById(tree, 'dsh-setup-dsh-setup-workflows-count')).toBeDefined()
+    expect(inputById(tree, 'dsh-setup-dsh-studio-worktrees-count')).toBeDefined()
+    expect(inputById(tree, 'dsh-setup-dsh-studio-workflows-count')).toBeDefined()
     expect(
       walk(tree)
         .filter((el) => el.type === 'h4')
@@ -507,7 +507,7 @@ describe('settings page states', () => {
     const tree = renderPage(mirrorOf([namespaceView()], false), noopForms)
     expect(textOf(tree)).toContain(t('readOnly'))
     expect(textOf(tree)).toContain(t('rowReadOnlyStatus'))
-    expect(inputById(tree, 'dsh-setup-dsh-setup-worktrees-count')?.props.disabled).toBe(true)
+    expect(inputById(tree, 'dsh-setup-dsh-studio-worktrees-count')?.props.disabled).toBe(true)
     expect(button(tree, t('formReset'))?.props.disabled).toBe(true)
     expect(button(tree, t('importButton'))?.props.disabled).toBe(true)
     expect(button(tree, t('exportButton'))?.props.disabled).toBe(false)
@@ -558,7 +558,7 @@ describe('settings page states', () => {
     fireFile(tree, {
       name: 'my-settings.json',
       text: async () =>
-        JSON.stringify({ version: 1, settings: { 'dsh-setup-worktrees': { count: 7 } } }),
+        JSON.stringify({ version: 1, settings: { 'dsh-studio-worktrees': { count: 7 } } }),
     })
     tree = renderPage(mirrorOf([namespaceView()]), noopForms)
     expect(textOf(tree)).toContain(t('importChosen', { name: 'my-settings.json' }))
@@ -597,11 +597,11 @@ describe('settings page states', () => {
       noopForms,
     )
     const text = textOf(tree)
-    expect(text).toContain('dsh-setup-disabled-auth')
+    expect(text).toContain('dsh-studio-disabled-auth')
     expect(text).toContain(t('formNestedSecrets'))
     expect(text).toContain('auth.token')
     // The union row carries a root Host marker: no marker at all.
-    expect(text).toContain('dsh-setup-union-secret')
+    expect(text).toContain('dsh-studio-union-secret')
     expect(text).not.toContain('shape.x')
     expect(
       walk(tree).filter((el) => el.type === 'article' && el.props['data-status'] === 'file'),
@@ -620,14 +620,14 @@ describe('settings page states', () => {
       snapshot.view?.namespaces ?? [],
     )
     let tree = renderPage(snapshot, forms)
-    expect(textOf(tree)).toContain('dsh-setup-secret')
+    expect(textOf(tree)).toContain('dsh-studio-secret')
     expect(textOf(tree)).toContain(t('statusFile'))
     expect(textOf(tree)).toContain(t('rowReasonSecret'))
     expect(textOf(tree)).not.toContain('hunter2')
     expect(textOf(tree)).not.toContain(t('formNestedSecrets'))
     fireFile(tree, {
       text: async () =>
-        JSON.stringify({ version: 1, settings: { 'dsh-setup-secret': { count: 7 } } }),
+        JSON.stringify({ version: 1, settings: { 'dsh-studio-secret': { count: 7 } } }),
     })
     await flush()
     tree = renderPage(snapshot, forms)
@@ -675,7 +675,7 @@ describe('settings page states', () => {
     })
     tree = renderPage(initial, forms)
     expect(fileInput(tree).props.disabled).toBe(true)
-    releaseFile?.(JSON.stringify({ version: 1, settings: { 'dsh-setup-worktrees': { count: 7 } } }))
+    releaseFile?.(JSON.stringify({ version: 1, settings: { 'dsh-studio-worktrees': { count: 7 } } }))
     await flush()
     tree = renderPage(initial, forms)
     expect(textOf(tree)).toContain(t('importApplied'))
@@ -721,7 +721,7 @@ describe('settings page states', () => {
     let tree = renderPage(current, forms)
     fireFile(tree, {
       text: async () =>
-        JSON.stringify({ version: 1, settings: { 'dsh-setup-worktrees': { count: 7 } } }),
+        JSON.stringify({ version: 1, settings: { 'dsh-studio-worktrees': { count: 7 } } }),
     })
     await flush()
     tree = renderPage(current, forms)
@@ -763,7 +763,7 @@ describe('settings page states', () => {
     let tree = renderPage(snapshot, forms)
     fireFile(tree, {
       text: async () =>
-        JSON.stringify({ version: 1, settings: { 'dsh-setup-worktrees': { count: 7 } } }),
+        JSON.stringify({ version: 1, settings: { 'dsh-studio-worktrees': { count: 7 } } }),
     })
     await flush()
     tree = renderPage(snapshot, forms)
@@ -816,7 +816,7 @@ describe('settings page states', () => {
     let tree = renderPage(stale, forms)
     fireFile(tree, {
       text: async () =>
-        JSON.stringify({ version: 1, settings: { 'dsh-setup-worktrees': { count: 7 } } }),
+        JSON.stringify({ version: 1, settings: { 'dsh-studio-worktrees': { count: 7 } } }),
     })
     await flush()
     tree = renderPage(stale, forms)
@@ -833,7 +833,7 @@ describe('settings page states', () => {
     let tree = renderPage(mirrorOf([namespaceView()]), forms)
     fireFile(tree, {
       text: async () =>
-        JSON.stringify({ version: 1, settings: { 'dsh-setup-worktrees': { count: 7 } } }),
+        JSON.stringify({ version: 1, settings: { 'dsh-studio-worktrees': { count: 7 } } }),
     })
     await flush()
     tree = renderPage(mirrorOf([namespaceView()]), forms)
@@ -858,7 +858,7 @@ describe('settings page states', () => {
     })
     const file = {
       text: async () =>
-        JSON.stringify({ version: 1, settings: { 'dsh-setup-worktrees': { count: 7 } } }),
+        JSON.stringify({ version: 1, settings: { 'dsh-studio-worktrees': { count: 7 } } }),
     }
     let tree = renderPage(mirrorOf([namespaceView()]), forms)
     const first = fireFile(tree, file)
@@ -872,7 +872,7 @@ describe('settings page states', () => {
 
   it('renders a mixed import report without reviving a staged batch', async () => {
     const worktrees = namespaceView()
-    const workflows = namespaceView({ ns: 'dsh-setup-workflows' })
+    const workflows = namespaceView({ ns: 'dsh-studio-workflows' })
     const snapshot = mirrorOf([worktrees, workflows])
     const forms = fakeForms(async () => true, 3, [worktrees, workflows])
     let tree = renderPage(snapshot, forms)
@@ -881,8 +881,8 @@ describe('settings page states', () => {
         JSON.stringify({
           version: 1,
           settings: {
-            'dsh-setup-workflows': { unknown: 1 },
-            'dsh-setup-worktrees': { count: 7 },
+            'dsh-studio-workflows': { unknown: 1 },
+            'dsh-studio-worktrees': { count: 7 },
           },
         }),
     })
@@ -897,7 +897,7 @@ describe('settings page states', () => {
 })
 
 describe('immediate writes', () => {
-  const countId = 'dsh-setup-dsh-setup-worktrees-count'
+  const countId = 'dsh-setup-dsh-studio-worktrees-count'
 
   it('stages a text value on change and writes it once on blur', async () => {
     const writes: unknown[] = []
@@ -964,7 +964,7 @@ describe('immediate writes', () => {
       namespaceView({ schema, base: {}, user: undefined, value: {}, secrets: [] }),
     ])
     let tree = renderPage(snapshot, forms)
-    const id = 'dsh-setup-dsh-setup-worktrees-points'
+    const id = 'dsh-setup-dsh-studio-worktrees-points'
     setInput(tree, id, '')
     tree = renderPage(snapshot, forms)
     blurInput(tree, id, '')
@@ -989,7 +989,7 @@ describe('immediate writes', () => {
       namespaceView({ schema, base: {}, user: { points: 3 }, value: { points: 3 }, secrets: [] }),
     ])
     let tree = renderPage(snapshot, forms)
-    const id = 'dsh-setup-dsh-setup-worktrees-points'
+    const id = 'dsh-setup-dsh-studio-worktrees-points'
     setInput(tree, id, '')
     tree = renderPage(snapshot, forms)
     expect(textOf(tree)).toContain(t('formInvalidNumber'))
@@ -1193,7 +1193,7 @@ describe('immediate writes', () => {
       namespaceView({ schema, base: {}, user: undefined, value: {}, secrets: [] }),
     ])
     let tree = renderPage(snapshot, forms)
-    blurInput(tree, 'dsh-setup-dsh-setup-worktrees-note', '')
+    blurInput(tree, 'dsh-setup-dsh-studio-worktrees-note', '')
     await flush()
     expect(writes).toEqual([])
     click(tree, t('exportButton'))
@@ -1427,7 +1427,7 @@ describe('immediate writes', () => {
     let reads = 0
     const explicit = namespaceView({ user: { count: 7 }, value: { ...VALUE, count: 7 } })
     // Every remaining field is read-only, so the row leaves the live list.
-    const moved = fileNamespace({ ns: 'dsh-setup-worktrees' })
+    const moved = fileNamespace({ ns: 'dsh-studio-worktrees' })
     let current = explicit
     const forms: ConfigFormsLike = {
       get: () => ({
@@ -1596,8 +1596,8 @@ describe('row card states', () => {
     })
     const tree = renderCard(row)
     for (const id of [
-      'dsh-setup-dsh-setup-worktrees-count',
-      'dsh-setup-dsh-setup-worktrees-group/limit',
+      'dsh-setup-dsh-studio-worktrees-count',
+      'dsh-setup-dsh-studio-worktrees-group/limit',
     ]) {
       expect(inputById(tree, id)?.props.disabled).toBe(true)
     }

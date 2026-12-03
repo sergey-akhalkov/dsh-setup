@@ -6,7 +6,7 @@ import type { Context } from '@deepseek-ai/cordis';
  * renderer. There is no always-on section, no tool, and no Client half.
  */
 /** Cordis plugin name, equal to the package name. */
-export declare const name = "@dsh-setup/plugin-answer-page";
+export declare const name = "@dsh-studio/plugin-answer-page";
 /** Service the registration depends on. */
 export declare const inject: string[];
 /** One vendored file's provenance entry. */

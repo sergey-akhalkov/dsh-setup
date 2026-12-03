@@ -26,7 +26,7 @@ describe('deterministic export', () => {
   it('writes the version-1 document from the explicit portable values', () => {
     const result = exportDocument(settingsViewOf([EXPLICIT]))
     expect(result.document).toEqual(
-      document({ 'dsh-setup-worktrees': { count: 7, group: { limit: 9 }, mode: 'off' } }),
+      document({ 'dsh-studio-worktrees': { count: 7, group: { limit: 9 }, mode: 'off' } }),
     )
     expect(result.text).toBe(`${JSON.stringify(result.document, null, 2)}\n`)
     expect(result.empty).toBe(false)
@@ -37,26 +37,26 @@ describe('deterministic export', () => {
 
   it('sorts row ids and nested keys', () => {
     const first = row({
-      ns: 'dsh-setup-zeta',
+      ns: 'dsh-studio-zeta',
       user: { group: { note: 'later', limit: 1 }, count: 2 },
       value: { ...VALUE, group: { note: 'later', limit: 1 }, count: 2 },
     })
     const second = row({
-      ns: 'dsh-setup-alpha',
+      ns: 'dsh-studio-alpha',
       user: { count: 4 },
       value: { ...VALUE, count: 4 },
     })
     const result = exportDocument(settingsViewOf([first, second]))
-    expect(Object.keys(result.document.settings)).toEqual(['dsh-setup-alpha', 'dsh-setup-zeta'])
-    expect(Object.keys(result.document.settings['dsh-setup-zeta'] ?? {})).toEqual([
+    expect(Object.keys(result.document.settings)).toEqual(['dsh-studio-alpha', 'dsh-studio-zeta'])
+    expect(Object.keys(result.document.settings['dsh-studio-zeta'] ?? {})).toEqual([
       'count',
       'group',
     ])
     expect(
-      Object.keys((result.document.settings['dsh-setup-zeta']?.group ?? {}) as object),
+      Object.keys((result.document.settings['dsh-studio-zeta']?.group ?? {}) as object),
     ).toEqual(['limit', 'note'])
-    expect(result.text.indexOf('dsh-setup-alpha')).toBeLessThan(
-      result.text.indexOf('dsh-setup-zeta'),
+    expect(result.text.indexOf('dsh-studio-alpha')).toBeLessThan(
+      result.text.indexOf('dsh-studio-zeta'),
     )
   })
 
@@ -68,7 +68,7 @@ describe('deterministic export', () => {
 
   it('exports an enum choice as a portable string', () => {
     const result = exportDocument(settingsViewOf([EXPLICIT]))
-    expect(result.document.settings['dsh-setup-worktrees']?.mode).toBe('off')
+    expect(result.document.settings['dsh-studio-worktrees']?.mode).toBe('off')
   })
 
   it('excludes every non-portable explicit value and counts it', () => {
@@ -83,7 +83,7 @@ describe('deterministic export', () => {
       value: { ...VALUE, count: 7 },
     })
     const result = exportDocument(settingsViewOf([messy]))
-    expect(result.document.settings['dsh-setup-worktrees']).toEqual({ count: 7 })
+    expect(result.document.settings['dsh-studio-worktrees']).toEqual({ count: 7 })
     expect(result.excluded).toBe(5)
   })
 
@@ -93,7 +93,7 @@ describe('deterministic export', () => {
       value: { ...VALUE, count: 7 },
     })
     const result = exportDocument(settingsViewOf([secret]))
-    expect(result.document.settings['dsh-setup-worktrees']).toEqual({ count: 7 })
+    expect(result.document.settings['dsh-studio-worktrees']).toEqual({ count: 7 })
     expect(result.text).not.toContain('not-redacted-in-this-fixture')
     expect(result.excluded).toBe(1)
   })
@@ -133,7 +133,7 @@ describe('deterministic export', () => {
     expect(result.document.settings).toEqual({})
     expect(result.excluded).toBe(1)
     expect(
-      planImport([hidden], document({ 'dsh-setup-worktrees': { count: 7 } }))[0],
+      planImport([hidden], document({ 'dsh-studio-worktrees': { count: 7 } }))[0],
     ).toMatchObject({
       status: 'rejected',
     })
@@ -199,7 +199,7 @@ describe('deterministic export', () => {
       secrets: [],
     })
     const result = exportDocument(settingsViewOf([hidden]))
-    expect(result.document.settings['dsh-setup-worktrees']).toEqual({ count: 7 })
+    expect(result.document.settings['dsh-studio-worktrees']).toEqual({ count: 7 })
     expect(result.excluded).toBe(1)
   })
 
@@ -225,7 +225,7 @@ describe('deterministic export', () => {
       ]),
     )
     const result = exportDocument(view)
-    expect(result.document.settings['dsh-setup-worktrees']).toEqual({ count: 7 })
+    expect(result.document.settings['dsh-studio-worktrees']).toEqual({ count: 7 })
     expect(result.excluded).toBe(1)
   })
 
@@ -301,17 +301,17 @@ describe('deterministic export', () => {
     expect(exportDocument(settingsViewOf([inheritedOnly])).document.settings).toEqual({})
     const explicit = row({ user: { count: 3 }, secrets: [] })
     expect(exportDocument(settingsViewOf([explicit])).document.settings).toEqual({
-      'dsh-setup-worktrees': { count: 3 },
+      'dsh-studio-worktrees': { count: 3 },
     })
   })
 })
 
 describe('document parsing', () => {
   it('parses a valid document', () => {
-    const parsed = parseExportDocument('{"version":1,"settings":{"dsh-setup-worktrees":{}}}')
+    const parsed = parseExportDocument('{"version":1,"settings":{"dsh-studio-worktrees":{}}}')
     expect(parsed).toEqual({
       ok: true,
-      document: { version: 1, settings: { 'dsh-setup-worktrees': {} } },
+      document: { version: 1, settings: { 'dsh-studio-worktrees': {} } },
     })
   })
 
@@ -336,7 +336,7 @@ describe('apply-only import planning', () => {
   it('computes set operations for every named changed value', () => {
     const plans = planImport(
       [row({ value: { ...VALUE, count: 3 } })],
-      document({ 'dsh-setup-worktrees': { count: 7, mode: 'all', group: { limit: 9 } } }),
+      document({ 'dsh-studio-worktrees': { count: 7, mode: 'all', group: { limit: 9 } } }),
     )
     expect(plans).toHaveLength(1)
     expect(plans[0]?.status).toBeUndefined()
@@ -347,10 +347,10 @@ describe('apply-only import planning', () => {
 
   it('changes nothing for an empty document or an absent row and field', () => {
     expect(planImport([row()], document({}))).toEqual([])
-    expect(planImport([row()], document({ 'dsh-setup-missing': { count: 1 } }))[0]?.status).toBe(
+    expect(planImport([row()], document({ 'dsh-studio-missing': { count: 1 } }))[0]?.status).toBe(
       'missing',
     )
-    expect(planImport([row()], document({ 'dsh-setup-worktrees': {} }))[0]?.status).toBe(
+    expect(planImport([row()], document({ 'dsh-studio-worktrees': {} }))[0]?.status).toBe(
       'unchanged',
     )
   })
@@ -367,7 +367,7 @@ describe('apply-only import planning', () => {
       [{ mode: 'sometimes' }, /must be one of/u],
     ]
     for (const [values, expected] of cases) {
-      const plan = planImport([row()], document({ 'dsh-setup-worktrees': values }))[0]
+      const plan = planImport([row()], document({ 'dsh-studio-worktrees': values }))[0]
       expect(plan?.status).toBe('rejected')
       expect(plan?.reason).toMatch(expected)
       expect(plan?.ops).toEqual([])
@@ -376,32 +376,32 @@ describe('apply-only import planning', () => {
 
   it('rejects one row without blocking the others', () => {
     const other = row({
-      ns: 'dsh-setup-workflows',
+      ns: 'dsh-studio-workflows',
       user: { count: 2 },
       value: { ...VALUE, count: 2 },
     })
     const plans = planImport(
       [row(), other],
       document({
-        'dsh-setup-workflows': { count: 2 },
-        'dsh-setup-worktrees': { unknown: 1 },
+        'dsh-studio-workflows': { count: 2 },
+        'dsh-studio-worktrees': { unknown: 1 },
       }),
     )
     expect(plans.map((plan) => [plan.id, plan.status ?? 'ready'])).toEqual([
-      ['dsh-setup-workflows', 'unchanged'],
-      ['dsh-setup-worktrees', 'rejected'],
+      ['dsh-studio-workflows', 'unchanged'],
+      ['dsh-studio-worktrees', 'rejected'],
     ])
 
     const applied = planImport(
       [row(), other],
       document({
-        'dsh-setup-workflows': { count: 4 },
-        'dsh-setup-worktrees': { unknown: 1 },
+        'dsh-studio-workflows': { count: 4 },
+        'dsh-studio-worktrees': { unknown: 1 },
       }),
     )
     expect(applied.map((plan) => [plan.id, plan.status ?? 'ready'])).toEqual([
-      ['dsh-setup-workflows', 'ready'],
-      ['dsh-setup-worktrees', 'rejected'],
+      ['dsh-studio-workflows', 'ready'],
+      ['dsh-studio-worktrees', 'rejected'],
     ])
     expect(applied[0]?.ops).toEqual([{ op: 'set', path: ['count'], value: 4 }])
   })
@@ -411,7 +411,7 @@ describe('apply-only import planning', () => {
     const plans = planImport([EXPLICIT], exported.document)
     expect(plans).toEqual([
       {
-        id: 'dsh-setup-worktrees',
+        id: 'dsh-studio-worktrees',
         row: EXPLICIT,
         status: 'unchanged',
         ops: [],
@@ -430,12 +430,12 @@ describe('apply-only import planning', () => {
       value: { ...VALUE, count: 7 },
     })
     const exported = exportDocument(settingsViewOf([expressionRow]))
-    expect(exported.document.settings['dsh-setup-worktrees']).toEqual({ count: 7 })
+    expect(exported.document.settings['dsh-studio-worktrees']).toEqual({ count: 7 })
     expect(planImport([expressionRow], exported.document)[0]?.status).toBe('unchanged')
   })
 
   it('applies a different enum choice as a set operation', () => {
-    const plans = planImport([row()], document({ 'dsh-setup-worktrees': { mode: 'all' } }))
+    const plans = planImport([row()], document({ 'dsh-studio-worktrees': { mode: 'all' } }))
     expect(plans[0]?.ops).toEqual([{ op: 'set', path: ['mode'], value: 'all' }])
   })
 
@@ -444,7 +444,7 @@ describe('apply-only import planning', () => {
     // inherited 3. The write is planned, and the Host may then drop the row's
     // explicit defaults; the effective values stay inherited either way.
     const explicit = row({ user: { count: 7 }, value: { ...VALUE, count: 7 } })
-    const plans = planImport([explicit], document({ 'dsh-setup-worktrees': { count: 3 } }))
+    const plans = planImport([explicit], document({ 'dsh-studio-worktrees': { count: 3 } }))
     expect(plans[0]?.ops).toEqual([{ op: 'set', path: ['count'], value: 3 }])
   })
 
@@ -470,14 +470,14 @@ describe('apply-only import planning', () => {
       secrets: [],
     })
     const exported = exportDocument(settingsViewOf([changed]))
-    expect(exported.document.settings['dsh-setup-worktrees']).toEqual({
+    expect(exported.document.settings['dsh-studio-worktrees']).toEqual({
       level: 2,
       toggle: false,
     })
     expect(planImport([changed], exported.document)[0]?.status).toBe('unchanged')
     const plan = planImport(
       [changed],
-      document({ 'dsh-setup-worktrees': { level: 1, toggle: true } }),
+      document({ 'dsh-studio-worktrees': { level: 1, toggle: true } }),
     )
     expect(plan[0]?.ops).toEqual([
       { op: 'set', path: ['level'], value: 1 },
@@ -485,7 +485,7 @@ describe('apply-only import planning', () => {
     ])
     const wrong = planImport(
       [changed],
-      document({ 'dsh-setup-worktrees': { level: '2', toggle: 1 } }),
+      document({ 'dsh-studio-worktrees': { level: '2', toggle: 1 } }),
     )[0]
     expect(wrong?.status).toBe('rejected')
     expect(wrong?.ops).toEqual([])
@@ -508,7 +508,7 @@ describe('apply-only import planning', () => {
     })
     const exported = exportDocument(settingsViewOf([row]))
     expect(planImport([row], exported.document)[0]?.status).toBe('unchanged')
-    const off = planImport([row], document({ 'dsh-setup-worktrees': { score: 0.35 } }))[0]
+    const off = planImport([row], document({ 'dsh-studio-worktrees': { score: 0.35 } }))[0]
     expect(off?.status).toBe('rejected')
     expect(off?.reason).toMatch(/multiple of 0\.1/u)
     expect(off?.ops).toEqual([])
@@ -531,7 +531,7 @@ describe('apply-only import planning', () => {
     })
     const plan = planImport(
       [expressionRow],
-      document({ 'dsh-setup-worktrees': { __jsExpr: 'process.env.X', count: 7 } }),
+      document({ 'dsh-studio-worktrees': { __jsExpr: 'process.env.X', count: 7 } }),
     )[0]
     expect(plan?.status).toBe('rejected')
     expect(plan?.reason).toMatch(/unevaluated expression/u)
@@ -541,7 +541,7 @@ describe('apply-only import planning', () => {
   it('rejects a literal dotted key instead of aliasing a nested field', () => {
     const plans = planImport(
       [row({ user: { count: 7 }, value: { ...VALUE, count: 7 } })],
-      document({ 'dsh-setup-worktrees': { 'group.limit': 9, count: 7 } }),
+      document({ 'dsh-studio-worktrees': { 'group.limit': 9, count: 7 } }),
     )
     expect(plans[0]).toMatchObject({ status: 'rejected', ops: [] })
     expect(plans[0]?.reason).toMatch(/"group\.limit" is not an editable, portable field/u)
@@ -551,20 +551,20 @@ describe('apply-only import planning', () => {
     let deep: Record<string, unknown> = { value: 1 }
     for (let index = 0; index < 20_000; index += 1) deep = { nested: deep }
     const good = row({
-      ns: 'dsh-setup-workflows',
+      ns: 'dsh-studio-workflows',
       user: { count: 2 },
       value: { ...VALUE, count: 2 },
     })
     const plans = planImport(
       [row(), good],
       document({
-        'dsh-setup-workflows': { count: 4 },
-        'dsh-setup-worktrees': { missing: deep },
+        'dsh-studio-workflows': { count: 4 },
+        'dsh-studio-worktrees': { missing: deep },
       }),
     )
     expect(plans.map((plan) => [plan.id, plan.status ?? 'ready'])).toEqual([
-      ['dsh-setup-workflows', 'ready'],
-      ['dsh-setup-worktrees', 'rejected'],
+      ['dsh-studio-workflows', 'ready'],
+      ['dsh-studio-worktrees', 'rejected'],
     ])
     expect(plans[1]?.ops).toEqual([])
   })
@@ -574,7 +574,7 @@ describe('apply-only import planning', () => {
       [11, /must be at most 10/u],
       [-1, /must be at least 0/u],
     ] as const) {
-      const plan = planImport([row()], document({ 'dsh-setup-worktrees': { count: value } }))[0]
+      const plan = planImport([row()], document({ 'dsh-studio-worktrees': { count: value } }))[0]
       expect(plan?.status).toBe('rejected')
       expect(plan?.reason).toMatch(reason)
       expect(plan?.ops).toEqual([])
@@ -595,7 +595,7 @@ describe('apply-only import planning', () => {
       base: { count: 3 },
       secrets: [],
     })
-    const plan = planImport([disabled], document({ 'dsh-setup-worktrees': { count: 7 } }))[0]
+    const plan = planImport([disabled], document({ 'dsh-studio-worktrees': { count: 7 } }))[0]
     expect(plan?.status).toBe('rejected')
     expect(plan?.reason).toMatch(/disabled by its schema/u)
     expect(plan?.ops).toEqual([])
@@ -610,7 +610,7 @@ describe('apply-only import planning', () => {
       },
     }
     const namespace = namespaceView({
-      ns: 'dsh-setup-secret',
+      ns: 'dsh-studio-secret',
       schema,
       value: { count: 3 },
       base: { count: 3 },
@@ -628,7 +628,7 @@ describe('apply-only import planning', () => {
       writable: true,
       model: buildFormModel(namespace),
     }
-    const plan = planImport([secretRow], document({ 'dsh-setup-secret': { count: 7 } }))[0]
+    const plan = planImport([secretRow], document({ 'dsh-studio-secret': { count: 7 } }))[0]
     expect(plan?.status).toBe('rejected')
     expect(plan?.reason).toMatch(/secret field/u)
     expect(plan?.ops).toEqual([])

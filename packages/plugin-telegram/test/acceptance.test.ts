@@ -230,7 +230,7 @@ describe('packaged-host acceptance', () => {
     // the synthetic credentials and the disabled:false selection.
     const setupDir = fileURLToPath(new URL('../../setup/', import.meta.url))
     const patch = parseYaml(readFileSync(join(setupDir, 'cordis.patch.yml'), 'utf8')) as unknown
-    const row = setupRow(patch, 'dsh-setup-telegram')
+    const row = setupRow(patch, 'dsh-studio-telegram')
     expect(row).toBeDefined()
     expect(row?.disabled).toBe(true)
     const rowConfig =

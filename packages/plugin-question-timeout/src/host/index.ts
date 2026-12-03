@@ -13,7 +13,7 @@ export interface Config {
   timeout?: number
 }
 
-export const name = '@dsh-setup/plugin-question-timeout'
+export const name = '@dsh-studio/plugin-question-timeout'
 
 /**
  * The profile services read here. Without this declaration the row activates before the Host
@@ -67,8 +67,10 @@ interface HmrLike {
 const ASK_TOOL = 'tool-ask-user'
 const PRESET_PREFIX = 'preset-'
 const DEFAULT_TIMEOUT = 300
+// shortcut: the settings file keeps the pre-rebrand spelling so existing owner settings survive;
+// rename it only together with a migration that rewrites the persisted file.
 const FILE = '.dsh-setup-question-timeout.json'
-const LOGGER = 'dsh-setup-question-timeout'
+const LOGGER = 'dsh-studio-question-timeout'
 
 /** Resolve options with their documented defaults. */
 export function resolveOptions(config: Config = {}): Options {

@@ -46,9 +46,9 @@ window.__ModuleLoader__.load({
       phase: "plain"
     };
     var inject = ["slots", "locale"];
-    var NS = "dsh-setup-admin-indicator";
-    var STATUS_PATH = "/plugins/dsh-setup-admin-indicator/status";
-    var SHORTCUT_PATH = "/plugins/dsh-setup-admin-indicator/shortcut";
+    var NS = "dsh-studio-admin-indicator";
+    var STATUS_PATH = "/plugins/dsh-studio-admin-indicator/status";
+    var SHORTCUT_PATH = "/plugins/dsh-studio-admin-indicator/shortcut";
     async function runAction(fetcher = fetch) {
       try {
         const response = await fetcher(SHORTCUT_PATH, {

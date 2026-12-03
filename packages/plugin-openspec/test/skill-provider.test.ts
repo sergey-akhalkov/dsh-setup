@@ -79,7 +79,7 @@ function stripFrontmatter(text: string): string {
 describe('openspec plugin', () => {
   it('exports the package identity and the injected service', async () => {
     const plugin = await loadPlugin()
-    expect(plugin.name).toBe('@dsh-setup/plugin-openspec')
+    expect(plugin.name).toBe('@dsh-studio/plugin-openspec')
     expect(plugin.inject).toEqual(['skills'])
   })
 
@@ -90,14 +90,14 @@ describe('openspec plugin', () => {
 
     expect(providers).toHaveLength(1)
     const provider = providers[0]
-    expect(provider?.name).toBe('dsh-setup-openspec')
+    expect(provider?.name).toBe('dsh-studio-openspec')
     const candidates = (await provider?.list()) ?? []
     expect(candidates.map((candidate) => candidate.name)).toEqual(
       lock.skills.map((skill) => skill.name),
     )
     for (const candidate of candidates) {
       expect(candidate).toMatchObject({
-        provider: 'dsh-setup-openspec',
+        provider: 'dsh-studio-openspec',
         source: 'bundled',
         rank: 600,
         resourceBase: { kind: 'directory' },
@@ -138,13 +138,13 @@ describe('openspec plugin', () => {
       expect(definition?.content).toContain('.dsh/skills/openspec-')
       const content = definition?.content ?? ''
       if (guidanceSkills.has(candidate.name)) {
-        expect(content).toContain('## Task lanes (dsh-setup guidance)')
+        expect(content).toContain('## Task lanes (dsh-studio guidance)')
         expect(content).toContain(guidance.trim())
-        expect(content.indexOf('## Task lanes (dsh-setup guidance)')).toBeLessThan(
+        expect(content.indexOf('## Task lanes (dsh-studio guidance)')).toBeLessThan(
           content.indexOf('DeepSeek Harness adapter:'),
         )
       } else {
-        expect(content).not.toContain('## Task lanes (dsh-setup guidance)')
+        expect(content).not.toContain('## Task lanes (dsh-studio guidance)')
       }
       expect(content.trimEnd().endsWith('does not install runtime prerequisites.')).toBe(true)
     }

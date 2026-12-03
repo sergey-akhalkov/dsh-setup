@@ -184,7 +184,7 @@ function createFixture(options: FixtureOptions = {}): Fixture {
 describe('answer-page plugin', () => {
   it('exports the package identity and the only injected service', async () => {
     const plugin = await loadPlugin()
-    expect(plugin.name).toBe('@dsh-setup/plugin-answer-page')
+    expect(plugin.name).toBe('@dsh-studio/plugin-answer-page')
     expect(plugin.inject).toEqual(['skills'])
   })
 
@@ -195,14 +195,14 @@ describe('answer-page plugin', () => {
 
     expect(providers).toHaveLength(1)
     const provider = providers[0]
-    expect(provider?.name).toBe('dsh-setup-answer-page')
+    expect(provider?.name).toBe('dsh-studio-answer-page')
     const candidates = await provider?.list()
     expect(candidates).toHaveLength(1)
     const candidate = candidates?.[0]
     expect(candidate).toMatchObject({
       name: 'answer-me-with-html',
       invocation: { modelInvocable: true, userInvocable: true },
-      provider: 'dsh-setup-answer-page',
+      provider: 'dsh-studio-answer-page',
       source: 'bundled',
       rank: 600,
       resourceBase: { kind: 'directory' },

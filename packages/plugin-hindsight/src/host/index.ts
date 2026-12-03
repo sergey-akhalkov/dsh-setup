@@ -111,7 +111,7 @@ export { packArchive, unpackArchive } from './export-zip.js'
  */
 
 /** Cordis plugin name, equal to the package name. */
-export const name = '@dsh-setup/plugin-hindsight'
+export const name = '@dsh-studio/plugin-hindsight'
 
 /** The official plugin binds the agent lifecycle events. */
 export const inject = ['agents']

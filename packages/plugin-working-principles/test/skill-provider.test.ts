@@ -115,7 +115,7 @@ const collapse = (text: string): string => text.split(/\s+/).filter(Boolean).joi
 describe('working-principles plugin', () => {
   it('exports the package identity and both injected services', async () => {
     const plugin = await loadPlugin()
-    expect(plugin.name).toBe('@dsh-setup/plugin-working-principles')
+    expect(plugin.name).toBe('@dsh-studio/plugin-working-principles')
     expect(plugin.inject).toEqual(['skills', 'systemPrompt'])
   })
 
@@ -126,7 +126,7 @@ describe('working-principles plugin', () => {
 
     expect(providers).toHaveLength(1)
     const provider = providers[0]
-    expect(provider?.name).toBe('dsh-setup-working-principles')
+    expect(provider?.name).toBe('dsh-studio-working-principles')
     const candidates = (await provider?.list()) ?? []
     expect(candidates.map((candidate) => candidate.name)).toEqual([
       'working-principles',
@@ -137,7 +137,7 @@ describe('working-principles plugin', () => {
     for (const candidate of candidates) {
       expect(candidate).toMatchObject({
         invocation: { modelInvocable: true, userInvocable: true },
-        provider: 'dsh-setup-working-principles',
+        provider: 'dsh-studio-working-principles',
         source: 'bundled',
         rank: 600,
         resourceBase: { kind: 'directory' },
@@ -173,7 +173,7 @@ describe('working-principles plugin', () => {
 
     expect(sections).toHaveLength(1)
     const section = sections[0]
-    expect(section?.name).toBe('dsh-setup:working-principles')
+    expect(section?.name).toBe('dsh-studio:working-principles')
     expect(section?.order).toBe(110)
     expect(section?.interpolate).not.toBe(false)
     expect(section?.text.startsWith(contractAsset)).toBe(true)

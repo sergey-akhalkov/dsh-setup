@@ -14,7 +14,7 @@ const packageDir = fileURLToPath(new URL('..', import.meta.url))
 
 describe('goal continuity package', () => {
   it('emits the bundle identity', () => {
-    expect(name).toBe('@dsh-setup/plugin-goal-continuity')
+    expect(name).toBe('@dsh-studio/plugin-goal-continuity')
     expect(inject).toEqual(['agents', 'goals', 'tools'])
   })
 

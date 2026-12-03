@@ -14,7 +14,7 @@ import { NotificationsSettingsRow } from './settings.tsx'
 export const inject = ['slots', 'locale']
 
 /** The registration id in both slots; it matches the generated row id. */
-export const REGISTRATION_ID = 'dsh-setup-notifications'
+export const REGISTRATION_ID = 'dsh-studio-notifications'
 
 interface SlotsFace {
   inject(key: string, callback: () => () => void): () => void

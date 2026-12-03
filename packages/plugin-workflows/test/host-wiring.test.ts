@@ -53,7 +53,7 @@ const OPENSPEC_WORKFLOW_ASSETS = join(
   'workflows',
 )
 definitionsRegistry.register({
-  source: '@dsh-setup/plugin-openspec',
+  source: '@dsh-studio/plugin-openspec',
   definitions: [
     JSON.parse(readFileSync(join(OPENSPEC_WORKFLOW_ASSETS, 'change-intake.json'), 'utf8')),
   ],
@@ -2644,7 +2644,7 @@ describe('task-review runtime from a tasks.md change', () => {
       release = resolve
     })
     const unregister = definitionsRegistry.register({
-      source: '@dsh-setup/test-fencing',
+      source: '@dsh-studio/test-fencing',
       definitions: [fenceDefinition()],
     })
     try {
@@ -2691,7 +2691,7 @@ describe('task-review runtime from a tasks.md change', () => {
       release = resolve
     })
     const unregister = definitionsRegistry.register({
-      source: '@dsh-setup/test-fencing',
+      source: '@dsh-studio/test-fencing',
       definitions: [fenceDefinition()],
     })
     try {
@@ -2741,7 +2741,7 @@ describe('task-review runtime from a tasks.md change', () => {
       release = resolve
     })
     const unregister = definitionsRegistry.register({
-      source: '@dsh-setup/test-fencing',
+      source: '@dsh-studio/test-fencing',
       definitions: [fenceDefinition()],
     })
     try {

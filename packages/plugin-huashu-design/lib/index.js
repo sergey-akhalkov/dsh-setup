@@ -15,12 +15,12 @@ import { dirname, join } from 'node:path';
  * and the entry disappears when that package is absent, so the installer's
  * pinned fetch stays the only source of the skill.
  */
-export const name = '@dsh-setup/plugin-huashu-design';
+export const name = '@dsh-studio/plugin-huashu-design';
 export const inject = ['skills'];
 /** Skill name the upstream package declares and this provider replaces in the catalog. */
 const SKILL_NAME = 'huashu-design';
 /** Provider name unique inside the global skill layer. */
-const PROVIDER_NAME = 'dsh-setup-huashu-design';
+const PROVIDER_NAME = 'dsh-studio-huashu-design';
 /**
  * Rank between a user skill (`USER_AGENTS_RANK` 500 in the filesystem provider)
  * and the bundled root (`BUNDLED_SKILL_RANK` 600): a local copy of the skill

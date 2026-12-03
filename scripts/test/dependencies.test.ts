@@ -268,7 +268,7 @@ function baseFiles(): Record<string, string> {
       '      - serena-agent==1.7.0',
     ].join('\n'),
     'packages/plugin-codex/package.json': JSON.stringify({
-      name: '@dsh-setup/plugin-codex',
+      name: '@dsh-studio/plugin-codex',
       dependencies: {
         '@deepseek-ai/dsh-brand': '0.2.2-rc.2',
         '@deepseek-ai/schemastery': '~3.18.5',
@@ -277,15 +277,15 @@ function baseFiles(): Record<string, string> {
     }),
     'packages/plugin-codex/NOTICE': notice(),
     'packages/plugin-hindsight/package.json': JSON.stringify({
-      name: '@dsh-setup/plugin-hindsight',
+      name: '@dsh-studio/plugin-hindsight',
       dependencies: { fflate: '0.8.3' },
     }),
     'packages/plugin-workflows/package.json': JSON.stringify({
-      name: '@dsh-setup/plugin-workflows',
+      name: '@dsh-studio/plugin-workflows',
       dependencies: { yaml: '2.9.1' },
     }),
     'packages/plugin-mcp/package.json': JSON.stringify({
-      name: '@dsh-setup/plugin-mcp',
+      name: '@dsh-studio/plugin-mcp',
       dependencies: { '@modelcontextprotocol/client': '2.2.0' },
     }),
     'packages/setup/node_modules/@deepseek-ai/schemastery/package.json': JSON.stringify({
@@ -507,7 +507,7 @@ describe('dependency inventory agreement', () => {
     const files = {
       ...baseFiles(),
       'packages/plugin-codex/package.json': JSON.stringify({
-        name: '@dsh-setup/plugin-codex',
+        name: '@dsh-studio/plugin-codex',
         dependencies: {
           '@deepseek-ai/dsh-brand': '0.2.2-rc.2',
           '@deepseek-ai/schemastery': '>=3.19.0-rc.1 <3.19.0',
@@ -526,11 +526,11 @@ describe('dependency inventory agreement', () => {
   it('validates a pin bump against the proposed generated bundle', () => {
     const bumpFiles = baseFiles()
     bumpFiles['packages/plugin-hindsight/package.json'] = JSON.stringify({
-      name: '@dsh-setup/plugin-hindsight',
+      name: '@dsh-studio/plugin-hindsight',
       dependencies: { fflate: '0.8.4' },
     })
     bumpFiles['packages/setup/package.json'] = JSON.stringify({
-      name: '@dsh-setup/setup',
+      name: '@dsh-studio/setup',
       dependencies: { fflate: '0.8.3' },
     })
     const inventory = replaceRow(baseInventory(), 'fflate', { pinned: '0.8.4' })
@@ -541,7 +541,7 @@ describe('dependency inventory agreement', () => {
     const proposed = new Map([
       [
         'packages/setup/package.json',
-        JSON.stringify({ name: '@dsh-setup/setup', dependencies: { fflate: '0.8.4' } }),
+        JSON.stringify({ name: '@dsh-studio/setup', dependencies: { fflate: '0.8.4' } }),
       ],
       [
         'packages/setup/node_modules/fflate/package.json',
@@ -761,7 +761,7 @@ describe('dependency inventory agreement', () => {
     const files = {
       ...baseFiles(),
       'packages/plugin-hindsight/package.json': JSON.stringify({
-        name: '@dsh-setup/plugin-hindsight',
+        name: '@dsh-studio/plugin-hindsight',
         dependencies: { fflate: '0.8.3', typescript: '5.9.3' },
       }),
     }

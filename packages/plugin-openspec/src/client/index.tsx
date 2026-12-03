@@ -212,7 +212,7 @@ export function apply(ctx: ClientContext): void {
 const PANEL_SERVICES = ['sidebarRight', 'sidebarRightTabs', 'slots', 'locale', 'resources']
 
 /** Panel copy, registered into the Client locale registry. */
-const NS = 'dsh-setup-openspec-panel'
+const NS = 'dsh-studio-openspec-panel'
 
 const EN: Record<string, string> = {
   'guide.title': 'OpenSpec',

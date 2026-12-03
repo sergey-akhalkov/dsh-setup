@@ -15,7 +15,7 @@ import type { PromptSection } from '@deepseek-ai/dsh-system-prompt'
  */
 
 /** Cordis plugin name, equal to the package name. */
-export const name = '@dsh-setup/plugin-serena'
+export const name = '@dsh-studio/plugin-serena'
 
 /** Services both registrations depend on. */
 export const inject = ['skills', 'systemPrompt']
@@ -24,7 +24,7 @@ export const inject = ['skills', 'systemPrompt']
 const SKILL_NAME = 'serena-discipline'
 
 /** Skill provider name unique inside the global skill layer. */
-const PROVIDER_NAME = 'dsh-setup-serena'
+const PROVIDER_NAME = 'dsh-studio-serena'
 
 /**
  * `BUNDLED_SKILL_RANK` from `@deepseek-ai/dsh-skill@0.2.1-rc.3`, hardcoded
@@ -33,7 +33,7 @@ const PROVIDER_NAME = 'dsh-setup-serena'
 const BUNDLED_SKILL_RANK = 600
 
 /** Namespaced prompt-section name, unique inside the system-prompt registry. */
-const SECTION_NAME = 'dsh-setup:serena'
+const SECTION_NAME = 'dsh-studio:serena'
 
 /** After the working contract (110) and the RTK rule (120). */
 const SECTION_ORDER = 130
@@ -59,7 +59,7 @@ function skillAdapterNote(): string {
     '',
     '---',
     '',
-    "DeepSeek Harness adapter: this skill ships inside @dsh-setup/plugin-serena as first-party guidance adapted for this Harness; it is not pinned upstream text. The Serena MCP server itself is configured by the setup's lazy MCP row as `serena` (or by a profile's own static adapter row) and keeps working when this guidance row is disabled.",
+    "DeepSeek Harness adapter: this skill ships inside @dsh-studio/plugin-serena as first-party guidance adapted for this Harness; it is not pinned upstream text. The Serena MCP server itself is configured by the setup's lazy MCP row as `serena` (or by a profile's own static adapter row) and keeps working when this guidance row is disabled.",
   ].join('\n')
 }
 

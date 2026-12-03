@@ -15,7 +15,7 @@ import { contributedIntake, openspecWorkflowAssets } from './intake-definition.t
 // The real profile installs the OpenSpec plugin's contribution beside the
 // engine; this live-proxy test registers it the same way.
 definitionsRegistry.register({
-  source: '@dsh-setup/plugin-openspec',
+  source: '@dsh-studio/plugin-openspec',
   definitions: [contributedIntake()],
   triggers: (
     JSON.parse(readFileSync(join(openspecWorkflowAssets(), 'triggers.json'), 'utf8')) as {

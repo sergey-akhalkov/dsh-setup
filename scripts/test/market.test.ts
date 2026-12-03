@@ -16,14 +16,14 @@ import type { PackageManifest } from '../lib/workspace.ts'
 
 const COMMIT = '0123456789abcdef0123456789abcdef01234567'
 const SOURCE: MarketSource = {
-  repository: 'https://github.com/example/dsh-setup',
+  repository: 'https://github.com/example/dsh-studio',
   commit: COMMIT,
   publishTimestamp: 1_790_476_800,
 }
 
 function plugin(overrides: Partial<PackageManifest> = {}): PackageManifest {
   return {
-    name: '@dsh-setup/plugin-a',
+    name: '@dsh-studio/plugin-a',
     version: '0.2.0',
     engines: { dsh: '>=0.2.1-rc.3 <0.3.0' },
     dsh: { bundle: { patch: './cordis.patch.yml' } },
@@ -65,10 +65,10 @@ describe('immutable source', () => {
   })
 
   it('derives the Pages index URL from a GitHub repository', () => {
-    expect(githubPagesIndexUrl('https://github.com/example/dsh-setup')).toBe(
-      'https://example.github.io/dsh-setup/index.json',
+    expect(githubPagesIndexUrl('https://github.com/example/dsh-studio')).toBe(
+      'https://example.github.io/dsh-studio/index.json',
     )
-    expect(() => githubPagesIndexUrl('https://gitlab.com/example/dsh-setup')).toThrow(/Pages/)
+    expect(() => githubPagesIndexUrl('https://gitlab.com/example/dsh-studio')).toThrow(/Pages/)
   })
 })
 
@@ -84,7 +84,7 @@ describe('buildMarketPlugin', () => {
       SOURCE,
     )
     expect(entry).toMatchObject({
-      name: '@dsh-setup/plugin-a',
+      name: '@dsh-studio/plugin-a',
       title: { en: 'Plugin A' },
       description: { en: 'Does A' },
       icon: 'icons/plugin-a.svg',
@@ -124,10 +124,10 @@ describe('buildMarketPlugin', () => {
 
 describe('buildMarketIndex', () => {
   it('assembles a format-1 document with an English title', () => {
-    const index = buildMarketIndex([], 'dsh-setup', 'Portable setup')
+    const index = buildMarketIndex([], 'dsh-studio', 'Portable setup')
     expect(index).toEqual({
       format: 1,
-      title: { en: 'dsh-setup' },
+      title: { en: 'dsh-studio' },
       description: { en: 'Portable setup' },
       plugins: [],
     })
@@ -143,9 +143,9 @@ describe('buildMarketIndex', () => {
       },
       SOURCE,
     )
-    const index = buildMarketIndex([entry as MarketPlugin], 'dsh-setup')
-    const parsed = parseMarketIndex(index, 'https://example.github.io/dsh-setup/index.json')
-    expect(parsed.plugins[0]?.icon).toBe('https://example.github.io/dsh-setup/icons/plugin-a.svg')
+    const index = buildMarketIndex([entry as MarketPlugin], 'dsh-studio')
+    const parsed = parseMarketIndex(index, 'https://example.github.io/dsh-studio/index.json')
+    expect(parsed.plugins[0]?.icon).toBe('https://example.github.io/dsh-studio/icons/plugin-a.svg')
     expect(index.plugins[0]?.icon).toBe('icons/plugin-a.svg')
   })
 

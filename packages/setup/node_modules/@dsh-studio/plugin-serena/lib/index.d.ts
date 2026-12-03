@@ -7,7 +7,7 @@ import type { Context } from '@deepseek-ai/cordis';
  * profile may still add its own static adapter row.
  */
 /** Cordis plugin name, equal to the package name. */
-export declare const name = "@dsh-setup/plugin-serena";
+export declare const name = "@dsh-studio/plugin-serena";
 /** Services both registrations depend on. */
 export declare const inject: string[];
 /** Row configuration; only an explicit false disables the always-on rule. */

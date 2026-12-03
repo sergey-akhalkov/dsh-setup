@@ -11,7 +11,7 @@ import type { SkillCandidate, SkillProvider } from '@deepseek-ai/dsh-skill'
  */
 
 /** Cordis plugin name, equal to the package name. */
-export const name = '@dsh-setup/plugin-rust'
+export const name = '@dsh-studio/plugin-rust'
 
 /** Service the registration depends on. */
 export const inject = ['skills']
@@ -20,7 +20,7 @@ export const inject = ['skills']
 const SKILL_NAME = 'rust'
 
 /** Skill provider name unique inside the global skill layer. */
-const PROVIDER_NAME = 'dsh-setup-rust'
+const PROVIDER_NAME = 'dsh-studio-rust'
 
 /**
  * `BUNDLED_SKILL_RANK` from `@deepseek-ai/dsh-skill@0.2.1-rc.3`, hardcoded
@@ -43,7 +43,7 @@ function skillAdapterNote(): string {
     '',
     '---',
     '',
-    'DeepSeek Harness adapter: this skill ships inside @dsh-setup/plugin-rust as first-party guidance adapted for this Harness; it is not pinned upstream text. Its detailed references are `references/cargo-workflows.md` and `references/std-replacements.md` in the same package.',
+    'DeepSeek Harness adapter: this skill ships inside @dsh-studio/plugin-rust as first-party guidance adapted for this Harness; it is not pinned upstream text. Its detailed references are `references/cargo-workflows.md` and `references/std-replacements.md` in the same package.',
   ].join('\n')
 }
 

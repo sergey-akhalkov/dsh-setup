@@ -321,7 +321,7 @@ describe('dependencies list route', () => {
     })
     expect(registered).toHaveLength(1)
     const route = registered[0] as FetchRoute
-    expect(route.path).toBe('/api/plugins/dsh-setup-dependencies/list')
+    expect(route.path).toBe('/api/plugins/dsh-studio-dependencies/list')
     expect(route.path).toBe(DEPENDENCIES_ROUTE)
     expect(route.methods).toEqual(['GET'])
 

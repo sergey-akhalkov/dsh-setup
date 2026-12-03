@@ -1,7 +1,8 @@
 import { homedir } from 'node:os'
 import { join } from 'node:path'
-import { type Document, isMap, isSeq, parseDocument, type YAMLMap } from 'yaml'
+import { type Document, isMap, isSeq, parse, parseDocument, type YAMLMap } from 'yaml'
 import type { CliResolution } from './cli.ts'
+import { patchRowIds } from './dogfood.ts'
 import { SETUP_PACKAGE_NAME, type WorkspacePackage } from './workspace.ts'
 
 /**
@@ -46,7 +47,76 @@ export interface DevOptions {
 
 /** Dependencies the command manages when it reconciles a reused profile. */
 export function managedNames(plugins: readonly DevPlugin[]): string[] {
-  return [SETUP_PACKAGE_NAME, ...plugins.map((plugin) => plugin.name)]
+  const current = [SETUP_PACKAGE_NAME, ...plugins.map((plugin) => plugin.name)]
+  const legacy = current.flatMap((name) => {
+    const old = legacyPackageName(name)
+    return old === undefined ? [] : [old]
+  })
+  return [...current, ...legacy, RETIRED_STANDALONE_PACKAGE]
+}
+
+/** The `@dsh-setup` spelling a reused profile may still carry for a current first-party package. */
+export function legacyPackageName(name: string): string | undefined {
+  return name.startsWith(CURRENT_SCOPE) ? `${LEGACY_SCOPE}${name.slice(CURRENT_SCOPE.length)}` : undefined
+}
+
+/** The current package scope, and the legacy spelling its first-party names replace. */
+const CURRENT_SCOPE = '@dsh-studio/'
+const LEGACY_SCOPE = '@dsh-setup/'
+
+/** A retired standalone bundle with no current workspace package: still managed, never linked. */
+export const RETIRED_STANDALONE_PACKAGE = '@dsh-setup/plugin-delegation-rules'
+
+/** Current and legacy composition row-id prefixes. */
+const CURRENT_ROW_PREFIX = 'dsh-studio-'
+const LEGACY_ROW_PREFIX = 'dsh-setup-'
+
+/** One stale row target a profile patch still uses, with the id that replaces it. */
+export interface StaleRowTarget {
+  id: string
+  retarget: string
+}
+
+/**
+ * Row ids an effective profile patch still spells with the legacy prefix where a
+ * current `dsh-studio-*` row exists. An id with no current counterpart (a retired
+ * adapter or delegation row) stays a no-op and is not reported.
+ */
+export function staleRowTargets(
+  patchText: string | undefined,
+  currentRowIds: ReadonlySet<string>,
+): StaleRowTarget[] {
+  if (patchText === undefined) return []
+  return patchRowIds(patchText).flatMap((id) => {
+    if (!id.startsWith(LEGACY_ROW_PREFIX)) return []
+    const retarget = `${CURRENT_ROW_PREFIX}${id.slice(LEGACY_ROW_PREFIX.length)}`
+    return currentRowIds.has(retarget) ? [{ id, retarget }] : []
+  })
+}
+
+/** Row ids the generated setup patch inserts or configures, for stale-target detection. */
+export function setupRowIds(setupPatchText: string): Set<string> {
+  const ids = new Set<string>()
+  const document: unknown = (() => {
+    try {
+      return parse(setupPatchText)
+    } catch {
+      return undefined
+    }
+  })()
+  if (!Array.isArray(document)) return ids
+  for (const entry of document) {
+    if (typeof entry !== 'object' || entry === null || Array.isArray(entry)) continue
+    const record = entry as Record<string, unknown>
+    if (typeof record.id === 'string') ids.add(record.id)
+    if (!Array.isArray(record.insert)) continue
+    for (const row of record.insert) {
+      if (typeof row === 'object' && row !== null && typeof (row as { id?: unknown }).id === 'string') {
+        ids.add((row as { id: string }).id)
+      }
+    }
+  }
+  return ids
 }
 
 /** Map workspace packages to the plugins the command can link. */

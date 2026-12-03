@@ -120,14 +120,14 @@ describe('client registration', () => {
   it('registers the locale, the icon, and one root-scoped section with order 17', () => {
     const fake = fakeContext()
     apply(fake.ctx, { request: async () => payload })
-    expect(fake.dictionaries.map((entry) => entry.namespace)).toContain('dsh-setup-dependencies')
+    expect(fake.dictionaries.map((entry) => entry.namespace)).toContain('dsh-studio-dependencies')
     const icon = fake.registrations.find((entry) => entry.key === 'settings.section.icon')
-    expect(icon?.options.id).toBe('dsh-setup-dependencies')
+    expect(icon?.options.id).toBe('dsh-studio-dependencies')
     expect(icon?.options.order).toBe(17)
     const section = latestSection(fake.registrations)
-    expect(section?.options.id).toBe('dsh-setup-dependencies')
+    expect(section?.options.id).toBe('dsh-studio-dependencies')
     expect(section?.options.order).toBe(17)
-    expect(section?.options.locale).toBe('dsh-setup-dependencies')
+    expect(section?.options.locale).toBe('dsh-studio-dependencies')
   })
 
   it('says no check has run before the first completed check', () => {

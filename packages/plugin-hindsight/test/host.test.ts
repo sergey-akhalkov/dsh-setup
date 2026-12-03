@@ -81,7 +81,7 @@ afterEach(() => {
 
 describe('plugin-hindsight', () => {
   it('exports the package identity and the agent lifecycle dependency', () => {
-    expect(name).toBe('@dsh-setup/plugin-hindsight')
+    expect(name).toBe('@dsh-studio/plugin-hindsight')
     expect(inject).toContain('agents')
     expect(typeof apply).toBe('function')
   })

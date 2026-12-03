@@ -6,7 +6,7 @@ export interface Config {
     /** Foreground wait in seconds before the timed question returns pending. */
     timeout?: number;
 }
-export declare const name = "@dsh-setup/plugin-question-timeout";
+export declare const name = "@dsh-studio/plugin-question-timeout";
 /**
  * The profile services read here. Without this declaration the row activates before the Host
  * config editor is up, finds no editor, and leaves every preset untimed.

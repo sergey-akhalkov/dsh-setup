@@ -17,7 +17,7 @@ import {
 import { validVersionText } from './version.js'
 
 /** Cordis plugin name, equal to the package name. */
-export const name = '@dsh-setup/plugin-dependencies'
+export const name = '@dsh-studio/plugin-dependencies'
 
 /** The one read-only route the Client reads and refreshes. */
 export { DEPENDENCIES_ROUTE }

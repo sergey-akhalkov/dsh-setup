@@ -17,7 +17,7 @@ const repoRoot = fileURLToPath(new URL('../..', import.meta.url))
 const VERSIONS: DshVersions = {
   runtime: '0.2.1-rc.3',
   enginesDsh: '>=0.2.1-rc.3 <0.3.0',
-  repository: 'https://github.com/example/dsh-setup',
+  repository: 'https://github.com/example/dsh-studio',
   installBundles: { shipped: [], registry: [], git: [] },
 }
 

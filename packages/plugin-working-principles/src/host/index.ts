@@ -15,13 +15,13 @@ import type { PromptSection } from '@deepseek-ai/dsh-system-prompt'
  */
 
 /** Cordis plugin name, equal to the package name. */
-export const name = '@dsh-setup/plugin-working-principles'
+export const name = '@dsh-studio/plugin-working-principles'
 
 /** Services both registrations depend on. */
 export const inject = ['skills', 'systemPrompt']
 
 /** Skill provider name unique inside the global skill layer. */
-const PROVIDER_NAME = 'dsh-setup-working-principles'
+const PROVIDER_NAME = 'dsh-studio-working-principles'
 
 /**
  * `BUNDLED_SKILL_RANK` from `@deepseek-ai/dsh-skill@0.2.1-rc.3`, hardcoded
@@ -30,7 +30,7 @@ const PROVIDER_NAME = 'dsh-setup-working-principles'
 const BUNDLED_SKILL_RANK = 600
 
 /** Namespaced prompt-section name, unique inside the system-prompt registry. */
-const SECTION_NAME = 'dsh-setup:working-principles'
+const SECTION_NAME = 'dsh-studio:working-principles'
 
 /** Prompt variable carrying the effective assumption policy. */
 export const DEFAULT_ON_PENDING_VARIABLE = 'goal_default_on_pending'
@@ -90,7 +90,7 @@ function skillAdapterNote(): string {
     '',
     '---',
     '',
-    'DeepSeek Harness adapter: this skill ships inside @dsh-setup/plugin-working-principles as first-party guidance adapted for this Harness; it is not pinned upstream text. The full contract is `working-principles/contract.md` in the same package.',
+    'DeepSeek Harness adapter: this skill ships inside @dsh-studio/plugin-working-principles as first-party guidance adapted for this Harness; it is not pinned upstream text. The full contract is `working-principles/contract.md` in the same package.',
   ].join('\n')
 }
 
@@ -98,7 +98,7 @@ export function alwaysOnFooter(): string {
   return [
     '',
     '',
-    'Always-on: this contract ships in @dsh-setup/plugin-working-principles. Say "stop working principles" or "normal mode" to suspend it; set `alwaysOn: false` on the row to disable it.',
+    'Always-on: this contract ships in @dsh-studio/plugin-working-principles. Say "stop working principles" or "normal mode" to suspend it; set `alwaysOn: false` on the row to disable it.',
   ].join('\n')
 }
 

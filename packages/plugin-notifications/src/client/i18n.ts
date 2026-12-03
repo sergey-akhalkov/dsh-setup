@@ -5,7 +5,7 @@
  */
 
 /** The Client locale namespace. */
-export const NS = 'dsh-setup-notifications'
+export const NS = 'dsh-studio-notifications'
 
 /** The locale service's translate function. */
 export type Translate = (key: string, params?: Readonly<Record<string, string | number>>) => string

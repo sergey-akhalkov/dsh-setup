@@ -2,13 +2,13 @@ import type { IncomingMessage } from 'node:http';
 import type { Context } from '@deepseek-ai/cordis';
 import type { WebRoute } from '@deepseek-ai/dsh-host-webserver';
 /** Windows administrator indicator for the Desktop app. */
-export declare const name = "@dsh-setup/plugin-admin-indicator";
+export declare const name = "@dsh-studio/plugin-admin-indicator";
 /** The status route is served by the Web host; the shortcut is an authenticated POST. */
 export declare const inject: string[];
 /** Read-only elevation status used by the composer indicator. */
-export declare const STATUS_PATH = "/plugins/dsh-setup-admin-indicator/status";
+export declare const STATUS_PATH = "/plugins/dsh-studio-admin-indicator/status";
 /** Authenticated shortcut action used by the composer menu. */
-export declare const SHORTCUT_PATH = "/plugins/dsh-setup-admin-indicator/shortcut";
+export declare const SHORTCUT_PATH = "/plugins/dsh-studio-admin-indicator/shortcut";
 /** Authenticated session command that creates the administrator shortcut. */
 export declare const SHORTCUT_COMMAND = "admin-shortcut";
 /** Authenticated session command that restarts DSH elevated. */

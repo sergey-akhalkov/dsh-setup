@@ -150,7 +150,7 @@
         trigger: the always-on ruleset is assembled or the ponytail skill is loaded
         goal: the smallest change that fully solves the task
         mounted:
-          section: "dsh-setup:ponytail"
+          section: "dsh-studio:ponytail"
           skill: ponytail
       - id: working-principles
         label: Working principles
@@ -158,7 +158,7 @@
         trigger: the working contract is assembled or one of its skills is loaded
         goal: scope, evidence, and handoff rules are followed
         mounted:
-          section: "dsh-setup:working-principles"
+          section: "dsh-studio:working-principles"
           skill: working-principles
       - id: rtk
         label: RTK
@@ -166,7 +166,7 @@
         trigger: the RTK rules are assembled or the rtk skill is loaded
         goal: bulky command output stays bounded and readable
         mounted:
-          section: "dsh-setup:rtk"
+          section: "dsh-studio:rtk"
           skill: rtk
       - id: serena
         label: Serena
@@ -174,7 +174,7 @@
         trigger: the Serena rules are assembled or the serena-discipline skill is loaded
         goal: symbol-level edits name their exact callers
         mounted:
-          section: "dsh-setup:serena"
+          section: "dsh-studio:serena"
           skill: serena-discipline
       - id: nuphus-mcp
         label: Nuphus MCP

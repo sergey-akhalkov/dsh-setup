@@ -88,7 +88,7 @@ const collapse = (text: string): string => text.split(/\s+/).filter(Boolean).joi
 describe('exploratory testing plugin', () => {
   it('exports the package identity and injects only the skills service', async () => {
     const plugin = await loadPlugin()
-    expect(plugin.name).toBe('@dsh-setup/plugin-exploratory-testing')
+    expect(plugin.name).toBe('@dsh-studio/plugin-exploratory-testing')
     expect(plugin.inject).toEqual(['skills'])
   })
 
@@ -99,11 +99,11 @@ describe('exploratory testing plugin', () => {
 
     expect(providers).toHaveLength(1)
     const provider = providers[0]
-    expect(provider?.name).toBe('dsh-setup-exploratory-testing')
+    expect(provider?.name).toBe('dsh-studio-exploratory-testing')
     const candidate = (await provider?.list())?.[0]
     expect(candidate).toMatchObject({
       name: 'exploratory-testing',
-      provider: 'dsh-setup-exploratory-testing',
+      provider: 'dsh-studio-exploratory-testing',
       source: 'bundled',
       rank: 600,
       invocation: { modelInvocable: true, userInvocable: true },

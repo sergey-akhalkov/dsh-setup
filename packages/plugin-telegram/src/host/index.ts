@@ -40,7 +40,7 @@ import { TelegramClient } from './telegram-client.js'
 import { TopicCreationFailedError, TopicExcludedError, TopicManager } from './topics.js'
 
 /** Cordis plugin name, equal to the package name. */
-export const name = '@dsh-setup/plugin-telegram'
+export const name = '@dsh-studio/plugin-telegram'
 
 /** Host services the bridge composes on; the row stays disabled until configured. */
 export const inject = [
@@ -175,7 +175,7 @@ export function createAnswerLate(
 
 /** Wire the bridge into one Harness host. */
 export function apply(ctx: Context, config: Config = {}): void {
-  const logger = ctx.logger('dsh-setup-telegram')
+  const logger = ctx.logger('dsh-studio-telegram')
   const resolved = resolveConfig(config)
   if (resolved.kind === 'inert') {
     logger.info(`telegram bridge is inert: ${resolved.reason}`)

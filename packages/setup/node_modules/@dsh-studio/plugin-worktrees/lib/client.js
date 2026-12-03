@@ -66,14 +66,14 @@ window.__ModuleLoader__.load({
     var import_react = require("react");
 
     // packages/plugin-worktrees/src/client/panel.ts
-    var LIST_PATH = "api/plugins/dsh-setup-worktrees/list";
-    var REPORTS_PATH = "api/plugins/dsh-setup-worktrees/reports";
-    var SWEEP_PATH = "api/plugins/dsh-setup-worktrees/sweep";
-    var REMOVE_PATH = "api/plugins/dsh-setup-worktrees/remove";
-    var OVERVIEW_PATH = "api/plugins/dsh-setup-worktrees/overview";
-    var SIZES_PATH = "api/plugins/dsh-setup-worktrees/sizes";
-    var DIFF_PATH = "api/plugins/dsh-setup-worktrees/diff";
-    var WORKTREES_ID = "@dsh-setup/plugin-worktrees/panel";
+    var LIST_PATH = "api/plugins/dsh-studio-worktrees/list";
+    var REPORTS_PATH = "api/plugins/dsh-studio-worktrees/reports";
+    var SWEEP_PATH = "api/plugins/dsh-studio-worktrees/sweep";
+    var REMOVE_PATH = "api/plugins/dsh-studio-worktrees/remove";
+    var OVERVIEW_PATH = "api/plugins/dsh-studio-worktrees/overview";
+    var SIZES_PATH = "api/plugins/dsh-studio-worktrees/sizes";
+    var DIFF_PATH = "api/plugins/dsh-studio-worktrees/diff";
+    var WORKTREES_ID = "@dsh-studio/plugin-worktrees/panel";
     var WORKTREES_KIND = "worktrees";
     var ROOT_ADDRESS = "sidebar://worktrees";
     function isRecord(value) {
@@ -606,7 +606,7 @@ window.__ModuleLoader__.load({
 
     // packages/plugin-worktrees/src/client/index.tsx
     var import_jsx_runtime = require("react/jsx-runtime");
-    var NS = "dsh-setup-worktrees-panel";
+    var NS = "dsh-studio-worktrees-panel";
     var EN = {
       title: "Worktrees",
       "guide.title": "Worktrees",

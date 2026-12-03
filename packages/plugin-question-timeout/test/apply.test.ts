@@ -428,6 +428,34 @@ describe('question timeout apply path', () => {
     expect(target.composed).toEqual(standard([askRow]))
     expect(readSettings(dir).managed).toEqual({})
   })
+
+  it('adopts a seeded settings file with a custom timeout and a managed preset', async () => {
+    const dir = tempDir()
+    const seeded = resolveOptions({ timeout: 20 })
+    const previous = derivedConfig(standard([askRow]), seeded) as Row
+    const target = preset('preset-standard', standard([askRow]), previous)
+    target.composed = previous
+    writeSettings(dir, {
+      timed: true,
+      timeout: 20,
+      managed: {
+        'preset-standard': { wrote: configHash(previous), from: configHash(previous) },
+      },
+    })
+    const editor = createEditor([target])
+    const { ctx, logs } = createContext(editor, dir)
+    apply(ctx, {})
+    await new Promise((resolve) => setTimeout(resolve, 25))
+    // The persisted filename keeps the pre-rebrand spelling, and the owned preset is not foreign.
+    expect(readSettings(dir)).toMatchObject({ timed: true, timeout: 20 })
+    expect(logs).not.toContain('info:preset preset-standard keeps its own profile override')
+    expect(editor.writes).toEqual([])
+
+    writeSettings(dir, { timed: true, timeout: 45, managed: readSettings(dir).managed })
+    await until(() => askConfig(target.composed)?.timeout === 45)
+    expect(askConfig(target.composed)).toEqual({ mode: 'timed', timeout: 45 })
+    expect(readSettings(dir)).toMatchObject({ timed: true, timeout: 45 })
+  })
 })
 
 describe('question timeout helpers', () => {

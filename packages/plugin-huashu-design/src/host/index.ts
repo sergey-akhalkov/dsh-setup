@@ -19,7 +19,7 @@ import type { SkillCandidate, SkillProvider } from '@deepseek-ai/dsh-skill'
  * pinned fetch stays the only source of the skill.
  */
 
-export const name = '@dsh-setup/plugin-huashu-design'
+export const name = '@dsh-studio/plugin-huashu-design'
 
 export const inject = ['skills']
 
@@ -27,7 +27,7 @@ export const inject = ['skills']
 const SKILL_NAME = 'huashu-design'
 
 /** Provider name unique inside the global skill layer. */
-const PROVIDER_NAME = 'dsh-setup-huashu-design'
+const PROVIDER_NAME = 'dsh-studio-huashu-design'
 
 /**
  * Rank between a user skill (`USER_AGENTS_RANK` 500 in the filesystem provider)

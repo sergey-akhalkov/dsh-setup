@@ -31,13 +31,13 @@ import { registerWorkflowsContribution } from './workflows.js'
  */
 
 /** Cordis plugin name, equal to the package name. */
-export const name = '@dsh-setup/plugin-openspec'
+export const name = '@dsh-studio/plugin-openspec'
 
 /** Service the registration depends on. */
 export const inject = ['skills']
 
 /** Skill provider name unique inside the global skill layer. */
-const PROVIDER_NAME = 'dsh-setup-openspec'
+const PROVIDER_NAME = 'dsh-studio-openspec'
 
 /**
  * `BUNDLED_SKILL_RANK` from `@deepseek-ai/dsh-skill@0.2.1-rc.3`, hardcoded
@@ -218,20 +218,20 @@ export function apply(ctx: Context): void {
  * bridge and the desktop shell carrier through its directly dispatched Fetch
  * handler.
  */
-export const CHANGES_ROUTE = '/api/plugins/dsh-setup-openspec/changes'
+export const CHANGES_ROUTE = '/api/plugins/dsh-studio-openspec/changes'
 
 /** One change's artifact bodies and progress, addressed by its CLI-reported name. */
-export const CHANGE_DETAIL_ROUTE = '/api/plugins/dsh-setup-openspec/change'
+export const CHANGE_DETAIL_ROUTE = '/api/plugins/dsh-studio-openspec/change'
 
 /** The capability inventory, or one capability's spec body when `id` is given. */
-export const SPECS_ROUTE = '/api/plugins/dsh-setup-openspec/specs'
+export const SPECS_ROUTE = '/api/plugins/dsh-studio-openspec/specs'
 
 /**
  * The one authorized write: archive a completed change after the user clicked
  * `Archive`. The click is the confirmation; the body names the live session and
  * the change, never a path.
  */
-export const ARCHIVE_ROUTE = '/api/plugins/dsh-setup-openspec/archive'
+export const ARCHIVE_ROUTE = '/api/plugins/dsh-studio-openspec/archive'
 
 /** One exact Fetch route of the Host Connection service. */
 interface FetchRoute {

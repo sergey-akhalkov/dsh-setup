@@ -82,7 +82,7 @@ describe('refactoring skill content', () => {
     expect(skill).toContain('do not add a fake delta')
     expect(skill).toContain('Do not require CodeGraph')
     expect(skill).toContain("do not install a new tool without the user's approval")
-    expect(skill).toContain('Never assume dsh-setup paths')
+    expect(skill).toContain('Never assume dsh-studio paths')
     expect(skill).toContain('production data or a live Harness profile')
   })
 

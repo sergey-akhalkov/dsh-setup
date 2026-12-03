@@ -6,7 +6,7 @@ import { type JournalInput } from './journal.js';
 import { type SectionReview } from './review.js';
 import { type DefinitionEvent } from './triggers.js';
 /** Workflows: a read-only Host recorder and the Workflows conversation view. */
-export declare const name = "@dsh-setup/plugin-workflows";
+export declare const name = "@dsh-studio/plugin-workflows";
 /**
  * Host services the recorder needs. A host without them stays inert instead of
  * registering half a surface; the Client half independently checks its own.

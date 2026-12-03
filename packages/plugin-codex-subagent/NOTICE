@@ -1,6 +1,6 @@
 # NOTICE
 
-`@dsh-setup/plugin-codex-subagent` is a modified fork of the MIT-licensed
+`@dsh-studio/plugin-codex-subagent` is a modified fork of the MIT-licensed
 DeepSeek Harness provider `@deepseek-ai/dsh-subagent-codex`, version
 `0.2.1-rc.3`, from the DeepSeek Harness project
 (https://github.com/deepseek-ai/deepseek-harness, `packages/subagent/subagent-codex`).

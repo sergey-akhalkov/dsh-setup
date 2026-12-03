@@ -56,7 +56,7 @@ declare module '@deepseek-ai/dsh-llm' {
 }
 
 /** Cordis plugin name, equal to the package name. */
-export const name = '@dsh-setup/plugin-goal-continuity'
+export const name = '@dsh-studio/plugin-goal-continuity'
 
 /** Services the supervisor and the checkpoint tool need. */
 export const inject = ['agents', 'goals', 'tools']

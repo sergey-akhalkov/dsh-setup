@@ -8,7 +8,7 @@
  * bundled/installed-CLI resolution and target options; the
  * lifecycle itself is retained upstream code.
  *
- * @module @dsh-setup/plugin-codex-subagent/run
+ * @module @dsh-studio/plugin-codex-subagent/run
  */
 import type { ContentBlock } from '@deepseek-ai/dsh-llm'
 import { type SubagentRun, type SubagentStartRequest, type SubagentStopReason } from '@deepseek-ai/dsh-subagent'

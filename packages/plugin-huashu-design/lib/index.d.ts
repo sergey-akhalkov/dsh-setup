@@ -14,7 +14,7 @@ import type { SkillProvider } from '@deepseek-ai/dsh-skill';
  * and the entry disappears when that package is absent, so the installer's
  * pinned fetch stays the only source of the skill.
  */
-export declare const name = "@dsh-setup/plugin-huashu-design";
+export declare const name = "@dsh-studio/plugin-huashu-design";
 export declare const inject: string[];
 /**
  * English description mirroring the upstream v3.5.0 frontmatter: its scope and

@@ -235,7 +235,8 @@ each with a comment; an `invalid` verdict waits for the owner's recorded answer.
 `needs-change` issues are clustered by the paths they touch and capped at three change drafts per
 run, written under `.dsh/workflows/drafts/`; promotion invokes `openspec new change <name>` through
 the Harness shell, so the normal intake decides the spec before implementation. The lead makes every
-GitHub write, marked `<!-- dsh-setup:change=<name> -->` and skipped on a rerun; a subagent writes
+GitHub write, marked `<!-- dsh-studio:change=<name> -->` and skipped on a rerun (a legacy
+`<!-- dsh-setup:change=<name> -->` comment counts as the same marker); a subagent writes
 only its own draft directory. The run needs an authenticated `gh` and the `openspec` CLI, and stops
 with one line naming the remedy when either is missing. Acceptance evidence:
 [issue-triage-acceptance.md](issue-triage-acceptance.md).

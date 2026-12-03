@@ -8,11 +8,11 @@ import { type PluginConfig } from './config.js';
 import { type SessionQueryService } from './reader.js';
 import { type Report } from './report.js';
 /** Observability: signal counts derived from the session event logs. */
-export declare const name = "@dsh-setup/plugin-observability";
+export declare const name = "@dsh-studio/plugin-observability";
 /** Services the report route reads through. */
 export declare const inject: string[];
 /** Read-only report route used by the view. */
-export declare const REPORT_PATH = "/plugins/dsh-setup-observability/report";
+export declare const REPORT_PATH = "/plugins/dsh-studio-observability/report";
 /** Row configuration: declarative signal and guidance rows only. */
 export interface Config {
     readonly rows?: unknown;

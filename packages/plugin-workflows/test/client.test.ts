@@ -474,7 +474,7 @@ describe('Workflows Client half', () => {
       },
     })
     expect(module.inject).toEqual(['slots', 'locale', 'resources'])
-    expect(locales[0]?.namespace).toBe('dsh-setup-workflows')
+    expect(locales[0]?.namespace).toBe('dsh-studio-workflows')
     expect(locales[0]?.dictionary['view.label']).toBe('Workflows')
     expect(registrations).toHaveLength(3)
     const conversation = registrations.find((entry) => entry.options.name === 'conversation.view')
@@ -492,13 +492,13 @@ describe('Workflows Client half', () => {
     expect((tree.props.t as (key: string) => string)('view.label')).toBe('view.label')
     // The session row's leading seat carries the live-review mark.
     const mark = registrations.find((entry) => entry.options.name === 'sidebar.session.row.leading')
-    expect(mark?.options.id).toBe('dsh-setup-workflows-review')
+    expect(mark?.options.id).toBe('dsh-studio-workflows-review')
     expect(typeof mark?.component).toBe('function')
     // The session header carries the read-only review status seat.
     const header = registrations.find(
       (entry) => entry.options.name === 'conversation.session.header.actions',
     )
-    expect(header?.options.id).toBe('dsh-setup-workflows-reviews')
+    expect(header?.options.id).toBe('dsh-studio-workflows-reviews')
     expect(header?.options.order).toBe(15)
     expect(typeof header?.component).toBe('function')
     expect(module.ENTRY_LIMITATION).toContain('tab is the entry')
@@ -673,7 +673,7 @@ describe('Workflows Client half', () => {
         mode: 'shadow',
         dedupe: 'path+content-hash',
         source: 'plugin',
-        plugin: '@dsh-setup/plugin-openspec',
+        plugin: '@dsh-studio/plugin-openspec',
         last: { at: 1, matched: true, reason: 'would-fire' },
       },
     ]
@@ -682,7 +682,7 @@ describe('Workflows Client half', () => {
     expect(text).toContain('openspec-tasks-checked')
     expect(text).toContain('path: openspec/changes/**/tasks.md')
     expect(text).toContain('would-fire')
-    expect(text).toContain('plugin:@dsh-setup/plugin-openspec')
+    expect(text).toContain('plugin:@dsh-studio/plugin-openspec')
     const empty = renderTree(module.TriggersTable?.({ triggers: [], t: translate }))
     expect(childText(empty)).toContain('triggers.empty')
   })
@@ -1002,7 +1002,7 @@ describe('Workflows Client half', () => {
           definition: { id: 'change-intake', name: 'Intake', settings: { risk: 'low' } },
           revision: null,
           source: 'plugin',
-          plugin: '@dsh-setup/plugin-openspec',
+          plugin: '@dsh-studio/plugin-openspec',
         })
       }
       if (url.includes('/api/workflows/definitions')) {
@@ -1063,7 +1063,7 @@ describe('Workflows Client half', () => {
       expect(document?.id).toBe('change-intake')
       expect(document).toMatchObject({
         source: 'plugin',
-        plugin: '@dsh-setup/plugin-openspec',
+        plugin: '@dsh-studio/plugin-openspec',
       })
       const runs = await module.readDefinitionRuns?.('s', 'change-intake', 1)
       expect(runs?.items.map((run) => run.id)).toEqual(['workflow:run-1'])

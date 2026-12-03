@@ -19,13 +19,13 @@ import { configuredArgumentFields } from './rows.js'
 import type { ReadinessSources } from './status.js'
 
 /** Observability: signal counts derived from the session event logs. */
-export const name = '@dsh-setup/plugin-observability'
+export const name = '@dsh-studio/plugin-observability'
 
 /** Services the report route reads through. */
 export const inject = ['sessionQuery', 'tools', 'webServer', 'connection']
 
 /** Read-only report route used by the view. */
-export const REPORT_PATH = '/plugins/dsh-setup-observability/report'
+export const REPORT_PATH = '/plugins/dsh-studio-observability/report'
 
 /** Row configuration: declarative signal and guidance rows only. */
 export interface Config {

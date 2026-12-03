@@ -25,7 +25,7 @@ declare module '@deepseek-ai/dsh-llm' {
  */
 
 /** Cordis plugin name, equal to the package name. */
-export const name = '@dsh-setup/plugin-loop-guard'
+export const name = '@dsh-studio/plugin-loop-guard'
 
 /** Agents are the only service read directly; events are dispatched to the fiber. */
 export const inject = ['agents']

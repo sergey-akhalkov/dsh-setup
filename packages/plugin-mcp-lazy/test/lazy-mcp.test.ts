@@ -521,10 +521,10 @@ describe('one home guard', () => {
   it('refuses a server whose enabled static adapter row exists, even without tools', async () => {
     const harness = new Harness(
       { servers: [server('demo')] },
-      { loader: { entries: () => [adapter('dsh-setup-demo', 'demo')] } },
+      { loader: { entries: () => [adapter('dsh-studio-demo', 'demo')] } },
     )
     await expect(harness.callTool(TOOLS_TOOL, { server: 'demo' })).rejects.toThrow(
-      /also mounted as a static adapter \(static adapter row "dsh-setup-demo"\)/,
+      /also mounted as a static adapter \(static adapter row "dsh-studio-demo"\)/,
     )
     expect(harness.transports).toHaveLength(0)
   })
@@ -535,8 +535,8 @@ describe('one home guard', () => {
       {
         loader: {
           entries: () => [
-            adapter('dsh-setup-demo', 'demo', true),
-            adapter('dsh-setup-other', 'other'),
+            adapter('dsh-studio-demo', 'demo', true),
+            adapter('dsh-studio-other', 'other'),
           ],
         },
       },
@@ -562,7 +562,7 @@ describe('one home guard', () => {
             {
               disabled: false,
               options: {
-                id: 'dsh-setup-demo',
+                id: 'dsh-studio-demo',
                 name: '@deepseek-ai/dsh-mcp-client',
                 config: { serverName: { __jsExpr: "'demo'" } },
               },
@@ -579,7 +579,7 @@ describe('one home guard', () => {
   })
 
   it('retries after the conflicting static row is disabled', async () => {
-    let entries: Array<ReturnType<typeof adapter>> = [adapter('dsh-setup-demo', 'demo')]
+    let entries: Array<ReturnType<typeof adapter>> = [adapter('dsh-studio-demo', 'demo')]
     const harness = new Harness(
       { servers: [server('demo')] },
       { loader: { entries: () => entries } },
@@ -599,7 +599,7 @@ describe('one home guard', () => {
     )
     await harness.callTool(TOOLS_TOOL, { server: 'demo' })
     expect(harness.transports).toHaveLength(1)
-    entries = [adapter('dsh-setup-demo', 'demo')]
+    entries = [adapter('dsh-studio-demo', 'demo')]
     await expect(harness.callTool(TOOLS_TOOL, { server: 'demo' })).rejects.toThrow(/also mounted/)
     entries = []
     await harness.callTool(TOOLS_TOOL, { server: 'demo' })

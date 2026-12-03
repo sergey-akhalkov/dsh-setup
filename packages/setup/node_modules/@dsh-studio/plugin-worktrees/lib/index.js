@@ -18,7 +18,7 @@ import { WorkspaceSweeper } from './sweep.js';
  * and one durable report root under the primary checkout.
  */
 /** Cordis plugin name, equal to the package name. */
-export const name = '@dsh-setup/plugin-worktrees';
+export const name = '@dsh-studio/plugin-worktrees';
 /** The Host services the routes and the schedule need. */
 const SERVICE_NAMES = ['connection', 'agents', 'workingDirectory'];
 /** Probe every required service; `undefined` means this host registers nothing. */

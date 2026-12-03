@@ -13,7 +13,7 @@ import { type ScheduleClock } from './schedule.js';
  * and one durable report root under the primary checkout.
  */
 /** Cordis plugin name, equal to the package name. */
-export declare const name = "@dsh-setup/plugin-worktrees";
+export declare const name = "@dsh-studio/plugin-worktrees";
 /** Everything one Host wiring needs; tests inject fakes. */
 export interface WorktreeHostOptions {
     readonly config: WorktreesConfig;

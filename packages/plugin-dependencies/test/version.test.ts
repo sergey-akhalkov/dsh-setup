@@ -154,7 +154,7 @@ describe('prerelease gate', () => {
 
 describe('display validation', () => {
   it('accepts only https links without credentials', () => {
-    expect(validHttpsUrl('https://github.com/sergey-akhalkov/dsh-setup')).toBe(true)
+    expect(validHttpsUrl('https://github.com/sergey-akhalkov/dsh-studio')).toBe(true)
     for (const text of [
       'http://example.com',
       'javascript:alert(1)',

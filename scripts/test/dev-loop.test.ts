@@ -32,6 +32,8 @@ import {
   recompositionTrigger,
   reconcilePlan,
   removeArgs,
+  setupRowIds,
+  staleRowTargets,
   resolveHome,
   workspaceDevPlugins,
 } from '../lib/dev-loop.ts'
@@ -39,11 +41,11 @@ import { SETUP_PACKAGE_NAME, type WorkspacePackage } from '../lib/workspace.ts'
 
 const PLUGINS = [
   {
-    name: '@dsh-setup/plugin-alpha',
+    name: '@dsh-studio/plugin-alpha',
     dir: '/repo/packages/plugin-alpha',
     shortName: 'plugin-alpha',
   },
-  { name: '@dsh-setup/plugin-beta', dir: '/repo/packages/plugin-beta', shortName: 'plugin-beta' },
+  { name: '@dsh-studio/plugin-beta', dir: '/repo/packages/plugin-beta', shortName: 'plugin-beta' },
 ]
 
 function entries(text: string): Array<Record<string, unknown>> {
@@ -82,8 +84,8 @@ describe('parseDevArgs', () => {
 
 describe('findPlugin', () => {
   it('matches the package name and the directory name', () => {
-    expect(findPlugin(PLUGINS, '@dsh-setup/plugin-beta').shortName).toBe('plugin-beta')
-    expect(findPlugin(PLUGINS, 'plugin-alpha').name).toBe('@dsh-setup/plugin-alpha')
+    expect(findPlugin(PLUGINS, '@dsh-studio/plugin-beta').shortName).toBe('plugin-beta')
+    expect(findPlugin(PLUGINS, 'plugin-alpha').name).toBe('@dsh-studio/plugin-alpha')
   })
 
   it('names the requested package and the accepted ones when unknown', () => {
@@ -93,12 +95,50 @@ describe('findPlugin', () => {
 })
 
 describe('managedNames', () => {
-  it('lists the setup bundle and every workspace plugin', () => {
+  it('lists the setup bundle, every workspace plugin, and both legacy spellings', () => {
     expect(managedNames(PLUGINS)).toEqual([
       SETUP_PACKAGE_NAME,
+      '@dsh-studio/plugin-alpha',
+      '@dsh-studio/plugin-beta',
+      '@dsh-setup/setup',
       '@dsh-setup/plugin-alpha',
       '@dsh-setup/plugin-beta',
+      '@dsh-setup/plugin-delegation-rules',
     ])
+  })
+})
+
+describe('staleRowTargets', () => {
+  const setupPatch = [
+    '- insert:',
+    '    - id: dsh-studio-hindsight',
+    '    - id: dsh-studio-workflows',
+    '- id: dsh-studio-telegram',
+    '  disabled: true',
+  ].join('\n')
+  const current = setupRowIds(setupPatch)
+
+  it('reads inserted and configured row ids from the generated setup patch', () => {
+    expect([...current]).toEqual([
+      'dsh-studio-hindsight',
+      'dsh-studio-workflows',
+      'dsh-studio-telegram',
+    ])
+  })
+
+  it('reports a legacy row id that has a current counterpart', () => {
+    expect(staleRowTargets('- id: dsh-setup-hindsight\n  disabled: true\n', current)).toEqual([
+      { id: 'dsh-setup-hindsight', retarget: 'dsh-studio-hindsight' },
+    ])
+  })
+
+  it('keeps a retired row id without a counterpart a no-op', () => {
+    expect(
+      staleRowTargets(
+        '- id: dsh-setup-nuphus-mcp\n  disabled: true\n- id: dsh-setup-delegation-rules\n  config: {}\n',
+        current,
+      ),
+    ).toEqual([])
   })
 })
 
@@ -109,11 +149,14 @@ describe('linkSpec', () => {
 })
 
 describe('mirrorPlan', () => {
+  // A legacy Desktop profile: both spellings of every managed first-party name,
+  // the retired standalone delegation plugin, and unrelated user bundles.
   const DESKTOP = {
     dependencies: {
       '@dsh-setup/setup': 'github:example/setup#abc&path:/packages/setup',
       'huashu-design': 'github:alchaincyf/huashu-design#937',
       '@dsh-setup/plugin-alpha': 'link:/repo/packages/plugin-alpha',
+      '@dsh-setup/plugin-delegation-rules': 'github:example/rules#abc',
     },
     dsh: {
       profile: {
@@ -123,6 +166,7 @@ describe('mirrorPlan', () => {
           '@deepseek-ai/dsh-experimental-session-search',
           'huashu-design',
           '@dsh-setup/plugin-alpha',
+          '@dsh-setup/plugin-delegation-rules',
           '@dsh-setup/setup',
         ],
       },
@@ -144,10 +188,12 @@ describe('mirrorPlan', () => {
   })
 
   it('mirrors the desktop selection for plugin mode without the setup', () => {
-    const plan = mirrorPlan(DESKTOP, '@dsh-setup/plugin-beta', managedNames(PLUGINS))
+    const plan = mirrorPlan(DESKTOP, '@dsh-studio/plugin-beta', managedNames(PLUGINS))
     expect(plan?.bundles).not.toContain(SETUP_PACKAGE_NAME)
     expect(plan?.bundles).not.toContain('@dsh-setup/plugin-alpha')
-    expect(plan?.bundles.at(-1)).toBe('@dsh-setup/plugin-beta')
+    expect(plan?.bundles).not.toContain('@dsh-setup/setup')
+    expect(plan?.bundles).not.toContain('@dsh-setup/plugin-delegation-rules')
+    expect(plan?.bundles.at(-1)).toBe('@dsh-studio/plugin-beta')
     expect(plan?.installs.map((entry) => entry.name)).toEqual(['huashu-design'])
   })
 
@@ -247,6 +293,43 @@ describe('reconcilePlan', () => {
       managed,
     )
     expect(plan.removals).toEqual([])
+  })
+
+  it('drops a legacy setup selection and keeps unrelated user bundles', () => {
+    const plan = reconcilePlan(
+      { '@dsh-setup/setup': 'link:/repo/packages/setup', 'huashu-design': 'github:example/huashu#937' },
+      ['@dsh-setup/setup', 'huashu-design'],
+      SETUP_PACKAGE_NAME,
+      managed,
+    )
+    expect(plan.removals).toEqual(['@dsh-setup/setup'])
+    expect(plan.addition).toBe(SETUP_PACKAGE_NAME)
+  })
+
+  it('drops a reused legacy plugin beside unrelated bundles', () => {
+    const plan = reconcilePlan(
+      {
+        '@dsh-setup/plugin-alpha': 'link:/repo/packages/plugin-alpha',
+        'huashu-design': 'github:example/huashu#937',
+      },
+      ['@dsh-setup/plugin-alpha', 'huashu-design'],
+      '@dsh-studio/plugin-beta',
+      managed,
+    )
+    expect(plan.removals).toEqual(['@dsh-setup/plugin-alpha'])
+  })
+
+  it('drops the retired delegation plugin beside unrelated bundles', () => {
+    const plan = reconcilePlan(
+      {
+        '@dsh-setup/plugin-delegation-rules': 'github:example/rules#abc',
+        'huashu-design': 'github:example/huashu#937',
+      },
+      ['@dsh-setup/plugin-delegation-rules', 'huashu-design'],
+      SETUP_PACKAGE_NAME,
+      managed,
+    )
+    expect(plan.removals).toEqual(['@dsh-setup/plugin-delegation-rules'])
   })
 })
 
@@ -714,7 +797,7 @@ function createHarness(): Harness {
   mkdirSync(join(pluginDir, 'lib'), { recursive: true })
   writeFileSync(
     join(pluginDir, 'package.json'),
-    JSON.stringify({ name: '@dsh-setup/plugin-alpha', version: '0.54.0' }),
+    JSON.stringify({ name: '@dsh-studio/plugin-alpha', version: '0.54.0' }),
     'utf8',
   )
   writeFileSync(join(pluginDir, 'lib', 'index.js'), '// host\n', 'utf8')
@@ -723,7 +806,19 @@ function createHarness(): Harness {
   mkdirSync(setupPackageDir, { recursive: true })
   writeFileSync(
     join(setupPackageDir, 'package.json'),
-    JSON.stringify({ name: '@dsh-setup/setup', version: '0.54.0' }),
+    JSON.stringify({ name: '@dsh-studio/setup', version: '0.54.0' }),
+    'utf8',
+  )
+  writeFileSync(
+    join(setupPackageDir, 'cordis.patch.yml'),
+    [
+      '- insert:',
+      '    - id: dsh-studio-hindsight',
+      '      name: "@dsh-studio/plugin-hindsight"',
+      '    - id: dsh-studio-workflows',
+      '      name: "@dsh-studio/plugin-workflows"',
+      '',
+    ].join('\n'),
     'utf8',
   )
   const desktopDir = join(home, 'profiles', 'desktop')
@@ -792,7 +887,7 @@ function createHarness(): Harness {
       {
         dir: pluginDir,
         relativeDir: 'packages/plugin-alpha',
-        manifest: { name: '@dsh-setup/plugin-alpha', version: '0.54.0' },
+        manifest: { name: '@dsh-studio/plugin-alpha', version: '0.54.0' },
       },
     ],
     cleanup: () => {
@@ -909,7 +1004,7 @@ describe('runDev (fake CLI, no Harness installation)', () => {
       const manifest = JSON.parse(
         readFileSync(join(harness.home, 'profiles', 'dev', 'package.json'), 'utf8'),
       ) as { dependencies: Record<string, string>; dsh: { profile: { bundles: string[] } } }
-      expect(manifest.dependencies['@dsh-setup/plugin-alpha']).toBe(
+      expect(manifest.dependencies['@dsh-studio/plugin-alpha']).toBe(
         `link:${harness.pluginDir.replaceAll('\\', '/')}`,
       )
       expect(manifest.dsh.profile.bundles).toEqual([
@@ -917,7 +1012,7 @@ describe('runDev (fake CLI, no Harness installation)', () => {
         '@deepseek-ai/dsh-web-app',
         '@deepseek-ai/dsh-experimental-session-search',
         'huashu-design',
-        '@dsh-setup/plugin-alpha',
+        '@dsh-studio/plugin-alpha',
       ])
       const patch = readFileSync(join(harness.home, 'profiles', 'dev', 'cordis.patch.yml'), 'utf8')
       expect(patch).toContain('- id: ui-chat')
@@ -996,9 +1091,9 @@ describe('runDev (fake CLI, no Harness installation)', () => {
       const manifest = JSON.parse(
         readFileSync(join(harness.home, 'profiles', 'dev', 'package.json'), 'utf8'),
       ) as { dependencies: Record<string, string>; dsh: { profile: { bundles: string[] } } }
-      expect(Object.keys(manifest.dependencies)).toEqual(['@dsh-setup/setup'])
-      expect(manifest.dsh.profile.bundles).not.toContain('@dsh-setup/plugin-alpha')
-      expect(manifest.dsh.profile.bundles).toContain('@dsh-setup/setup')
+      expect(Object.keys(manifest.dependencies)).toEqual(['@dsh-studio/setup'])
+      expect(manifest.dsh.profile.bundles).not.toContain('@dsh-studio/plugin-alpha')
+      expect(manifest.dsh.profile.bundles).toContain('@dsh-studio/setup')
       const patch = readFileSync(patchPath, 'utf8')
       expect(patch).toContain('- id: keep')
       expect(patch).not.toContain('@deepseek-ai/dsh-hmr')
@@ -1022,6 +1117,141 @@ describe('runDev (fake CLI, no Harness installation)', () => {
       expect(await second.run).toBe(130)
     } finally {
       await teardown(harness, running)
+    }
+  }, 40_000)
+
+  it('refuses a stale row target before writing the patch or starting the host', async () => {
+    const harness = createHarness()
+    const stalePatch = '- id: dsh-setup-hindsight\n  disabled: true\n'
+    const desktopPatchPath = join(harness.home, 'profiles', 'desktop', 'cordis.patch.yml')
+    const devPatchPath = join(harness.home, 'profiles', 'dev', 'cordis.patch.yml')
+    try {
+      // An empty development profile seeded from a legacy Desktop patch.
+      writeFileSync(desktopPatchPath, stalePatch, 'utf8')
+      const seeded = await runDev({
+        argv: [],
+        env: harness.env,
+        cwd: harness.root,
+        home: harness.home,
+        packages: harness.packages,
+        hindsight: false,
+        setupPackageDir: harness.setupPackageDir,
+        runtimeVersion: '0.0.0',
+        genCommand: harness.genCommand,
+        watcherCommand: harness.watcherCommand,
+        log: (line) => harness.logs.push(line),
+      })
+      expect(seeded).toBe(1)
+      expect(harness.logs.join('\n')).toContain(
+        'the dev patch still targets the stale row "dsh-setup-hindsight"; retarget it to "dsh-studio-hindsight"',
+      )
+      expect(readFileSync(desktopPatchPath, 'utf8')).toBe(stalePatch)
+      expect(readFileSync(devPatchPath, 'utf8')).toBe('# template\n[]\n')
+      expect(existsSync(join(harness.stateDir, 'host.pid'))).toBe(false)
+
+      // A reused development profile carrying the same opt-out.
+      harness.logs.length = 0
+      writeFileSync(devPatchPath, stalePatch, 'utf8')
+      const reused = await runDev({
+        argv: [],
+        env: harness.env,
+        cwd: harness.root,
+        home: harness.home,
+        packages: harness.packages,
+        hindsight: false,
+        setupPackageDir: harness.setupPackageDir,
+        runtimeVersion: '0.0.0',
+        genCommand: harness.genCommand,
+        watcherCommand: harness.watcherCommand,
+        log: (line) => harness.logs.push(line),
+      })
+      expect(reused).toBe(1)
+      expect(harness.logs.join('\n')).toContain(
+        'the dev patch still targets the stale row "dsh-setup-hindsight"; retarget it to "dsh-studio-hindsight"',
+      )
+      expect(readFileSync(devPatchPath, 'utf8')).toBe(stalePatch)
+      expect(existsSync(join(harness.stateDir, 'host.pid'))).toBe(false)
+    } finally {
+      await teardown(harness, [])
+    }
+  }, 40_000)
+
+  it('drops reused legacy selections while a retired row target stays a no-op', async () => {
+    const harness = createHarness()
+    const port = await freePort()
+    harness.env.FAKE_PORT = String(port)
+    const devDir = join(harness.home, 'profiles', 'dev')
+    mkdirSync(devDir, { recursive: true })
+    writeFileSync(
+      join(devDir, 'package.json'),
+      `${JSON.stringify(
+        {
+          name: 'dsh-profile-dev',
+          private: true,
+          dependencies: {
+            '@dsh-setup/setup': 'link:/old/packages/setup',
+            '@dsh-setup/plugin-delegation-rules': 'github:example/rules#abc',
+            'huashu-design': 'github:example/huashu#937',
+          },
+          dsh: {
+            profile: {
+              bundles: ['@dsh-setup/setup', '@dsh-setup/plugin-delegation-rules', 'huashu-design'],
+            },
+          },
+        },
+        null,
+        2,
+      )}\n`,
+      'utf8',
+    )
+    writeFileSync(
+      join(devDir, 'cordis.patch.yml'),
+      '- id: dsh-setup-nuphus-mcp\n  disabled: true\n- id: ui-chat\n  name: "@deepseek-ai/dsh-client-ui-chat"\n',
+      'utf8',
+    )
+    const entry: ActiveRun = { controller: new AbortController() }
+    try {
+      entry.run = runDev({
+        argv: [],
+        env: harness.env,
+        cwd: harness.root,
+        home: harness.home,
+        packages: harness.packages,
+        hindsight: false,
+        setupPackageDir: harness.setupPackageDir,
+        runtimeVersion: '0.0.0',
+        genCommand: harness.genCommand,
+        watcherCommand: harness.watcherCommand,
+        log: (line) => harness.logs.push(line),
+        signal: entry.controller?.signal,
+      })
+      await waitFor(() => harness.logs.includes(`development page: http://127.0.0.1:${port}/`))
+      expect(harness.logs.join('\n')).toContain('removing @dsh-setup/setup from the dev profile')
+      expect(harness.logs.join('\n')).toContain(
+        'removing @dsh-setup/plugin-delegation-rules from the dev profile',
+      )
+      const manifest = JSON.parse(readFileSync(join(devDir, 'package.json'), 'utf8')) as {
+        dependencies: Record<string, string>
+        dsh: { profile: { bundles: string[] } }
+      }
+      expect(manifest.dependencies['@dsh-studio/setup']).toBe(
+        `link:${harness.setupPackageDir.replaceAll('\\', '/')}`,
+      )
+      expect(manifest.dependencies['@dsh-setup/setup']).toBeUndefined()
+      expect(manifest.dsh.profile.bundles).toContain('@dsh-studio/setup')
+      expect(manifest.dsh.profile.bundles).not.toContain('@dsh-setup/setup')
+      expect(manifest.dsh.profile.bundles).not.toContain('@dsh-setup/plugin-delegation-rules')
+      // A retired row id with no current counterpart does not block the run.
+      expect(readFileSync(join(devDir, 'cordis.patch.yml'), 'utf8')).toContain(
+        '- id: dsh-setup-nuphus-mcp',
+      )
+      entry.controller?.abort()
+      expect(await entry.run).toBe(130)
+      const hostPid = readPid(harness, 'host.pid')
+      expect(await waitDead(hostPid)).toBe(true)
+      retirePid(harness, 'host.pid')
+    } finally {
+      await teardown(harness, [entry])
     }
   }, 40_000)
 
@@ -1190,7 +1420,7 @@ describe('artifactSnapshot', () => {
       {
         dir: pkgDir,
         relativeDir: 'packages/plugin-alpha',
-        manifest: { name: '@dsh-setup/plugin-alpha', version: '0.54.0' },
+        manifest: { name: '@dsh-studio/plugin-alpha', version: '0.54.0' },
       },
     ]
     try {
@@ -1211,12 +1441,12 @@ describe('workspaceDevPlugins', () => {
       {
         dir: '/repo/packages/plugin-alpha',
         relativeDir: 'packages/plugin-alpha',
-        manifest: { name: '@dsh-setup/plugin-alpha', version: '0.54.0' },
+        manifest: { name: '@dsh-studio/plugin-alpha', version: '0.54.0' },
       },
     ]
     expect(workspaceDevPlugins(packages)).toEqual([
       {
-        name: '@dsh-setup/plugin-alpha',
+        name: '@dsh-studio/plugin-alpha',
         dir: '/repo/packages/plugin-alpha',
         shortName: 'plugin-alpha',
       },

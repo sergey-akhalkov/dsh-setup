@@ -1302,7 +1302,7 @@ describe('shared whole-spec review admission', () => {
     const workspace = await gitWorkspace()
     const intake = contributedIntake()
     const unregister = definitionsRegistry.register({
-      source: '@dsh-setup/plugin-openspec',
+      source: '@dsh-studio/plugin-openspec',
       definitions: [intake],
     })
     const host = delayedReviewHost(workspace, 'PASS')

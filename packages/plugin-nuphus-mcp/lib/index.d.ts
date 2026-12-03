@@ -7,7 +7,7 @@ import type { Context } from '@deepseek-ai/cordis';
  * a profile may still add its own static adapter row.
  */
 /** Cordis plugin name, equal to the package name. */
-export declare const name = "@dsh-setup/plugin-nuphus-mcp";
+export declare const name = "@dsh-studio/plugin-nuphus-mcp";
 /** Service the registration depends on. */
 export declare const inject: string[];
 /** Register the on-demand skill; the adapter row mounts separately. */

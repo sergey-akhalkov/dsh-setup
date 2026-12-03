@@ -7,7 +7,7 @@ import type { Context } from '@deepseek-ai/cordis';
  * so installation, catalog listing, and prompt assembly never touch the network.
  */
 /** Cordis plugin name, equal to the package name. */
-export declare const name = "@dsh-setup/plugin-ponytail";
+export declare const name = "@dsh-studio/plugin-ponytail";
 /** Services both registrations depend on. */
 export declare const inject: string[];
 /** Row configuration accepted by the plugin; only an explicit false disables always-on. */

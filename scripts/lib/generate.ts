@@ -173,7 +173,7 @@ export function buildSetupManifest(
     version,
     license: 'MIT',
     description:
-      'The full portable DeepSeek Harness setup: every plugin bundle plus owner defaults, installed as one bundle',
+      'The full portable DeepSeek Harness studio: every plugin bundle plus owner defaults, installed as one bundle',
     icon: './icon.svg',
     files: ['cordis.patch.yml', 'defaults.yml', 'icon.svg', 'locale/*.json'],
     engines: { dsh: versions.enginesDsh },

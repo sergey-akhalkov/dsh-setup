@@ -458,7 +458,7 @@ describe('page states', () => {
 describe('row anatomy and interaction', () => {
   it('puts a truncated name and monospace id beside a fixed status column', () => {
     const release = wire({
-      id: 'dsh-setup-example-with-a-long-id',
+      id: 'dsh-studio-example-with-a-long-id',
       shape: 'release',
       state: 'update',
       name: 'A long upstream name that should truncate',
@@ -472,7 +472,7 @@ describe('row anatomy and interaction', () => {
     expect(name.props.title).toBe('A long upstream name that should truncate')
     const id = must(findAll(tree, (element) => element.props.className === 'dsh-deps-id')[0], 'id')
     expect(id.type).toBe('code')
-    expect(id.props.title).toBe('dsh-setup-example-with-a-long-id')
+    expect(id.props.title).toBe('dsh-studio-example-with-a-long-id')
     expect(textOf(tree)).toContain('1.0.0')
     expect(textOf(tree)).toContain('1.1.0')
     expect(textOf(tree)).toContain('presence.installedAt:path=bin\\library.exe')

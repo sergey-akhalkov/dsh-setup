@@ -13,7 +13,7 @@
  */
 
 const base = process.argv[2] ?? process.env.DSH_CARRIER_URL ?? 'http://127.0.0.1:59730'
-const route = '/api/plugins/dsh-setup-openspec/changes?session=carrier-probe'
+const route = '/api/plugins/dsh-studio-openspec/changes?session=carrier-probe'
 
 interface Probe {
   readonly name: string

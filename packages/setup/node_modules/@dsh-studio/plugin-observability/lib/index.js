@@ -6,11 +6,11 @@ import { readBaseline, readSessions, readSessionTitles, } from './reader.js';
 import { attachSessionTitles, buildReport, metricValuesFor } from './report.js';
 import { configuredArgumentFields } from './rows.js';
 /** Observability: signal counts derived from the session event logs. */
-export const name = '@dsh-setup/plugin-observability';
+export const name = '@dsh-studio/plugin-observability';
 /** Services the report route reads through. */
 export const inject = ['sessionQuery', 'tools', 'webServer', 'connection'];
 /** Read-only report route used by the view. */
-export const REPORT_PATH = '/plugins/dsh-setup-observability/report';
+export const REPORT_PATH = '/plugins/dsh-studio-observability/report';
 /** Read an optional service without declaring it a load requirement. */
 function optionalService(ctx, name) {
     try {

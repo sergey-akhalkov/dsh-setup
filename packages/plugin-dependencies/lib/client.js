@@ -1225,9 +1225,9 @@ window.__ModuleLoader__.load({
     // packages/plugin-dependencies/src/client/index.tsx
     var import_jsx_runtime2 = require("react/jsx-runtime");
     var inject = ["slots", "locale"];
-    var SECTION_ID = "dsh-setup-dependencies";
-    var LIST_PATH = "api/plugins/dsh-setup-dependencies/list";
-    var NS = "dsh-setup-dependencies";
+    var SECTION_ID = "dsh-studio-dependencies";
+    var LIST_PATH = "api/plugins/dsh-studio-dependencies/list";
+    var NS = "dsh-studio-dependencies";
     var EN = {
       title: "Dependencies",
       purpose: "Review the setup's upstream pins and hand one ordered update plan to the current session. Nothing is installed here.",

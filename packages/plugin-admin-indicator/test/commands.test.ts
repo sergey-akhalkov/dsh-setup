@@ -13,8 +13,8 @@ vi.mock('node:child_process', () => ({
 }))
 
 const packageDir = fileURLToPath(new URL('..', import.meta.url))
-const STATUS_PATH = '/plugins/dsh-setup-admin-indicator/status'
-const SHORTCUT_PATH = '/plugins/dsh-setup-admin-indicator/shortcut'
+const STATUS_PATH = '/plugins/dsh-studio-admin-indicator/status'
+const SHORTCUT_PATH = '/plugins/dsh-studio-admin-indicator/shortcut'
 
 interface FakeCommand {
   definitionId?: unknown

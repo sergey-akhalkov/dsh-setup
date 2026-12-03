@@ -11,6 +11,8 @@ import { dirname, join } from 'node:path';
 /** Environment override: 64 hex characters. */
 export const HOST_KEY_ENV = 'DSH_WORKFLOWS_HOST_KEY';
 /** The default host key location, outside every workspace. */
+// shortcut: the directory keeps the pre-rebrand spelling so existing approvals and receipts stay
+// verifiable; move it only with a migration that re-signs or rewrites the stored records.
 export function defaultHostKeyFile() {
     return join(homedir(), '.dsh-setup', 'workflows-host.key');
 }

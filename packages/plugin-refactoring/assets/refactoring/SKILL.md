@@ -295,7 +295,7 @@ refactor's decision record and ratchet, and the digest before scoring candidates
 ## Portability and safety
 
 Discover the host project's stack, build/run/test commands, test tooling, environments, oracles, and
-review policy from its own files. Never assume dsh-setup paths. Do not run destructive actions against
+review policy from its own files. Never assume dsh-studio paths. Do not run destructive actions against
 production data or a live Harness profile: use a throwaway environment or the project's documented
 test environment, and stop and ask when a safe environment cannot be established. No history rewrite,
 no production migration, no destructive data step.

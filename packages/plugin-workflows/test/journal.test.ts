@@ -21,7 +21,7 @@ import { openspecWorkflowAssets } from './intake-definition.ts'
 // The real profile installs the OpenSpec plugin's shadow triggers beside the
 // engine; these tests register that read-only contribution the same way.
 definitionsRegistry.register({
-  source: '@dsh-setup/plugin-openspec',
+  source: '@dsh-studio/plugin-openspec',
   definitions: [],
   triggers: (
     JSON.parse(readFileSync(join(openspecWorkflowAssets(), 'triggers.json'), 'utf8')) as {

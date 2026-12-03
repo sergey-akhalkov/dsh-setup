@@ -11,13 +11,13 @@ import type { ToolExecution, ToolExecutionResult } from '@deepseek-ai/dsh-tools'
  */
 
 /** Cordis plugin name, equal to the package name. */
-export const name = '@dsh-setup/plugin-verification-gate'
+export const name = '@dsh-studio/plugin-verification-gate'
 
 /** No services are read directly; every hook is an event observer. */
 export const inject: string[] = []
 
 /** The single fragment row this bundle owns. */
-export const ROW_ID = 'dsh-setup-verification-gate'
+export const ROW_ID = 'dsh-studio-verification-gate'
 
 /** Consecutive refusals allowed in one turn before the capped unverified close. */
 export const DEFAULT_MAX_BLOCKS = 8

@@ -88,13 +88,13 @@ const ADAPTER_NOTE = [
   '',
   '---',
   '',
-  'DeepSeek Harness adapter: this skill ships inside @dsh-setup/plugin-refactoring as first-party guidance for this Harness; it is not pinned upstream text. Its copy-ready artifacts are in `templates.md` in the same package.',
+  'DeepSeek Harness adapter: this skill ships inside @dsh-studio/plugin-refactoring as first-party guidance for this Harness; it is not pinned upstream text. Its copy-ready artifacts are in `templates.md` in the same package.',
 ].join('\n')
 
 describe('refactoring plugin', () => {
   it('exports the package identity and injects only the skills service', async () => {
     const plugin = await loadPlugin()
-    expect(plugin.name).toBe('@dsh-setup/plugin-refactoring')
+    expect(plugin.name).toBe('@dsh-studio/plugin-refactoring')
     expect(plugin.inject).toEqual(['skills'])
   })
 
@@ -105,11 +105,11 @@ describe('refactoring plugin', () => {
 
     expect(providers).toHaveLength(1)
     const provider = providers[0]
-    expect(provider?.name).toBe('dsh-setup-refactoring')
+    expect(provider?.name).toBe('dsh-studio-refactoring')
     const candidate = (await provider?.list())?.[0]
     expect(candidate).toMatchObject({
       name: 'refactoring',
-      provider: 'dsh-setup-refactoring',
+      provider: 'dsh-studio-refactoring',
       source: 'bundled',
       rank: 600,
       invocation: { modelInvocable: true, userInvocable: true },

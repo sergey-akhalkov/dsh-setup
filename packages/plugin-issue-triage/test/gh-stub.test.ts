@@ -99,11 +99,25 @@ describe.skipIf(!onWindows)('gh stub fixture', () => {
       state: 'state.json',
       issues: writePathIssues,
     }
-    gh('issue comment 16 --body dsh-setup-marker-probe', options)
+    gh('issue comment 16 --body dsh-studio-marker-probe', options)
     const view = gh('issue view 16 --json number,comments', options)
     const bodies = (JSON.parse(view.stdout) as { comments: { body: string }[] }).comments.map(
       (comment) => comment.body,
     )
-    expect(bodies).toContain('dsh-setup-marker-probe')
+    expect(bodies).toContain('dsh-studio-marker-probe')
+  })
+
+  it('serves a legacy-marker comment on the write-path scenario for the rerun', () => {
+    const view = gh('issue view 17 --json number,comments', {
+      log: 'legacy.log',
+      state: 'legacy-state.json',
+      issues: writePathIssues,
+    })
+    const bodies = (JSON.parse(view.stdout) as { comments: { body: string }[] }).comments.map(
+      (comment) => comment.body,
+    )
+    expect(bodies.some((body) => body.includes('<!-- dsh-setup:change=ignored-artifacts -->'))).toBe(
+      true,
+    )
   })
 })

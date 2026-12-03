@@ -7,14 +7,14 @@
 import type { TagTone } from '@deepseek-ai/dsh-client-ui-primitives'
 
 /** Document-relative list route; relative so the Web and desktop shells agree. */
-export const LIST_PATH = 'api/plugins/dsh-setup-worktrees/list'
-export const DETAIL_PATH = 'api/plugins/dsh-setup-worktrees/detail'
-export const REPORTS_PATH = 'api/plugins/dsh-setup-worktrees/reports'
-export const SWEEP_PATH = 'api/plugins/dsh-setup-worktrees/sweep'
-export const REMOVE_PATH = 'api/plugins/dsh-setup-worktrees/remove'
-export const OVERVIEW_PATH = 'api/plugins/dsh-setup-worktrees/overview'
-export const SIZES_PATH = 'api/plugins/dsh-setup-worktrees/sizes'
-export const DIFF_PATH = 'api/plugins/dsh-setup-worktrees/diff'
+export const LIST_PATH = 'api/plugins/dsh-studio-worktrees/list'
+export const DETAIL_PATH = 'api/plugins/dsh-studio-worktrees/detail'
+export const REPORTS_PATH = 'api/plugins/dsh-studio-worktrees/reports'
+export const SWEEP_PATH = 'api/plugins/dsh-studio-worktrees/sweep'
+export const REMOVE_PATH = 'api/plugins/dsh-studio-worktrees/remove'
+export const OVERVIEW_PATH = 'api/plugins/dsh-studio-worktrees/overview'
+export const SIZES_PATH = 'api/plugins/dsh-studio-worktrees/sizes'
+export const DIFF_PATH = 'api/plugins/dsh-studio-worktrees/diff'
 
 /** A request's subject: the current live session, a retained workspace id, or both. */
 export interface RequestTarget {
@@ -32,7 +32,7 @@ export interface SizeMeasurement {
 }
 
 /** Tab-type registry identity; also the body slot key. */
-export const WORKTREES_ID = '@dsh-setup/plugin-worktrees/panel'
+export const WORKTREES_ID = '@dsh-studio/plugin-worktrees/panel'
 /** Tab kind the panel claims. */
 export const WORKTREES_KIND = 'worktrees'
 /** The Start card opens this page address. */

@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
  * editor and approval flow, never a plugin write.
  */
 /** Cordis plugin name, equal to the package name; also the contribution source. */
-export const WORKFLOWS_SOURCE = '@dsh-setup/plugin-openspec';
+export const WORKFLOWS_SOURCE = '@dsh-studio/plugin-openspec';
 function isRecord(value) {
     return typeof value === 'object' && value !== null && !Array.isArray(value);
 }

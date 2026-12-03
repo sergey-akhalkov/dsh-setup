@@ -8,18 +8,18 @@ import { fileURLToPath } from 'node:url';
  * installation, catalog listing, and prompt assembly never touch the network.
  */
 /** Cordis plugin name, equal to the package name. */
-export const name = '@dsh-setup/plugin-rtk';
+export const name = '@dsh-studio/plugin-rtk';
 /** Services both registrations depend on. */
 export const inject = ['skills', 'systemPrompt'];
 /** Skill provider name unique inside the global skill layer. */
-const PROVIDER_NAME = 'dsh-setup-rtk';
+const PROVIDER_NAME = 'dsh-studio-rtk';
 /**
  * `BUNDLED_SKILL_RANK` from `@deepseek-ai/dsh-skill@0.2.1-rc.3`, hardcoded
  * because the plugin intentionally imports no DSH package at runtime.
  */
 const BUNDLED_SKILL_RANK = 600;
 /** Namespaced prompt-section name, unique inside the system-prompt registry. */
-const SECTION_NAME = 'dsh-setup:rtk';
+const SECTION_NAME = 'dsh-studio:rtk';
 /** After the working contract (`110`), before the first-party plan policy (`500`). */
 const SECTION_ORDER = 120;
 const assetsDirectory = fileURLToPath(new URL('../assets', import.meta.url));

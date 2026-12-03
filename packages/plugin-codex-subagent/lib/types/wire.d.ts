@@ -6,7 +6,7 @@
  * only the product methods, current thread/turn association, unattended
  * approval responses, and terminal-answer selection.
  *
- * @module @dsh-setup/plugin-codex-subagent/wire
+ * @module @dsh-studio/plugin-codex-subagent/wire
  */
 import type { Readable, Writable } from 'node:stream'
 import type { ContentBlock, TokenUsage } from '@deepseek-ai/dsh-llm'
