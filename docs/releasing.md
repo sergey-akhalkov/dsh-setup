@@ -90,7 +90,10 @@ replace. Run the test gate in a quiet window (or single-worker) when the host is
 
 8. Confirm the released installer still installs the new version: run a downloaded copy of
    `install.ps1` (no checkout beside it) against a throwaway profile once fresh and once over the
-   previous release, then check the installed setup version and the new plugin rows. This is the
+   previous release, then check the installed setup version and the new plugin rows. For `v2.0.0` the
+   previous release is a legacy profile, which the installer refuses by design: verify a fresh install
+   plus the documented legacy refusal and migration instead, and keep the ordinary update check for
+   later same-scope releases. This is the
    verification run for the installer, not a per-release edit: the script resolves the newest version
    at run time, so only a `dsh.json` change, an installer behavior/option change, or a new
    shipped/registry bundle requires editing it.

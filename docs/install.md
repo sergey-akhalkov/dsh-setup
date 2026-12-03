@@ -471,7 +471,14 @@ they load as no-ops:
 
 For the full setup, rerun the [one command](#one-command) after the removals and the patch edits. For a
 matching standalone plugin, install its `@dsh-studio/plugin-*` entry from the market, or use the direct
-commit-pinned spec in [Install without the market](#install-without-the-market). The market and direct
+commit-pinned spec in [Install without the market](#install-without-the-market) with that plugin's
+package directory instead of the setup one, for example:
+
+```powershell
+dsh plugin --profile desktop add "git+https://github.com/sergey-akhalkov/dsh-studio.git#<commit>&path:/packages/plugin-rust"
+```
+
+Substitute your selected plugin's directory. The market and direct
 paths bypass the installer guard, so the legacy bundles must already be gone before either one.
 
 The market source moved. In **Discover**, remove the retired `dsh-setup` source if it remains, select
@@ -486,12 +493,10 @@ The renamed **dsh-studio** market lists the current setup and plugin entries. Th
 
 ### Verify the migration
 
-With the app closed again (the installer may have restarted it), compose the profile and inspect each
-retargeted row's id and values:
-
-```powershell
-dsh --profile desktop --dump-config
-```
+With the app closed again (the installer may have restarted it), verify the migrated profile on a
+throwaway copy, because the CLI cannot dump the Electron-owned Desktop profile: copy
+`profiles/desktop` into a temporary `DSH_HOME` and run `dsh --profile desktop --dump-config` there (the
+same copy-only rehearsal as step 2).
 
 The installer verifies the setup selection, order, version, and patch preservation; the dump is where a
 retargeted override and the four renamed sections are proven. In `profiles/desktop/package.json`,
@@ -515,11 +520,16 @@ the retargeted copy is the safe way to restore the values. Keep the original exp
 
 The snapshot from step 1 is the rollback. Quit the app, restore the snapshot's `package.json` and
 `cordis.patch.yml` into `profiles/desktop`, then reinstall the pinned legacy commit from the renamed
-repository with the app still closed:
+repository with the app still closed, using the package directories the snapshot selected: the setup
+directory for a former full-setup installation, or each selected `packages/plugin-<name>` for a
+standalone profile:
 
 ```powershell
 dsh plugin --profile desktop add "git+https://github.com/sergey-akhalkov/dsh-studio.git#ea463392807ae91f1326de53f1c085521e322e24&path:/packages/setup"
 ```
+
+A standalone snapshot uses its own plugin directories in place of `path:/packages/setup`; never add the
+full setup to a standalone rollback, because both would mount the same row.
 
 That commit is the `v1.1.0` release, the last `@dsh-setup/setup`; its own `enginesDsh` range still
 applies. The current installer refuses a legacy source by design, so the direct `dsh plugin add` is

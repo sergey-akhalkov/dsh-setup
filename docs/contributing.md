@@ -458,7 +458,10 @@ version constant. Include it in the release commit only when `dsh.json` changes 
 options change, or when a new shipped/registry bundle enters the selection. `pnpm validate` already
 runs `validate:installer`; after the workflow is green, verify the live index (direct 200, every plugin
 at the new version, pinned to the tag commit) and install that version from the live index into a
-throwaway profile both fresh and over the previous release.
+throwaway profile, fresh and over the previous release. For `v2.0.0` the previous release is a legacy
+profile that the installer refuses by design: verify a fresh install plus the documented legacy
+refusal and migration there, and resume the over-the-previous-release check for later same-scope
+releases.
 
 The release workflow validates the full matrix on `windows-latest`, then (only if validation passes)
 checks the tag, builds, fetches the previously published index with
