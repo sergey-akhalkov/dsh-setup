@@ -111,3 +111,5 @@ predicate listed above; the concrete repros are recorded here so the design pass
 - Restart for a cleared goal sends the replacement goal to recoveryFailure.
 
 Latest section-2 round: the same seventeen findings at digest d2a26af7, byte-identical tree; the fixes stay inside the consolidated design pass above.
+
+Post-alignment note: the delta retry scenarios now match the published policy (retry ladder, then a refused retry blocks). The remaining code-level findings in sections 2 and 4 stay in the design-pass backlog.
