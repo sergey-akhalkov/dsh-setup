@@ -121,3 +121,4 @@ Open P1s: terminal partial prefix (streamed and retained), topic-loss warning af
 P1 lane: the tagged worker telegram-p1 fixes them on its own branch; the section review restarts after the merge.
 P1 lane merged (lane-telegram-p1, 5bc1a64): terminal partial prefix, topic-loss warning, decoded whitespace check, visible UTF-16 budget, and the delta's ordered-part wording; the suite is 475/475 with seven new regressions.
 Review round: the section-13 task and spec reviews run on the merged tree; the outcome decides the finalization step.
+Gate evidence: on the merged tree gen:check matches 844 files and the Telegram suite is 475/475; a lane run of the full check was red only on load flakes (nine tests, each green in isolation, with Zone-allocation and fork failures).
