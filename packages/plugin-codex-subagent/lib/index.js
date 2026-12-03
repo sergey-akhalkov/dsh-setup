@@ -718,9 +718,11 @@ function failureInfo(turn) {
 	return info !== null && typeof info === "object" && !Array.isArray(info) ? objectFailureInfo(info) : { category: "unknown" };
 }
 /**
- * Map one Codex token breakdown to DSH usage counts. Codex reports prompt
- * input including cache hits; DSH counts uncached input and cache reads
- * separately, so cache reads are subtracted from the prompt count.
+ * Map one Codex token breakdown to DSH usage counts. Codex `inputTokens`
+ * includes cache reads and cache writes; DSH input counts only uncached input,
+ * so both cache classes are subtracted out. Uses the final per-response `last`
+ * breakdown, never the cumulative thread `total`: a resumed thread's total
+ * includes earlier turns and would double-count them.
  * @param value - `ThreadTokenUsage.last` from `thread/tokenUsage/updated`.
  * @returns the mapped usage, or undefined when the counts are unusable.
  */
@@ -733,10 +735,11 @@ function tokenUsageFromBreakdown(value) {
 	const reasoning = count(value.reasoningOutputTokens);
 	const cacheWrite = value.cacheWriteInputTokens === void 0 ? 0 : count(value.cacheWriteInputTokens);
 	const total = value.totalTokens === void 0 ? void 0 : count(value.totalTokens);
-	if (input === void 0 || cached === void 0 || output === void 0 || reasoning === void 0 || cacheWrite === void 0 || cached > input) return void 0;
+	if (input === void 0 || cached === void 0 || output === void 0 || reasoning === void 0 || cacheWrite === void 0) return void 0;
+	if (cached + cacheWrite > input) return void 0;
 	if (value.totalTokens !== void 0 && total === void 0) return void 0;
 	return {
-		inputTokens: input - cached,
+		inputTokens: input - cached - cacheWrite,
 		outputTokens: output,
 		...total === void 0 ? {} : { totalTokens: total },
 		cacheReadTokens: cached,

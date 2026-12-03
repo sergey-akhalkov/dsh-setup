@@ -242,11 +242,22 @@ interface FakeAppServer {
   terminated: () => boolean
 }
 
+interface FakeUsageCounts {
+  totalTokens: number
+  inputTokens: number
+  cachedInputTokens: number
+  cacheWriteInputTokens: number
+  outputTokens: number
+  reasoningOutputTokens: number
+}
+
 interface FakeAppServerOptions {
   threadId?: string
   resumeError?: string
   /** Set false to simulate an app-server that reports no token usage. */
   usage?: boolean
+  /** Override the canonical 0.170.0 token counts. */
+  usageCounts?: FakeUsageCounts
 }
 
 function createAppServer(mode: AppServerMode, options: FakeAppServerOptions = {}): FakeAppServer {
@@ -325,13 +336,14 @@ function createAppServer(mode: AppServerMode, options: FakeAppServerOptions = {}
     }
     if (request.method === 'turn/start' && request.id !== undefined) {
       send({ jsonrpc: '2.0', id: request.id, result: { turn: { id: 'turn-1' } } })
-      const usage = {
-        totalTokens: 150,
-        inputTokens: 120,
-        cachedInputTokens: 20,
-        cacheWriteInputTokens: 5,
-        outputTokens: 30,
-        reasoningOutputTokens: 10,
+      const usage = options.usageCounts ?? {
+        // Canonical 0.170.0 counts: 5152 prompt includes 3072 cached reads.
+        totalTokens: 5168,
+        inputTokens: 5152,
+        cachedInputTokens: 3072,
+        cacheWriteInputTokens: 0,
+        outputTokens: 16,
+        reasoningOutputTokens: 0,
       }
       const sendUsage = (): void => {
         if (options.usage === false) return
@@ -1308,12 +1320,12 @@ describe('codex-cli LLM adapter contract', () => {
 
 /** Token usage projected from the fake `thread/tokenUsage/updated` notification. */
 const ADAPTER_USAGE = {
-  inputTokens: 100,
-  outputTokens: 30,
-  totalTokens: 150,
-  cacheReadTokens: 20,
-  cacheWriteTokens: 5,
-  reasoningTokens: 10,
+  inputTokens: 2080,
+  outputTokens: 16,
+  totalTokens: 5168,
+  cacheReadTokens: 3072,
+  cacheWriteTokens: 0,
+  reasoningTokens: 0,
 } as const
 
 /** Collect every chunk one adapter stream yields. */
@@ -1394,6 +1406,32 @@ describe('codex-cli LLM adapter stream', () => {
     expect(turnStart?.params).toEqual({
       threadId: 'thread-1',
       input: [{ type: 'text', text: 'Explain the change.', text_elements: [] }],
+    })
+  })
+
+  it('subtracts cache reads and cache writes from the uncached input count', async () => {
+    const { adapter } = await adapterFor(['success'], {
+      usageCounts: {
+        totalTokens: 300,
+        inputTokens: 200,
+        cachedInputTokens: 100,
+        cacheWriteInputTokens: 20,
+        outputTokens: 10,
+        reasoningOutputTokens: 4,
+      },
+    })
+    const chunks = await collectAdapterChunks(adapter.stream(createAdapterRequest()))
+
+    expect(chunks).toContainEqual({
+      type: 'usage',
+      usage: {
+        inputTokens: 80,
+        outputTokens: 10,
+        totalTokens: 300,
+        cacheReadTokens: 100,
+        cacheWriteTokens: 20,
+        reasoningTokens: 4,
+      },
     })
   })
 
