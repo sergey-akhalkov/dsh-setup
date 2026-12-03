@@ -486,6 +486,8 @@ describe('outbound queue', () => {
       outbox.sendResolved(() => 1, 'alpha '.repeat(20), { maxChars: 20 }),
     ).rejects.toMatchObject({ code: 'suspended' })
     expect(telegram.sent).toHaveLength(1)
+    // The held second slot never reaches the client: only part one was attempted.
+    expect(telegram.sendAttempts).toBe(1)
   })
 
   it('puts retry_after on the shared group deadline for following jobs', async () => {
