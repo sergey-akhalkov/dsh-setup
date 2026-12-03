@@ -559,7 +559,10 @@ A fresh review round SHALL be eligible only when a whole-scope unit's live revie
 from the settled verdict's digest, the unit's covered checked-task set or task text changed, or a
 `workflows start` explicitly requests that unit. A historical task or section `PASS` MUST NOT become
 due because a later write changed the worktree. An attempt that ended without a verdict — interrupted
-by a host restart, cancelled, or a failed start — MUST NOT count as a settled round.
+by a host restart, cancelled, or a failed start — MUST NOT count as a settled round. The next start
+for that unit SHALL resume the interrupted verdict-less run when it is resumable; otherwise the next
+close starts one fresh round and supersedes the predecessor. A published round is never resumed as
+verdict-less, even when the crash left the run file unstamped.
 
 
 When `reviewAutostart` is false, eligibility still follows the digest and coverage above, but the
@@ -587,7 +590,17 @@ engine starts no round automatically: the due unit is reported with its explicit
 #### Scenario: Verdict-less attempt is not settled
 
 - **WHEN** a review run was interrupted, cancelled, or failed to start before any verdict and `reviewAutostart` is true
-- **THEN** its unit stays eligible and the next close starts one fresh round, superseding the predecessor as the restart rule already requires; when `reviewAutostart` is false the unit stays due and the close names its explicit start
+- **THEN** its unit stays eligible; the next start resumes it when resumable, otherwise the next close starts one fresh round and supersedes the predecessor; when `reviewAutostart` is false the unit stays due and the close names its explicit start
+
+#### Scenario: Verdict-less run resumes in place
+
+- **WHEN** the next start targets the unit of a resumable interrupted verdict-less run
+- **THEN** the run continues at its pending review step with the same id; it uses the prior thread when a valid entry exists and the provider accepts it, otherwise a fresh thread
+
+#### Scenario: Published round is not resumed
+
+- **WHEN** an interrupted run's unit record names it as the publisher and its step still carries that verdict
+- **THEN** the candidate is not resumed; the recovery classes apply (a PASS approves its unit, a settling non-PASS holds it without approval, a retryable ERROR stays eligible), and a changed digest or an explicit fresh round starts a new round
 
 ### Requirement: Settled verdict surfacing
 

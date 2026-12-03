@@ -1518,7 +1518,10 @@ that record without starting a review. The unit SHALL be the lane unit of `Lane 
 per-task unit. It SHALL accept a matching `PASS` as intermediate turn-close evidence and SHALL refuse
 the close while the unit's latest record is `FINDINGS`, `ERROR`, or missing; a `FINDINGS` or `ERROR`
 record MUST leave the unit due and the next close SHALL advance or start the round on the same unit
-key. Before advancing any nonterminal task-review run it SHALL compare the run's checked task id with
+key only when the record does not match the unit's current reviewed inputs; a matching terminal
+verdict stays due with its explicit retry. Digest-based suppression SHALL apply only to settled
+verdicts: an exhausted transport attempt that delivered no verdict remains eligible for a fresh
+round at the same digest when automatic starts are enabled. Before advancing any nonterminal task-review run it SHALL compare the run's checked task id with
 `openspec/changes/<change>/tasks.md` and cancel the run as `superseded` when the id is absent, regardless
 of which step is pending, and MUST NOT start a second run for the same unit while a live-session run for
 that unit is open. A failed review start SHALL remain retryable across closes and MUST NOT become
@@ -1526,9 +1529,18 @@ terminal or release the close. The completion-coverage and work-progress checks 
 final tick without a portable `PASS`, and the archive gate SHALL still require a `PASS` for every
 checked task. The workflow SHALL start every due unit of a change in one pass, in parallel.
 
+When `reviewAutostart` is false, every automatic start above is skipped: the due unit stays due,
+the panel reports it without a run, and the close steer names the explicit `workflows` start.
+
+A plan created after the watcher baseline SHALL count every checked task as newly checked, and
+outstanding due units SHALL be restored from persisted involvement and the active changes before
+the first panel read after a restart. A start SHALL be admitted by the executor the run activates
+first, with the review guard applied when the workflow reaches its review step. A parked intake
+refusal SHALL name the spec-review start, and an oversized section's per-task refusal SHALL carry
+that task's settlement.
 #### Scenario: Review is started
 
-- **WHEN** a unit has no current `PASS`, the workflow is `own`, and no live run covers it
+- **WHEN** a unit has no current `PASS`, the workflow is `own`, no live run covers it, and its latest terminal record does not match its current reviewed inputs
 - **THEN** the workflow starts the review through the review executor and records the run
 
 #### Scenario: Matching record settles the start step
@@ -1548,7 +1560,7 @@ checked task. The workflow SHALL start every due unit of a change in one pass, i
 
 #### Scenario: All due units start together
 
-- **WHEN** two or more sections are due at one close
+- **WHEN** two or more sections are due at one close and `reviewAutostart` is true
 - **THEN** the workflow starts every due lane unit in that pass and no lane waits for another
 
 #### Scenario: Removed task is superseded
@@ -1566,15 +1578,45 @@ checked task. The workflow SHALL start every due unit of a change in one pass, i
 - **WHEN** a task-review run for the same change and unit is open in a live session
 - **THEN** no second run starts for that unit
 
+#### Scenario: Created plan is new work
+
+- **WHEN** a plan is created after the watcher baseline with an already checked section
+- **THEN** its due row appears before any close, and the section start is offered
+
+#### Scenario: Restart serves the outstanding row
+
+- **WHEN** the host restarts while an integration review is due but not started, and the first panel read follows
+- **THEN** the row and its explicit start are served from persisted involvement
+
+#### Scenario: Automatic admission treats a shrunk section as an overlap
+
+- **WHEN** a task is unchecked while a live review covers the larger checked set and `reviewAutostart` is true
+- **THEN** the automatic start reports the overlap, creates no second run, keeps the current section due, and offers its start after the live run settles
+
+#### Scenario: Evidence step starts with autostart disabled
+
+- **WHEN** a definition collects evidence before its review step and `reviewAutostart` is false
+- **THEN** the evidence step starts and no reviewer starts until an explicit review start
+
+#### Scenario: Intake names its spec review
+
+- **WHEN** an intake run parks at its owned spec-review step with no verdict and no live reviewer
+- **THEN** its refusal names the spec-review start, and executing that command advances the intake after its `PASS`
+
+#### Scenario: Oversized task keeps its verdict
+
+- **WHEN** an oversized section is refused per task and one covered task already settled `FINDINGS` at the current inputs
+- **THEN** that task's refusal names the verdict, digest, record, and fresh-round action
+
 #### Scenario: Dispatch failure is bounded
 
-- **WHEN** a review start fails with a transient class
+- **WHEN** a review start fails with a transient class and `reviewAutostart` is true
 - **THEN** the attempt retries with bounded backoff up to `maxAttempts` and the unit stays due
 
 #### Scenario: Exhausted dispatch is terminal
 
-- **WHEN** the transport retries for one attempt are exhausted
-- **THEN** an `ERROR` is recorded and the run may fail, but the unit stays due and the next close starts a new round; the obligation never becomes terminal
+- **WHEN** the transport retries for one attempt are exhausted and `reviewAutostart` is true
+- **THEN** an `ERROR` is recorded and the run may fail, but the unit stays due and the next close starts a new round at the same digest because no verdict was delivered; the obligation never becomes terminal. A matching terminal invalid-output `ERROR` keeps the explicit retry instead
 
 #### Scenario: Failed step resumes
 
@@ -1588,8 +1630,8 @@ checked task. The workflow SHALL start every due unit of a change in one pass, i
 
 #### Scenario: ERROR closes an intermediate turn but does not approve
 
-- **WHEN** the review returns `ERROR`
-- **THEN** the unit stays unapproved, the next close starts another round, and the turn may close only as a waiting close once that round is live
+- **WHEN** the review returns a retryable `ERROR` (its failure class is transient and no settled terminal record matches the unit's current reviewed inputs) and `reviewAutostart` is true
+- **THEN** the unit stays unapproved, the next close starts another round, and the turn may close only as a waiting close once that round is live; when `reviewAutostart` is false, or the `ERROR` is terminal or matches a settled terminal record, the unit stays due with its explicit retry remedy
 
 #### Scenario: PASS approves
 
@@ -3538,13 +3580,25 @@ snapshot is discarded.
 
 Every distinct review SHALL be admitted immediately: the engine MUST NOT impose a concurrency limit,
 a waiting list, or an admission timeout on review runs, and a review start MUST NOT be refused
-because the generic open-run limit is reached. Every due unit of one close SHALL start in the same
-pass. Only reviews that share one unit's provider thread SHALL serialize. A provider active-child
-limit SHALL defer an attempt as a transient failure, not as an engine queue.
+because the generic open-run limit is reached. When `reviewAutostart` is true, every eligible due unit
+that no current matching verdict covers SHALL start in the same pass, and one debounced change batch
+SHALL start at most one run per due unit, skipping a unit whose settled record still matches its unit
+digest. When `reviewAutostart` is false, neither a change event nor a turn close SHALL start a review run: the
+engine still evaluates the due units, the review panel reports a due unit that has no run, and the
+close gate keeps its bounded steering naming the explicit `workflows` start call. Only reviews that
+share one unit's provider thread SHALL serialize. A due row SHALL carry its obligation identity — the
+covered checked-task ids for a task or section unit and the reviewed-inputs digest for a whole-scope
+unit — and a live or settled review SHALL cover it only at that identity, never by observation
+timestamps. A due unit SHALL be attributed to every session that observed it. A failed evaluation
+SHALL keep the previously reported due rows and name a bounded close diagnostic; a successful
+evaluation SHALL replace them, including when its result is empty. A start command SHALL carry a
+bounded section selector that the explicit start resolves, and every advertised command SHALL fit the
+explicit-start bound while automatic dispatch SHALL be sized by the fields it stores. A provider
+active-child limit SHALL defer an attempt as a transient failure, not as an engine queue.
 
 #### Scenario: All due lanes start together
 
-- **WHEN** several lanes and a whole-scope review are due at one close
+- **WHEN** several lanes and a whole-scope review are due at one close and `reviewAutostart` is true
 - **THEN** every unit starts its review in that pass and no unit waits for another
 
 #### Scenario: No queue position
@@ -3561,6 +3615,52 @@ limit SHALL defer an attempt as a transient failure, not as an engine queue.
 
 - **WHEN** the provider reports its own active-child limit
 - **THEN** the attempt is classified transient, retried with backoff, and no engine queue is created
+
+#### Scenario: Disabled autostart starts nothing
+
+- **WHEN** a change event or a turn close makes a review unit due and `reviewAutostart` is false
+- **THEN** no review run starts, the due unit is reported without a run, and the close steer names
+  the explicit start call
+
+#### Scenario: Enabled batch coalesces
+
+- **WHEN** `reviewAutostart` is true and two changed paths in one debounced batch select the same unit
+- **THEN** one review run starts for that unit, and a later batch where it is due again may start another
+
+#### Scenario: Enabled close starts only eligible units
+
+- **WHEN** `reviewAutostart` is true and one close has a fresh due unit and a unit with a matching settled `FINDINGS` or terminal `ERROR`
+- **THEN** the fresh unit starts exactly one round, the settled unit stays due with its explicit start, and no second reviewer starts for it
+
+#### Scenario: Failed evaluation keeps the obligation
+
+- **WHEN** the lane evaluation fails after the plan was read
+- **THEN** the previously reported due rows stay, the close refusal names a bounded diagnostic for them, and no row is dropped without a PASS
+
+#### Scenario: Recovery retries a failed read
+
+- **WHEN** the involvement record or the task plan cannot be read on the first poll after a restart
+- **THEN** recovery stays pending, the rows already evaluated are kept, and a later poll retries without a close or an edit
+
+#### Scenario: Older settlement never hides a due unit
+
+- **WHEN** a retained `PASS` was recorded at an older reviewed-inputs digest or an older covered set and a due unit is observed at the current identity, including after a backward clock adjustment
+- **THEN** the due row stays visible with its explicit start and the older record does not cover it
+
+#### Scenario: Two sessions see one due unit
+
+- **WHEN** two sessions observe the same outstanding due unit and neither has started it
+- **THEN** each session's feed still reports the unit and its explicit start
+
+#### Scenario: Advertised command resolves
+
+- **WHEN** a due unit's section heading is long or carries text a redaction would rewrite, and the advertised command is executed as returned
+- **THEN** it starts exactly that section and the response carries no user-authored heading text
+
+#### Scenario: One bound per mode
+
+- **WHEN** a section fits automatic dispatch but its advertised explicit command would exceed the context bound
+- **THEN** automatic dispatch still starts one section run, and the panel offers only the per-task starts that fit
 
 ### Requirement: Waiting close for a live review
 
@@ -3881,14 +3981,16 @@ for that unit SHALL resume the interrupted verdict-less run when it is resumable
 close starts one fresh round and supersedes the predecessor. A published round is never resumed as
 verdict-less, even when the crash left the run file unstamped.
 
+When `reviewAutostart` is false, eligibility still follows the digest and coverage above, but the
+engine starts no round automatically: the due unit is reported with its explicit start command.
 #### Scenario: Changed whole-scope digest starts one round
 
-- **WHEN** a whole-scope unit's reviewed worktree or change artifacts change after a settled verdict
+- **WHEN** a whole-scope unit's reviewed worktree or change artifacts change after a settled verdict and `reviewAutostart` is true
 - **THEN** the next close starts exactly one round for the unit at the new digest
 
 #### Scenario: Changed coverage starts one round
 
-- **WHEN** a checked task is added to a section unit after its settled verdict without changing the change-artifact digest
+- **WHEN** a checked task is added to a section unit after its settled verdict without changing the change-artifact digest and `reviewAutostart` is true
 - **THEN** the unit is reviewed again because its covered task set changed
 
 #### Scenario: Explicit start begins a fresh round
@@ -3903,8 +4005,8 @@ verdict-less, even when the crash left the run file unstamped.
 
 #### Scenario: Verdict-less attempt is not settled
 
-- **WHEN** a review run was interrupted, cancelled, or failed to start before any verdict and no record names it
-- **THEN** its unit stays eligible; the next start resumes it when resumable, otherwise the next close starts one fresh round and supersedes the predecessor
+- **WHEN** a review run was interrupted, cancelled, or failed to start before any verdict and `reviewAutostart` is true
+- **THEN** its unit stays eligible; the next start resumes it when resumable, otherwise the next close starts one fresh round and supersedes the predecessor; when `reviewAutostart` is false the unit stays due and the close names its explicit start
 
 #### Scenario: Verdict-less run resumes in place
 

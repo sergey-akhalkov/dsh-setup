@@ -1,5 +1,13 @@
 # Accepted limitations (deferred)
 
+- **Archived with a documented deviation (2026-12-03).** The task-review audit holds 18/18 portable
+  approvals and the spec review passed; the integration review keeps returning the close-coverage
+  classes (a live run under another rule or store, an older digest at admission/close, a skipped or
+  late batch answer, a decision-bearing done record without a receipt digest). Those are the same
+  classes filed as https://github.com/sergey-akhalkov/dsh-studio/issues/36 and consolidated in the
+  `add-autonomy-loop` design-pass backlog; the change is finalized through the documented CLI path
+  rather than waiting for a design pass. Re-review after the pass.
+
 ## Parked (2026-12-02)
 
 - **Open P0 (filed: https://github.com/sergey-akhalkov/dsh-studio/issues/36): a live integration review at an older digest lets the turn close.** The close status and
