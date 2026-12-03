@@ -9948,6 +9948,9 @@ export function apply(ctx, config) {
         const goal = readGoal(agent);
         if (goal === undefined || goal.phase !== 'active' || goal.id !== claim.goalId)
             return;
+        // The owner's explicit resume overrides the restart policy, so a later guard
+        // follow-up can rearm the goal; the counter-write hold is a separate gate.
+        state.restartHold = false;
         const workspace = stateWorkspaceFor(ctx, agent);
         const sessionId = agent.session.id;
         const turn = state.turn ?? settledTurnOf(agent) ?? 0;

@@ -4,13 +4,17 @@ import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 import { goalContinuityStateDirectory } from '../lib/index.js'
 import {
+  checkpointCall,
   countCalls,
   createHarness,
   directMessage,
   type FakeGoal,
+  goalMessage,
   type Harness,
   type HarnessOptions,
   lateAnswer,
+  turnEnd,
+  turnStart,
 } from './harness.js'
 
 /**
@@ -288,6 +292,181 @@ describe('restart hold lifecycle', () => {
       expect(readRecord(consumed)).toMatchObject({ resumes: 2 })
     } finally {
       rmSync(workspace, { recursive: true, force: true })
+    }
+  })
+})
+
+/**
+ * An explicit owner resume is a user event: it overrides the restart policy hold
+ * so the guard's own follow-up can rearm the goal. The counter-write hold is a
+ * separate gate and stays.
+ */
+
+const RESET = {
+  kind: 'aborted',
+  reason: { kind: 'hook', reason: 'loop-guard:reset: repeated reasoning line' },
+}
+
+const CONTINUE_PLAN = {
+  outcome: 'continue',
+  verified: [],
+  lanes: [{ id: 'main', owner: 'lead', scope: ['src'], state: 'running' }],
+  bottleneck: {
+    id: 'main',
+    owner: 'lead',
+    action: 'lead_action',
+    blockingLanes: [],
+    targets: ['src'],
+  },
+  next: 'take the next step',
+}
+
+/** One successful owner `/goal resume`: the command run, its transition, and its settlement. */
+function ownerResume(harness: Harness): void {
+  const commandId = 'cmd-resume'
+  harness.emitSession({
+    type: 'command/run',
+    time: Date.now(),
+    data: { commandId, name: 'goal', args: ' resume', source: { kind: 'user' } },
+  })
+  const goal = harness.goals.goal
+  if (goal === undefined) throw new Error('test goal missing')
+  goal.phase = 'active'
+  goal.blockedReason = undefined
+  goal.activation = 'armed'
+  goal.revision += 1
+  goal.updatedAt = Date.now()
+  harness.emitSession({
+    type: 'goal/change',
+    time: Date.now(),
+    data: {
+      kind: 'goal/change',
+      version: 1,
+      operation: 'resume',
+      goal: {
+        id: goal.id,
+        revision: goal.revision,
+        objective: goal.objective,
+        phase: 'active',
+        maxGoalRounds: goal.maxGoalRounds,
+      },
+      roundsStarted: goal.roundsStarted,
+      createdAt: goal.createdAt,
+      updatedAt: goal.updatedAt,
+    },
+  })
+  harness.emitSession({
+    type: 'command/done',
+    time: Date.now(),
+    data: { commandId, kind: 'success' },
+  })
+}
+
+/** One goal round ended by a loop-guard reset, handing recovery to its follow-up. */
+function resetRound(harness: Harness, turn: number): void {
+  const goal = harness.goals.goal
+  if (goal === undefined) throw new Error('test goal missing')
+  turnStart(harness, turn)
+  goalMessage(harness, goal, 1)
+  turnEnd(harness, RESET, turn)
+}
+
+/** The guard's follow-up turn with one resumable continue checkpoint. */
+function continueFollowup(harness: Harness, turn: number): void {
+  const goal = harness.goals.goal
+  if (goal === undefined) throw new Error('test goal missing')
+  turnStart(harness, turn)
+  goalMessage(harness, goal, 2)
+  checkpointCall(harness, CONTINUE_PLAN, { turn })
+  turnEnd(harness, { kind: 'completed' }, turn)
+}
+
+describe('restart policy hold and explicit owner resume', () => {
+  function policyHoldHarness(): Harness {
+    return createHarness({
+      restart: true,
+      knownClear: true,
+      config: { resumeAfterRestart: false, maxSessionResumes: 2, ...WATCHDOG },
+      initialGoal: { activation: 'disarmed' },
+    })
+  }
+
+  it('rearms after a successful owner resume on a guard follow-up', async () => {
+    vi.useFakeTimers()
+    const harness = policyHoldHarness()
+    try {
+      await harness.flush()
+      await vi.advanceTimersByTimeAsync(6_000)
+      expect(countCalls(harness, 'resume')).toBe(0)
+
+      ownerResume(harness)
+      await harness.flush()
+      // The owner's own resume is not the supervisor's automatic one.
+      expect(countCalls(harness, 'resume')).toBe(0)
+
+      resetRound(harness, 2)
+      await harness.flush()
+      expect(harness.goals.goal?.activation).toBe('disarmed')
+
+      continueFollowup(harness, 3)
+      await harness.flush()
+      expect(countCalls(harness, 'resume')).toBe(1)
+      expect(harness.goals.goal?.activation).toBe('armed')
+
+      // The rearmed goal is not resumed a second time by the idle watchdog.
+      await vi.advanceTimersByTimeAsync(30_000)
+      await harness.flush()
+      expect(countCalls(harness, 'resume')).toBe(1)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('stays withheld on a counter hold and never touches its counters', async () => {
+    vi.useFakeTimers()
+    const failure = failedCounterWrite()
+    try {
+      await failure.harness.flush()
+      await vi.advanceTimersByTimeAsync(6_000)
+      expect(countCalls(failure.harness, 'resume')).toBe(0)
+
+      ownerResume(failure.harness)
+      await failure.harness.flush()
+
+      resetRound(failure.harness, 2)
+      await failure.harness.flush()
+      continueFollowup(failure.harness, 3)
+      await failure.harness.flush()
+
+      expect(countCalls(failure.harness, 'resume')).toBe(0)
+      expect(failure.harness.goals.goal?.phase).toBe('active')
+      expect(failure.harness.goals.goal?.activation).toBe('disarmed')
+      // Neither hold rewrote the counters or the paid resume journal.
+      expect(readRecord(failure.consumed)).toMatchObject({ resumes: 0 })
+      expect(exists(join(failure.directory, 'operation.json'))).toBe(true)
+    } finally {
+      allowCounterWrites(failure)
+      vi.useRealTimers()
+    }
+  })
+
+  it('keeps the policy hold when the owner never resumed', async () => {
+    vi.useFakeTimers()
+    const harness = policyHoldHarness()
+    try {
+      await harness.flush()
+      await vi.advanceTimersByTimeAsync(6_000)
+      expect(countCalls(harness, 'resume')).toBe(0)
+
+      resetRound(harness, 2)
+      await harness.flush()
+      continueFollowup(harness, 3)
+      await harness.flush()
+
+      expect(countCalls(harness, 'resume')).toBe(0)
+      expect(harness.goals.goal?.activation).toBe('disarmed')
+    } finally {
+      vi.useRealTimers()
     }
   })
 })
