@@ -160,3 +160,5 @@ Close note: the design pass is the next substantive step; the backlog above is t
 
 Campaign update: thirteen changes are finalized, ending with the per-instance Telegram bridge, owner echo, and /new creation; the remaining unarchived work is this design pass and the rebrand draft.
 Close note: the design pass starts from the backlog above; no new findings were added by the last rounds.
+
+Armed-restart hardening (36f4a7a6): a claim-less armed restored goal now consults its goal-scoped fault withholding and known-clear before continuing, and a compacted claim requires the same revision/turn identity as the disarmed path (six red-first regressions, 718/718). Remaining residuals: an unreadable withholding is still treated as absent in that branch, and durable done/user_decision holds are not directly gated there.
