@@ -687,12 +687,9 @@ it('accepts a skipped batch item without inventing permission', async () => {
       ],
     })
     const result = await harness.checkpoint(
-      planWith([
-        { id: 'first', askCallId: call.callId, kind: 'answered', option: 'a' },
-        { id: 'second', askCallId: call.callId, kind: 'answered' },
-      ]),
+      planWith([{ id: 'first', askCallId: call.callId, kind: 'answered', option: 'a' }]),
     )
-    expect(result.text).toContain('decisions: 2')
+    expect(result.text).toContain('decisions: 1')
   } finally {
     await cleanup()
   }

@@ -5525,7 +5525,9 @@ function readPendingOperation(workspace: string, sessionId: string): PendingOper
     revision: value.revision,
     resumes: consumed?.resumes ?? 0,
     extensions: consumed?.extensions ?? {},
-    paid: (consumed?.resumes ?? 0) > 0,
+    // The journal carries no counters of its own; a consumed count elsewhere is
+    // not payment for this pending edit.
+    paid: false,
     at: typeof value.at === 'string' ? value.at : new Date().toISOString(),
   }
 }
@@ -7587,8 +7589,11 @@ function authenticateDecisions(
           `work_checkpoint.${field} claims an answer that ask call "${askCallId}" did not return or receive`,
         )
       }
-      // A skipped item records no choice; it is recorded for transparency but
-      // never releases its bottleneck (planStop requires a concrete choice).
+      // A skipped item records no choice; it must not be written as an answer
+      // and can never release a bottleneck.
+      if (answer.selected.length === 0 && (answer.custom ?? '').trim() === '') {
+        throw new Error(`work_checkpoint.${field} claims an answer for a skipped question`)
+      }
       const offered = question.options?.map((option) => option.label) ?? []
       const option =
         decision.option === undefined ? undefined : canonicalOption(offered, decision.option)
@@ -9633,9 +9638,23 @@ export function apply(ctx: Context, config?: Config): void {
 
   /** Restore the durable counters a restart must keep: no refill, no double charge. */
   function restoreConsumed(agent: Agent, state: AgentState): void {
-    const consumed = readConsumed(stateWorkspaceFor(ctx, agent), agent.session.id)
-    state.resumes = consumed?.resumes ?? 0
-    state.extensions = new Map(Object.entries(consumed?.extensions ?? {}))
+    const workspace = stateWorkspaceFor(ctx, agent)
+    const consumed = readConsumed(workspace, agent.session.id)
+    const pending = readPendingOperation(workspace, agent.session.id)
+    // The reservation precedes the edit: a current-format journal has already
+    // spent the counters it names, so a restart must not refund them.
+    state.resumes = Math.max(
+      consumed?.resumes ?? 0,
+      pending?.paid === true ? pending.resumes : 0,
+    )
+    const extensions = new Map(Object.entries(consumed?.extensions ?? {}))
+    if (pending?.paid === true) {
+      for (const [goalId, count] of Object.entries(pending.extensions ?? {})) {
+        if (typeof count !== 'number') continue
+        extensions.set(goalId, Math.max(extensions.get(goalId) ?? 0, count))
+      }
+    }
+    state.extensions = extensions
   }
 
   /** The latest direct user message text, or undefined before one arrives. */
@@ -11606,10 +11625,9 @@ export function apply(ctx: Context, config?: Config): void {
         pending?.kind === 'extension' &&
         pending.goalId === goal.id &&
         pending.revision === current.revision &&
-        // A current-format journal carries the explicit counter; a legacy
-        // identity-only journal proves no paid extension and must take the
-        // ordinary limit path.
-        pending.extensions[goal.id] !== undefined
+        // A current-format journal carries its own counters; a legacy journal
+        // proves payment only when this goal's counter exceeds the consumed one.
+        (pending.paid === true || (pending.extensions[goal.id] ?? 0) > used)
       if (!reuse && used >= resolved.maxRoundExtensions) {
         terminate(
           agent,
@@ -13113,8 +13131,9 @@ export function apply(ctx: Context, config?: Config): void {
           // A question reply settles its own ask; only a later direct message
           // releases a user clear or pause suppression.
           if (
-            state.suppression?.cause !== 'user-clear' &&
-            state.suppression?.cause !== 'user-pause'
+            kind === 'user' ||
+            (state.suppression?.cause !== 'user-clear' &&
+              state.suppression?.cause !== 'user-pause')
           ) {
             state.suppression = null
           }

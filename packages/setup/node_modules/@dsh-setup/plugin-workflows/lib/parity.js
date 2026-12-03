@@ -1298,9 +1298,11 @@ export function checkpointCloseIssue(input) {
             ? /Decision digest ([a-f0-9]{64})/u.exec(latestObserved.detail)?.[1]
             : undefined;
         if (latestObserved.callId !== undefined &&
-            record.callId !== undefined &&
-            (record.callId !== latestObserved.callId ||
-                (observedDigest !== undefined && record.digest !== observedDigest))) {
+            (record.callId === undefined
+                ? // A decision-bearing record must prove which call wrote it.
+                    persistedDecisions(record).length > 0
+                : record.callId !== latestObserved.callId ||
+                    (observedDigest !== undefined && record.digest !== observedDigest))) {
             return 'the checkpoint records a stale checkpoint decision; the latest host-observed work_checkpoint does not match it, so call work_checkpoint again before the close';
         }
     }
@@ -1386,9 +1388,7 @@ export function checkpointCloseIssue(input) {
         }
         // A final answer that arrived after the checkpoint needs its amendment even
         // when the lead action itself completed.
-        const newer = (input.questionReplies ?? []).find((reply) => input.checkpointOrder !== undefined && record.callId !== undefined
-            ? reply.order > input.checkpointOrder
-            : false);
+        const newer = (input.questionReplies ?? []).find((reply) => input.checkpointOrder !== undefined && reply.order > input.checkpointOrder);
         if (newer !== undefined) {
             return `an answer to ask ${newer.askCallId} arrived after the checkpoint; record an amended work_checkpoint naming it before the close`;
         }
