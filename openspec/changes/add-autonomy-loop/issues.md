@@ -87,8 +87,10 @@ predicate listed above; the concrete repros are recorded here so the design pass
   compaction can issue a resume and persist two charges (or delete a paid final slot and block).
 - A failed counter rollback after a refused resume permanently charges an unused slot: the journal
   is deleted before the rollback lands, so restart blocks the goal.
-- A transient read failure of consumed.json substitutes zero counters and refills an exhausted
-  budget; direct input releases the failed-write hold before the charge is durable.
+- ~~Transient read failure~~ FIXED in a865e5b: the safety readers distinguish missing from invalid,
+  restoreConsumed/runRecovery/extendToCapacity/roundLimitClaimAllows/reconcile withhold with a named
+  fault instead of substituting zeros; direct-input release of the write-hold remains a separate
+  backlog item.
 - A paid legacy extension is charged twice across the crash window, and an owner resume leaves the
   next guard follow-up disarmed because the policy hold survives it.
 
