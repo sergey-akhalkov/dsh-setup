@@ -1170,6 +1170,12 @@ var CodexAppServerWire = class {
 		this.inputEnded = true;
 		this.fail(/* @__PURE__ */ new Error("subagent-codex: app-server protocol stream closed"));
 	};
+	/**
+	* Remember the provisional current turn before `turn/start` answers. A
+	* notification never calls this: a cold-resumed thread replays the previous
+	* turn's notifications, so only `turn/started`, a pre-response server
+	* request, or the `turn/start` response may name the new turn.
+	*/
 	observePendingTurnId(id) {
 		if (this.turnCompleted === void 0) throw new Error("subagent-codex: app-server referenced a turn before turn/start");
 		if (this.pendingTurnId !== void 0 && this.pendingTurnId !== id) throw new Error("subagent-codex: app-server referenced conflicting turns");
@@ -1287,7 +1293,6 @@ var CodexAppServerWire = class {
 			const turnId = string(params.turnId, "item/agentMessage/delta turn id");
 			if (this.turnId === void 0) {
 				if (this.turnCompleted !== void 0) {
-					this.observePendingTurnId(turnId);
 					this.earlyTurnNotifications.push({
 						method,
 						params,
@@ -1307,7 +1312,6 @@ var CodexAppServerWire = class {
 			const id = string(params.turnId, "item/completed turn id");
 			if (this.turnId === void 0) {
 				if (this.turnCompleted !== void 0) {
-					this.observePendingTurnId(id);
 					this.earlyTurnNotifications.push({
 						method,
 						params,
@@ -1348,7 +1352,6 @@ var CodexAppServerWire = class {
 			const id = string(params.turnId, "thread/tokenUsage/updated turn id");
 			if (this.turnId === void 0) {
 				if (this.turnCompleted !== void 0) {
-					this.observePendingTurnId(id);
 					this.earlyTurnNotifications.push({
 						method,
 						params,
@@ -1376,7 +1379,6 @@ var CodexAppServerWire = class {
 		const turnCompleted = this.turnCompleted;
 		if (turnCompleted === void 0) return;
 		if (this.turnId === void 0) {
-			this.observePendingTurnId(id);
 			this.earlyTurnNotifications.push({
 				method,
 				params,
@@ -2017,9 +2019,10 @@ const VISIBLE_CODEX_PERMISSION_MODE = "approve-for-me";
 /** Fixed sandbox for the visible child; write work stays on the external provider. */
 const VISIBLE_CODEX_SANDBOX = "read-only";
 /**
- * Select the latest user message's text blocks as the one-shot Codex task. The
- * child's system prompt, tools, and prior DSH turns stay out of Codex; its own
- * thread carries the conversation.
+ * Select the latest actionable user or relayed agent message's text blocks as
+ * the one-shot Codex task. The child's system prompt, tools, injected runtime
+ * context, and prior DSH turns stay out of Codex; its own thread carries the
+ * conversation.
  * @param options - assembled DSH model request.
  * @returns the ordered text blocks for `turn/start`.
  */
@@ -2027,11 +2030,14 @@ function adapterTaskText(options) {
 	const messages = Array.isArray(options.messages) ? options.messages : [];
 	const users = messages.filter((message) => message !== null && typeof message === "object" && message.role === "user");
 	// DSH appends runtime context and the skill catalog as later user-role
-	// messages; only the actual user prompt is the child's task.
-	const user = [...users].reverse().find((message) => message.source !== null && typeof message.source === "object" && !Array.isArray(message.source) && message.source.kind === "user") ?? users.at(-1);
+	// messages; only the actual user prompt or a relayed agent message is the
+	// child's task.
+	const user = [...users].reverse().find((message) => message.source !== null && typeof message.source === "object" && !Array.isArray(message.source) && (message.source.kind === "user" || message.source.kind === "agent-message")) ?? users.at(-1);
 	const content = user?.content;
 	if (!Array.isArray(content)) throw new Error(`${CODEX_ERROR_PREFIX}the model request carries no user task text`);
-	const texts = content.filter((block) => block !== null && typeof block === "object" && block.type === "text" && typeof block.text === "string").map((block) => block.text);
+	// A relayed agent message prepends an "Agent <name> sent a message:" heading.
+	const blocks = user.source?.kind === "agent-message" ? content.slice(1) : content;
+	const texts = blocks.filter((block) => block !== null && typeof block === "object" && block.type === "text" && typeof block.text === "string").map((block) => block.text);
 	if (texts.length === 0 || texts.every((text) => text.trim().length === 0)) throw new Error(`${CODEX_ERROR_PREFIX}the model request carries no user task text`);
 	return texts;
 }

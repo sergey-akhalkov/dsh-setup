@@ -321,6 +321,8 @@ interface FakeAppServerOptions {
   usageDeltas?: readonly FakeUsageCounts[]
   /** Cumulative thread totals carried beside each delta (must be ignored). */
   usageTotals?: readonly number[]
+  /** Usage notifications sent before the `turn/start` response, as a resume replays them. */
+  earlyUsageReplay?: readonly { turnId: string; counts: FakeUsageCounts }[]
   /** Scripted completed items; when set, they replace the default final answer. */
   items?: readonly Record<string, unknown>[]
   /** Scripted in-progress assistant deltas sent around the turn start. */
@@ -367,6 +369,21 @@ function createAppServer(mode: AppServerMode, options: FakeAppServerOptions = {}
     outputTokens: 16,
     reasoningOutputTokens: 0,
   }
+  const sendUsageAt = (
+    turnId: string,
+    delta: FakeUsageCounts,
+    total: FakeUsageCounts = delta,
+  ): void => {
+    send({
+      jsonrpc: '2.0',
+      method: 'thread/tokenUsage/updated',
+      params: {
+        threadId: activeThreadId,
+        turnId,
+        tokenUsage: { total, last: delta, modelContextWindow: 200000 },
+      },
+    })
+  }
   const sendUsage = (): void => {
     if (options.usage === false) return
     const deltas = options.usageDeltas ?? [usage]
@@ -381,15 +398,7 @@ function createAppServer(mode: AppServerMode, options: FakeAppServerOptions = {}
               outputTokens: usage.outputTokens + 10,
             }
           : { ...delta, totalTokens: options.usageTotals?.[index] ?? delta.totalTokens }
-      send({
-        jsonrpc: '2.0',
-        method: 'thread/tokenUsage/updated',
-        params: {
-          threadId: activeThreadId,
-          turnId: 'turn-1',
-          tokenUsage: { total, last: delta, modelContextWindow: 200000 },
-        },
-      })
+      sendUsageAt('turn-1', delta, total)
     }
   }
   const sendAssistantDeltas = (): void => {
@@ -485,6 +494,9 @@ function createAppServer(mode: AppServerMode, options: FakeAppServerOptions = {}
       return
     }
     if (request.method === 'turn/start' && request.id !== undefined) {
+      for (const replay of options.earlyUsageReplay ?? []) {
+        sendUsageAt(replay.turnId, replay.counts)
+      }
       send({ jsonrpc: '2.0', id: request.id, result: { turn: { id: 'turn-1' } } })
       if (mode === 'active') {
         turnHeld = true
@@ -1760,6 +1772,57 @@ describe('codex-cli LLM adapter stream', () => {
     })
   })
 
+  it('selects the latest relayed agent message and skips its relay heading', async () => {
+    const { adapter, spawn } = await adapterFor(['success'])
+    await collectAdapterChunks(
+      adapter.stream(
+        createAdapterRequest({
+          messages: [
+            {
+              id: 'system-message',
+              role: 'system',
+              source: { kind: 'system-prompt' },
+              content: [{ type: 'text', text: 'You are a child agent.' }],
+            },
+            {
+              id: 'task-message',
+              role: 'user',
+              source: { kind: 'user' },
+              content: [{ type: 'text', text: 'Do the task.' }],
+            },
+            {
+              id: 'follow-up-message',
+              role: 'user',
+              source: { kind: 'agent-message', form: 'relay', senderSessionId: 'session-parent' },
+              content: [
+                { type: 'text', text: 'Agent lead sent a message: ' },
+                { type: 'text', text: 'Do the follow-up.' },
+              ],
+            },
+            {
+              id: 'runtime-context-message',
+              role: 'user',
+              source: { kind: 'runtime-context', form: 'snapshot' },
+              content: [{ type: 'text', text: 'Current working directory: /workspace' }],
+            },
+            {
+              id: 'skill-catalog-message',
+              role: 'user',
+              source: { kind: 'skill-catalog', form: 'catalog' },
+              content: [{ type: 'text', text: '<available_skills></available_skills>' }],
+            },
+          ],
+        }),
+      ),
+    )
+    const turnStart = spawn.appServers[0]?.requests.find(
+      (request) => request.method === 'turn/start',
+    )
+    expect(turnStart?.params).toMatchObject({
+      input: [{ type: 'text', text: 'Do the follow-up.', text_elements: [] }],
+    })
+  })
+
   it('projects commands, a file change, reasoning, and the final answer into one text stream', async () => {
     const { adapter } = await adapterFor(['success'], { items: SCRIPTED_TURN_ITEMS })
     const chunks = await collectAdapterChunks(adapter.stream(createAdapterRequest()))
@@ -1932,6 +1995,40 @@ describe('codex-cli LLM adapter stream', () => {
         reasoningTokens: 5,
       },
     })
+  })
+
+  it('cold-resumes past a replayed previous-turn usage notification before the turn/start response', async () => {
+    const { adapter } = await adapterFor(['success'], {
+      usage: false,
+      earlyUsageReplay: [
+        {
+          turnId: 'turn-previous',
+          counts: {
+            totalTokens: 999,
+            inputTokens: 100,
+            cachedInputTokens: 0,
+            cacheWriteInputTokens: 0,
+            outputTokens: 1,
+            reasoningOutputTokens: 0,
+          },
+        },
+        {
+          turnId: 'turn-1',
+          counts: {
+            totalTokens: 5168,
+            inputTokens: 5152,
+            cachedInputTokens: 3072,
+            cacheWriteInputTokens: 0,
+            outputTokens: 16,
+            reasoningOutputTokens: 0,
+          },
+        },
+      ],
+    })
+    const chunks = await collectAdapterChunks(adapter.stream(createAdapterRequest()))
+
+    expect(finishOf(chunks).reason).toEqual({ kind: 'stop' })
+    expect(chunks).toContainEqual({ type: 'usage', usage: ADAPTER_USAGE })
   })
 
   it('counts a replayed usage snapshot once and two distinct responses separately', async () => {

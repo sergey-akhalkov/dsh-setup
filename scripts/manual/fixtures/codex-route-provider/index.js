@@ -8,8 +8,10 @@
  * one codex_subagent child and answers the codeword, `stop` starts the child
  * on a long-running command and interrupts its first turn once (the receipt is
  * logged), and `resume` sends one send_message to the child named by
- * `DSH_ACCEPT_CHILD_ID` asking for the codeword. Every later request answers
- * `done`, and lifecycle events are appended as JSONL to `DSH_ACCEPT_LOG`.
+ * `DSH_ACCEPT_CHILD_ID` asking for the codeword. `DSH_ACCEPT_FOLLOW_UP` sets the
+ * resume message text so the acceptance can assert the exact follow-up input.
+ * Every later request answers `done`, and lifecycle events are appended as
+ * JSONL to `DSH_ACCEPT_LOG`.
  */
 import { appendFileSync } from 'node:fs'
 
@@ -20,6 +22,9 @@ const logFile = process.env.DSH_ACCEPT_LOG
 const scenario = process.env.DSH_ACCEPT_SCENARIO ?? 'baseline'
 const resumedChildId = process.env.DSH_ACCEPT_CHILD_ID
 const childCwd = process.env.DSH_ACCEPT_CHILD_CWD
+const followUp =
+  process.env.DSH_ACCEPT_FOLLOW_UP ??
+  'What codeword did you answer with in your previous task? Reply with it only.'
 const token = 'ORCHID-7'
 /** Let the child's app-server start and accept the turn before Stop arrives. */
 const interruptDelayMs = 8_000
@@ -40,7 +45,7 @@ function toolCall() {
       name: 'send_message',
       arguments: JSON.stringify({
         agent: resumedChildId,
-        message: 'What codeword did you answer with in your previous task? Reply with it only.',
+        message: followUp,
       }),
     }
   }

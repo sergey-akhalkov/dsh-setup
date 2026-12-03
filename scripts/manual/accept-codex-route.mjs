@@ -54,6 +54,9 @@ const fixtureDir = join(repoRoot, 'scripts', 'manual', 'fixtures', 'codex-route-
 const PROFILE = 'probe'
 const DEFAULT_ROUTE = { provider: 'codex-cli', model: 'codex-default' }
 const CODEWORD = 'ORCHID-7'
+/** Follow-up text that cannot be confused with the baseline task prompt. */
+const FOLLOW_UP =
+  'FOLLOW-UP: repeat the ORCHID-7 codeword from your previous task and nothing else.'
 const STOPPED_WORDING = 'was stopped before it finished'
 const PID_WAIT_MS = 20_000
 const PROFILE_PATCH = [
@@ -393,6 +396,28 @@ function codexRollout(threadId) {
   return { path: found, cwd: header?.payload?.cwd }
 }
 
+/** Task-bearing user messages in one rollout, in order, without injected context. */
+function codexRolloutTaskMessages(path) {
+  return readFileSync(path, 'utf8')
+    .split('\n')
+    .filter((line) => line.trim() !== '')
+    .flatMap((line) => {
+      const record = JSON.parse(line)
+      if (
+        record?.type !== 'response_item' ||
+        record?.payload?.type !== 'message' ||
+        record?.payload?.role !== 'user'
+      ) {
+        return []
+      }
+      const text = (record.payload.content ?? [])
+        .filter((block) => block?.type === 'input_text' && typeof block.text === 'string')
+        .map((block) => block.text)
+        .join('')
+      return text.startsWith('<environment_context') ? [] : [text]
+    })
+}
+
 function payload(records, type) {
   return records.find((record) => record.type === type)?.data
 }
@@ -712,6 +737,7 @@ async function main() {
     ...env,
     DSH_ACCEPT_SCENARIO: 'resume',
     DSH_ACCEPT_CHILD_ID: childId,
+    DSH_ACCEPT_FOLLOW_UP: FOLLOW_UP,
   }
   const resumeStartedAt = Date.now()
   const resumed = run(
@@ -731,6 +757,7 @@ async function main() {
     exitCode: resumed.status,
     durationMs: Date.now() - resumeStartedAt,
     stderrTail: tail(resumed.stderr),
+    followUp: FOLLOW_UP,
   }
   check('cold resume run exits 0', resumed.status === 0, `exit ${String(resumed.status)}`)
 
@@ -821,6 +848,23 @@ async function main() {
     'thread store entry kept the same timestamp',
     resumedThread?.timestamp === thread?.timestamp,
     `${String(resumedThread?.timestamp)}/${String(thread?.timestamp)}`,
+  )
+
+  const resumeRollout =
+    typeof thread?.threadId === 'string' ? codexRollout(thread.threadId) : undefined
+  const rolloutTasks =
+    resumeRollout === undefined ? [] : codexRolloutTaskMessages(resumeRollout.path)
+  report.resume.codexRolloutPath = resumeRollout?.path ?? null
+  report.resume.rolloutTaskMessages = rolloutTasks
+  check(
+    'Codex rollout recorded the baseline task first',
+    rolloutTasks[0]?.startsWith('Reply with exactly the token') === true,
+    rolloutTasks[0],
+  )
+  check(
+    'Codex rollout second task user message is the agent follow-up, not the baseline prompt',
+    rolloutTasks.length === 2 && rolloutTasks[1] === FOLLOW_UP,
+    `${String(rolloutTasks.length)} task messages; second: ${String(rolloutTasks[1])}`,
   )
 
   const resumeObserver = readJsonLines(eventsLog)
