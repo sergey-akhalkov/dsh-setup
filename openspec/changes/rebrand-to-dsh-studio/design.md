@@ -4,7 +4,7 @@
 
 See `proposal.md` — Why. The current state that shapes the design:
 
-- The repository ships 24 git-installed packages — 23 plugin bundles plus the setup bundle — with
+- The repository ships 28 git-installed packages — 27 plugin bundles plus the setup bundle — with
   23 composition fragments; there is no npm publication, so the scope change is an identity
   change, not a registry migration.
 - `packages/setup` is outside the pnpm workspace. Its manifest, patch, and vendored tree are
@@ -365,7 +365,7 @@ name's limit and the upgrade path.
 
 1. Land the implementation on `main`; run `pnpm build`, `pnpm gen`, and the repository checks.
 2. After the open changes archive, reconcile their final text, sync the delta specs into the main
-   specs, audit the synced requirements against the 23-plugin inventory, and run the full gate
+   specs, audit the synced requirements against the 27-plugin inventory, and run the full gate
    including the scan gate with its exact exceptions.
 3. Rehearse the migration on a throwaway copy of the owner's legacy profile, using the checkout's
    setup as the source and never touching the source profile: confirm the refusal, copy the

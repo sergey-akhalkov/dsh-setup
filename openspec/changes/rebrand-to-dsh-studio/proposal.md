@@ -14,7 +14,7 @@ major release with an explicit migration.
   every install example move from `sergey-akhalkov/dsh-setup` to
   `sergey-akhalkov/dsh-studio`. The old URLs are allowed to return 404.
 - **BREAKING** The package scope moves from `@dsh-setup/*` to `@dsh-studio/*` for all 24
-  packages (23 plugin bundles plus the setup bundle); the setup bundle becomes
+  packages (27 plugin bundles plus the setup bundle); the setup bundle becomes
   `@dsh-studio/setup`.
 - **BREAKING** Every composition row id moves from `dsh-setup-*` to `dsh-studio-*`; the four
   guidance prompt sections move from `dsh-setup:*` to `dsh-studio:*`.
@@ -99,7 +99,7 @@ guard.
 
 ## Impact
 
-- 24 package manifests (23 plugin bundles plus the setup bundle), 23 composition fragments,
+- 28 package manifests (27 plugin bundles plus the setup bundle), 27 composition fragments,
   `packages/setup/defaults.yml`, and the generator constants in `scripts/lib`.
 - `install.ps1` defaults, examples, setup marker, installed-package path, a new legacy setup and
   legacy plugin detection guard with precedence in a mixed profile, source verification of the
