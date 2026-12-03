@@ -1015,12 +1015,13 @@ export class Bridge {
         const action = classifyMessage(message, context);
         switch (action.kind) {
             case 'start':
-                // The originating chat is journaled so a config change cannot rebind another group.
+                // The originating chat and instance are journaled so a config change or
+                // another instance's queued /start cannot rebind this one.
                 return {
                     kind: 'command',
                     command: 'start',
                     addresseeValidated: true,
-                    args: { chatId: message.chat.id },
+                    args: { chatId: message.chat.id, instanceId: this.options.config.instanceId },
                 };
             case 'sessions':
                 return {
@@ -1236,21 +1237,29 @@ export class Bridge {
     }
     async bindOrResume(entry) {
         const configured = this.options.config.chatId;
+        const instanceId = this.options.config.instanceId;
         // A /start journaled for another chat never authorizes the current configuration.
         if (entry.args?.chatId !== configured) {
             this.options.logger.warn('telegram bridge: a staged /start belongs to another chat; ignored');
             return;
         }
+        // A pre-instance staged /start carries no instance id; the chat id stays the check.
+        const stagedInstance = entry.args?.instanceId;
+        if (stagedInstance !== undefined && stagedInstance !== instanceId) {
+            this.options.logger.warn('telegram bridge: a staged /start belongs to another instance; ignored');
+            return;
+        }
         const bound = this.options.state.state.boundChatId;
+        const storedInstance = this.options.state.state.instanceId;
         if (bound === undefined) {
-            this.options.state.bind(configured);
+            this.options.state.bind(configured, instanceId);
             // The outbox switches only after the binding write succeeded.
             this.outboxGroup(configured);
             this.mode = 'active';
             await this.verifyAudience();
             return;
         }
-        if (bound !== configured) {
+        if (bound !== configured || (storedInstance !== undefined && storedInstance !== instanceId)) {
             // Resolve every staged old-group prompt from its durable request identity
             // before the one atomic rebind write retires the old routing records.
             const outcomes = new Map();
@@ -1264,7 +1273,7 @@ export class Bridge {
                 }
                 outcomes.set(entryKey(staged.stream, staged.updateId), admission === 'delivered' ? 'delivered' : 'skipped');
             }
-            const report = this.options.state.rebind(configured, entry, outcomes);
+            const report = this.options.state.rebind(configured, instanceId, entry, outcomes);
             console.error('REBOUND');
             this.outboxGroup(configured);
             this.mode = 'active';

@@ -150,7 +150,7 @@ describe('durable bridge state', () => {
     const path = tempPath()
     const store = new StateStore(path)
     store.confirmIdentity(900, 42)
-    store.bind(-100)
+    store.bind(-100, 'instance-a')
     store.save((state) => {
       state.topics['session-a'] = topic('session-a', false)
       state.offset = 500
@@ -166,11 +166,23 @@ describe('durable bridge state', () => {
     expect(changed.state.boundChatId).toBeUndefined()
   })
 
+  it('keeps the instance id when a bot change resets routing', () => {
+    const path = tempPath()
+    const store = new StateStore(path)
+    store.confirmIdentity(900, 42)
+    store.bind(-100, 'instance-a')
+    store.confirmIdentity(901, 42)
+    expect(store.state.boundChatId).toBeUndefined()
+    expect(store.state.botId).toBe(901)
+    expect(store.state.instanceId).toBe('instance-a')
+    expect(new StateStore(path).state.instanceId).toBe('instance-a')
+  })
+
   it('resets routing but keeps the bot offset when only the owner changes', () => {
     const path = tempPath()
     const store = new StateStore(path)
     store.confirmIdentity(900, 42)
-    store.bind(-100)
+    store.bind(-100, 'instance-a')
     store.save((state) => {
       state.topics['session-a'] = topic('session-a', false)
       state.offset = 600
@@ -187,16 +199,60 @@ describe('durable bridge state', () => {
     const path = tempPath()
     const store = new StateStore(path)
     store.confirmIdentity(900, 42)
-    store.bind(-100)
+    store.bind(-100, 'instance-a')
     store.setAudience(true)
-    expect(store.bindingMismatch(-100)).toBe(false)
-    expect(store.bindingMismatch(-200)).toBe(true)
+    expect(store.bindingMismatch(-100, 'instance-a')).toBe(false)
+    expect(store.bindingMismatch(-200, 'instance-a')).toBe(true)
     const reopened = new StateStore(path)
     expect(reopened.state.boundChatId).toBe(-100)
     // A restored file is routing data, not proof this host verified the audience.
     expect(reopened.isDeliveryEnabled()).toBe(false)
     reopened.setAudience(true)
     expect(reopened.isDeliveryEnabled()).toBe(true)
+  })
+
+  it('persists the configured instance with a fresh binding', () => {
+    const path = tempPath()
+    const store = new StateStore(path)
+    store.confirmIdentity(900, 42)
+    store.bind(-100, 'instance-a')
+    expect(store.state.instanceId).toBe('instance-a')
+    expect(store.state.boundChatId).toBe(-100)
+    const reopened = new StateStore(path)
+    expect(reopened.state.instanceId).toBe('instance-a')
+    expect(reopened.state.boundChatId).toBe(-100)
+  })
+
+  it('loads a legacy state file without an instance id', () => {
+    const path = tempPath()
+    writeFileSync(
+      path,
+      JSON.stringify({ version: 1, botId: 900, ownerId: 42, boundChatId: -100, offset: 5 }),
+    )
+    const store = new StateStore(path)
+    expect(store.state.instanceId).toBeUndefined()
+    expect(store.state.boundChatId).toBe(-100)
+    // A pre-instance binding is not a mismatch; adoption is the migration's call.
+    expect(store.bindingMismatch(-100, 'instance-a')).toBe(false)
+  })
+
+  it('writes the configured instance on a rebind', () => {
+    const path = tempPath()
+    const store = new StateStore(path)
+    store.confirmIdentity(900, 42)
+    store.bind(-100, 'instance-a')
+    store.rebind(-200, 'instance-b', { stream: 0, updateId: 5, offset: 6 })
+    expect(store.state.instanceId).toBe('instance-b')
+    expect(store.state.boundChatId).toBe(-200)
+    expect(new StateStore(path).state.instanceId).toBe('instance-b')
+  })
+
+  it('treats a different stored instance as a binding mismatch', () => {
+    const store = new StateStore(tempPath())
+    store.bind(-100, 'instance-a')
+    expect(store.bindingMismatch(-100, 'instance-a')).toBe(false)
+    expect(store.bindingMismatch(-100, 'instance-b')).toBe(true)
+    expect(store.bindingMismatch(-200, 'instance-a')).toBe(true)
   })
 
   it('falls back to defaults for a corrupt or foreign file', () => {
@@ -405,7 +461,7 @@ describe('durable bridge state', () => {
   it('extends the monitoring deadline from the fetch time, not the drain completion', () => {
     let now = 0
     const store = new StateStore(tempPath(), () => now)
-    store.bind(-100)
+    store.bind(-100, 'instance-a')
     store.setAudience(true)
     now = 1000
     store.refreshAudienceDeadline(500)
@@ -542,7 +598,7 @@ describe('durable bridge state', () => {
   it('expires a restored audience verification past the retention window', () => {
     let now = 0
     const store = new StateStore(tempPath(), () => now)
-    store.bind(-100)
+    store.bind(-100, 'instance-a')
     store.setAudience(true)
     expect(store.isDeliveryEnabled()).toBe(true)
     now = 24 * 60 * 60 * 1000
@@ -650,6 +706,7 @@ describe('durable bridge state', () => {
     })
     const report = store.rebind(
       -200,
+      'instance-a',
       { stream: 0, updateId: 10, offset: 11 },
       new Map([['0:9', 'skipped']]),
     )
@@ -679,11 +736,11 @@ describe('durable bridge state', () => {
   it('retires deferred archive renames on a rebind and an owner change', () => {
     const store = new StateStore(tempPath())
     store.confirmIdentity(900, 42)
-    store.bind(-100)
+    store.bind(-100, 'instance-a')
     store.save((state) => {
       state.archiveRenames.old = { threadId: 7, title: 'old title', updatedAt: 1 }
     })
-    store.rebind(-200, { stream: 0, updateId: 5, offset: 6 })
+    store.rebind(-200, 'instance-a', { stream: 0, updateId: 5, offset: 6 })
     expect(store.state.archiveRenames).toEqual({})
     store.save((state) => {
       state.archiveRenames.stale = { threadId: 7, title: 'stale title', updatedAt: 1 }
@@ -695,7 +752,7 @@ describe('durable bridge state', () => {
   it('preserves later-stream entries and the current cursor for an older /start', () => {
     const store = new StateStore(tempPath())
     store.confirmIdentity(900, 42)
-    store.bind(-100)
+    store.bind(-100, 'instance-a')
     store.save((state) => {
       state.stream = 1
       state.offset = 50
@@ -723,7 +780,7 @@ describe('durable bridge state', () => {
         },
       ]
     })
-    store.rebind(-200, { stream: 0, updateId: 10, offset: 11 })
+    store.rebind(-200, 'instance-a', { stream: 0, updateId: 10, offset: 11 })
     expect(store.state.stream).toBe(1)
     expect(store.state.offset).toBe(50)
     expect(store.state.inbox.map((entry) => entry.command)).toEqual(['sessions'])
@@ -790,7 +847,7 @@ describe('durable bridge state', () => {
   it('retires later-stream actions staged from the old group on rebind', () => {
     const store = new StateStore(tempPath())
     store.confirmIdentity(900, 42)
-    store.bind(-100)
+    store.bind(-100, 'instance-a')
     store.save((state) => {
       state.stream = 1
       state.offset = 1
@@ -819,7 +876,7 @@ describe('durable bridge state', () => {
         },
       ]
     })
-    store.rebind(-200, { stream: 0, updateId: 1, offset: 2 })
+    store.rebind(-200, 'instance-a', { stream: 0, updateId: 1, offset: 2 })
     expect(store.state.inbox).toEqual([])
     expect(store.state.boundChatId).toBe(-200)
   })
@@ -829,9 +886,9 @@ describe('durable bridge state', () => {
     store.save((state) => {
       state.lastUpdateAt = 1234
     })
-    store.bind(-100)
+    store.bind(-100, 'instance-a')
     expect(store.state.lastUpdateAt).toBe(1234)
-    store.bind(-200)
+    store.bind(-200, 'instance-a')
     expect(store.state.lastUpdateAt).toBe(1234)
   })
 

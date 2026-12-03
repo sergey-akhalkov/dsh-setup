@@ -287,6 +287,10 @@ export function parseState(raw) {
         state.botId = raw.botId;
     if (isPositiveId(raw.ownerId))
         state.ownerId = raw.ownerId;
+    // A pre-instance file has no instance id and stays adoptable by the migration.
+    if (typeof raw.instanceId === 'string' && raw.instanceId !== '') {
+        state.instanceId = raw.instanceId;
+    }
     if (isFiniteNumber(raw.boundAt))
         state.boundAt = raw.boundAt;
     const boundChatId = typeof raw.boundChatId === 'number' && Number.isSafeInteger(raw.boundChatId)
@@ -589,6 +593,8 @@ export class StateStore {
             const next = defaultState();
             next.botId = botId;
             next.ownerId = ownerId;
+            // The instance id belongs to the machine and survives a bot reset.
+            next.instanceId = state.instanceId;
             this.writeTo(next);
             this.current = next;
             this.audienceActive = false;
@@ -661,10 +667,11 @@ export class StateStore {
         // span a bind or rebind, or a reset after `/start` would go unnoticed.
     }
     /** Persist the binding before any session content is served. */
-    bind(chatId) {
+    bind(chatId, instanceId) {
         this.audienceActive = false;
         this.deliveryGeneration += 1;
         this.save((state) => {
+            state.instanceId = instanceId;
             state.boundChatId = chatId;
             state.boundAt = this.now();
             state.deliverySuspended = true;
@@ -717,9 +724,16 @@ export class StateStore {
             state.audienceExpiresAt = fetchedAt + UPDATE_RETENTION_MS;
         });
     }
-    /** Whether the stored group id differs from the configured one. */
-    bindingMismatch(chatId) {
-        return this.current.boundChatId !== undefined && this.current.boundChatId !== chatId;
+    /**
+     * Whether the stored binding differs from the configured group or instance. A
+     * pre-instance binding has no stored instance and is left to the migration.
+     */
+    bindingMismatch(chatId, instanceId) {
+        const state = this.current;
+        if (state.boundChatId === undefined)
+            return false;
+        return (state.boundChatId !== chatId ||
+            (state.instanceId !== undefined && state.instanceId !== instanceId));
     }
     /** True when a page action is authorized for delivery right now. */
     isDeliveryEnabled() {
@@ -887,7 +901,7 @@ export class StateStore {
      * cannot erase the staged `/start` while keeping the old binding. Entries the
      * same page staged for the new group after the authorizing command survive.
      */
-    rebind(chatId, authorizing, outcomes = new Map()) {
+    rebind(chatId, instanceId, authorizing, outcomes = new Map()) {
         let report = { delivered: 0, skipped: 0 };
         this.audienceActive = false;
         this.deliveryGeneration += 1;
@@ -936,6 +950,7 @@ export class StateStore {
             state.audienceExpiresAt = undefined;
             state.deliverySuspended = true;
             state.suspensionReason = 'audience not verified';
+            state.instanceId = instanceId;
             state.boundChatId = chatId;
             state.boundAt = this.now();
             state.stream = Math.max(state.stream, authorizing.stream);

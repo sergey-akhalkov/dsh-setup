@@ -102,6 +102,8 @@ export interface BridgeState {
     version: 1;
     botId?: number;
     ownerId?: number;
+    /** The configured instance this binding belongs to; absent in pre-instance files. */
+    instanceId?: string;
     boundChatId?: number;
     boundAt?: number;
     /** The current Telegram update stream; a quiet-week id reset increments it. */
@@ -217,7 +219,7 @@ export declare class StateStore {
     /** Retire old-group notices and totals on rebind or identity change. */
     private clearTransitionState;
     /** Persist the binding before any session content is served. */
-    bind(chatId: number): void;
+    bind(chatId: number, instanceId: string): void;
     /** Persist the audience verification result and delivery gate. */
     setAudience(verified: boolean, reason?: string): void;
     /**
@@ -225,8 +227,11 @@ export declare class StateStore {
      * later drain completion, and never revive an expired verification.
      */
     refreshAudienceDeadline(fetchedAt?: number): void;
-    /** Whether the stored group id differs from the configured one. */
-    bindingMismatch(chatId: number): boolean;
+    /**
+     * Whether the stored binding differs from the configured group or instance. A
+     * pre-instance binding has no stored instance and is left to the migration.
+     */
+    bindingMismatch(chatId: number, instanceId: string): boolean;
     /** True when a page action is authorized for delivery right now. */
     isDeliveryEnabled(): boolean;
     /** Append the staged actions of one fetched page. */
@@ -262,7 +267,7 @@ export declare class StateStore {
      * cannot erase the staged `/start` while keeping the old binding. Entries the
      * same page staged for the new group after the authorizing command survive.
      */
-    rebind(chatId: number, authorizing: Pick<InboxEntry, 'stream' | 'updateId' | 'offset'>, outcomes?: ReadonlyMap<string, InboxEntry['outcome']>): {
+    rebind(chatId: number, instanceId: string, authorizing: Pick<InboxEntry, 'stream' | 'updateId' | 'offset'>, outcomes?: ReadonlyMap<string, InboxEntry['outcome']>): {
         readonly delivered: number;
         readonly skipped: number;
     };

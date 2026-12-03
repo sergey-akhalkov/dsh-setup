@@ -164,7 +164,7 @@ describe('production poller and outbox against a local Telegram server', () => {
     servers.push(server)
     const client = new TelegramClient({ token: 'token', baseUrl: server.url })
     const state = new StateStore(statePath())
-    state.bind(-100)
+    state.bind(-100, 'instance-a')
     state.setAudience(true)
     const outbox = new Outbox({
       client,
@@ -284,7 +284,7 @@ describe('production poller and outbox against a local Telegram server', () => {
     servers.push(server)
     const client = new TelegramClient({ token: 'token', baseUrl: server.url })
     const state = new StateStore(statePath())
-    state.bind(-100)
+    state.bind(-100, 'instance-a')
     state.setAudience(true)
     let topicsRef: TopicManager | undefined
     const outbox = new Outbox({
@@ -383,7 +383,7 @@ describe('production poller and outbox against a local Telegram server', () => {
     servers.push(server)
     const client = new TelegramClient({ token: 'token', baseUrl: server.url })
     const state = new StateStore(statePath())
-    state.bind(-100)
+    state.bind(-100, 'instance-a')
     state.setAudience(true)
     const outbox = new Outbox({
       client,

@@ -117,6 +117,8 @@ export interface BridgeState {
   version: 1
   botId?: number
   ownerId?: number
+  /** The configured instance this binding belongs to; absent in pre-instance files. */
+  instanceId?: string
   boundChatId?: number
   boundAt?: number
   /** The current Telegram update stream; a quiet-week id reset increments it. */
@@ -434,6 +436,10 @@ export function parseState(raw: unknown): BridgeState {
   const state = defaultState()
   if (isPositiveId(raw.botId)) state.botId = raw.botId
   if (isPositiveId(raw.ownerId)) state.ownerId = raw.ownerId
+  // A pre-instance file has no instance id and stays adoptable by the migration.
+  if (typeof raw.instanceId === 'string' && raw.instanceId !== '') {
+    state.instanceId = raw.instanceId
+  }
   if (isFiniteNumber(raw.boundAt)) state.boundAt = raw.boundAt
   const boundChatId =
     typeof raw.boundChatId === 'number' && Number.isSafeInteger(raw.boundChatId)
@@ -728,6 +734,8 @@ export class StateStore {
       const next = defaultState()
       next.botId = botId
       next.ownerId = ownerId
+      // The instance id belongs to the machine and survives a bot reset.
+      next.instanceId = state.instanceId
       this.writeTo(next)
       this.current = next
       this.audienceActive = false
@@ -805,10 +813,11 @@ export class StateStore {
   }
 
   /** Persist the binding before any session content is served. */
-  bind(chatId: number): void {
+  bind(chatId: number, instanceId: string): void {
     this.audienceActive = false
     this.deliveryGeneration += 1
     this.save((state) => {
+      state.instanceId = instanceId
       state.boundChatId = chatId
       state.boundAt = this.now()
       state.deliverySuspended = true
@@ -859,9 +868,17 @@ export class StateStore {
     })
   }
 
-  /** Whether the stored group id differs from the configured one. */
-  bindingMismatch(chatId: number): boolean {
-    return this.current.boundChatId !== undefined && this.current.boundChatId !== chatId
+  /**
+   * Whether the stored binding differs from the configured group or instance. A
+   * pre-instance binding has no stored instance and is left to the migration.
+   */
+  bindingMismatch(chatId: number, instanceId: string): boolean {
+    const state = this.current
+    if (state.boundChatId === undefined) return false
+    return (
+      state.boundChatId !== chatId ||
+      (state.instanceId !== undefined && state.instanceId !== instanceId)
+    )
   }
 
   /** True when a page action is authorized for delivery right now. */
@@ -1043,6 +1060,7 @@ export class StateStore {
    */
   rebind(
     chatId: number,
+    instanceId: string,
     authorizing: Pick<InboxEntry, 'stream' | 'updateId' | 'offset'>,
     outcomes: ReadonlyMap<string, InboxEntry['outcome']> = new Map(),
   ): { readonly delivered: number; readonly skipped: number } {
@@ -1089,6 +1107,7 @@ export class StateStore {
       state.audienceExpiresAt = undefined
       state.deliverySuspended = true
       state.suspensionReason = 'audience not verified'
+      state.instanceId = instanceId
       state.boundChatId = chatId
       state.boundAt = this.now()
       state.stream = Math.max(state.stream, authorizing.stream)

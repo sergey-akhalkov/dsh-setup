@@ -619,6 +619,39 @@ describe('startup delivery gate and durable page handling', () => {
     expect(harness.state.state.boundChatId).toBe(harness.chatId)
   })
 
+  it('refuses a staged /start carrying another instance id', async () => {
+    const harness = createHarness({ bind: false })
+    harness.state.stage([
+      {
+        stream: 0,
+        updateId: 1,
+        offset: 2,
+        kind: 'command',
+        command: 'start',
+        addresseeValidated: true,
+        status: 'staged',
+        createdAt: 0,
+        args: { chatId: harness.chatId, instanceId: 'instance-b' },
+      },
+    ])
+    await harness.bridge.drain()
+    expect(harness.state.state.boundChatId).toBeUndefined()
+    expect(harness.state.state.instanceId).toBeUndefined()
+  })
+
+  it('rebinds the configured instance when only the stored instance differs', async () => {
+    const harness = createHarness()
+    harness.state.save((state) => {
+      state.instanceId = 'instance-b'
+    })
+    await harness.bridge.start()
+    await harness.bridge.handleUpdates([
+      messageUpdate(1, { text: '/start', chatId: harness.chatId }),
+    ])
+    expect(harness.state.state.boundChatId).toBe(harness.chatId)
+    expect(harness.state.state.instanceId).toBe('instance-a')
+  })
+
   it('uses the live agent turn for /stop, not a lagging observer value', async () => {
     const harness = createHarness()
     await harness.bridge.start()

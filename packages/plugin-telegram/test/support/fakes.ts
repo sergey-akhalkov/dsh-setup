@@ -508,6 +508,7 @@ export function createHarness(
   options: {
     readonly ownerId?: number
     readonly chatId?: number
+    readonly instanceId?: string
     readonly boundChatId?: number
     readonly botId?: number
     readonly bind?: boolean
@@ -523,6 +524,7 @@ export function createHarness(
   const ownerId = options.ownerId ?? 42
   const botId = options.botId ?? 900
   const chatId = options.chatId ?? -100
+  const instanceId = options.instanceId ?? 'instance-a'
   const boundChatId = options.boundChatId ?? chatId
   const maxTextChars = options.maxTextChars ?? 4096
   const clock = new FakeClock()
@@ -537,7 +539,7 @@ export function createHarness(
   // The production bridge confirms identity before a binding can exist.
   state.confirmIdentity(botId, ownerId)
   if (options.bind !== false) {
-    state.bind(boundChatId)
+    state.bind(boundChatId, instanceId)
     state.setAudience(true)
   }
   let topicsRef: TopicManager | undefined
@@ -715,7 +717,7 @@ export function createHarness(
     config: {
       ownerId,
       chatId,
-      instanceId: 'instance-a',
+      instanceId,
       pollTimeoutSec: 1,
       maxTextChars,
     },
