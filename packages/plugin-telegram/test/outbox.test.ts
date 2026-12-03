@@ -462,6 +462,32 @@ describe('outbound queue', () => {
     expect(telegram.sendAttempts).toBe(1)
   })
 
+  it('sends only the first part when the gate closes between parts', async () => {
+    const clock = new FakeClock()
+    const telegram = new FakeTelegram()
+    telegram.now = clock.now
+    let enabled = true
+    const outbox = new Outbox({
+      client: telegram,
+      chatId: -100,
+      minIntervalMs: 0,
+      now: clock.now,
+      sleep: clock.sleep,
+      isEnabled: () => enabled,
+    })
+    const original = telegram.sendMessage.bind(telegram)
+    // The gate closes after the first part lands; the held second slot rechecks
+    // it and sends nothing more.
+    telegram.sendMessage = (...args) => {
+      enabled = false
+      return original(...args)
+    }
+    await expect(
+      outbox.sendResolved(() => 1, 'alpha '.repeat(20), { maxChars: 20 }),
+    ).rejects.toMatchObject({ code: 'suspended' })
+    expect(telegram.sent).toHaveLength(1)
+  })
+
   it('puts retry_after on the shared group deadline for following jobs', async () => {
     const { outbox, telegram, clock } = makeOutbox(0)
     telegram.sendErrors.push(new TelegramError('rate-limited', 'limited', 7000))
