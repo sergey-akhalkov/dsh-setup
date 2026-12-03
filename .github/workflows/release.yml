@@ -189,13 +189,17 @@ jobs:
 
   # The GitHub Release names the tag and its generated notes. It is created last, so a
   # failed gate or deployment publishes no Release; a rerun leaves an existing Release
-  # and its notes untouched.
+  # and its notes untouched. Only v2.0.0 carries the tracked migration note, because its
+  # identity rename retires the old install URL; the note is read from the tagged commit.
   release:
     needs: publish
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
+      - name: Check out the tagged commit for the tracked release note
+        uses: actions/checkout@v4
+
       - name: Create the GitHub Release for the tag
         env:
           GH_TOKEN: ${{ github.token }}
@@ -204,6 +208,8 @@ jobs:
         run: |
           if gh release view "$TAG" > /dev/null 2>&1; then
             echo "the Release for $TAG already exists; leaving it unchanged"
+          elif [ "$TAG" = "v2.0.0" ]; then
+            gh release create "$TAG" --generate-notes --verify-tag --notes-file docs/release-notes/v2.0.0.md
           else
             gh release create "$TAG" --generate-notes --verify-tag
           fi

@@ -33,23 +33,55 @@ describe('release workflow closeout', () => {
     expect(document.permissions?.contents).toBe('read')
   })
 
-  it('creates the tag Release only when it is missing and never moves the tag', () => {
+  it('leaves an existing Release and its notes unchanged', () => {
     const step = document.jobs?.release?.steps?.find((entry) => entry.run !== undefined)
     const lines = (step?.run ?? '').split('\n').map((line) => line.trim())
     // The guard must be the positive check: an inverted `if ! gh release view` would create
     // a second Release for an existing tag and skip a missing one.
     const guard = lines.indexOf('if gh release view "$TAG" > /dev/null 2>&1; then')
-    const otherwise = lines.indexOf('else', guard)
-    const create = lines.findIndex((line) => line.startsWith('gh release create'))
+    const branch = lines.findIndex((line) => line.startsWith('elif'))
     expect(guard).toBeGreaterThanOrEqual(0)
-    expect(otherwise).toBeGreaterThan(guard)
-    expect(create).toBeGreaterThan(otherwise)
-    expect(lines[create]).toBe('gh release create "$TAG" --generate-notes --verify-tag')
-    expect(
-      lines.slice(guard, otherwise).some((line) => line.includes('leaving it unchanged')),
-    ).toBe(true)
+    expect(branch).toBeGreaterThan(guard)
+    expect(lines.slice(guard, branch).some((line) => line.includes('leaving it unchanged'))).toBe(
+      true,
+    )
     // biome-ignore lint/suspicious/noTemplateCurlyInString: the value is GitHub's expression syntax, not a template.
     expect(step?.env?.GH_REPO).toBe('${{ github.repository }}')
+  })
+
+  it('appends the tracked migration note when creating the v2.0.0 Release', () => {
+    // The note lives in the tagged commit, so the release job must check it out before `gh`
+    // reads it. Both branches keep `--generate-notes`.
+    const checkout = document.jobs?.release?.steps?.find(
+      (entry) => entry.uses === 'actions/checkout@v4',
+    )
+    expect(checkout).toBeDefined()
+    const step = document.jobs?.release?.steps?.find((entry) => entry.run !== undefined)
+    const lines = (step?.run ?? '').split('\n').map((line) => line.trim())
+    const guard = lines.indexOf('if gh release view "$TAG" > /dev/null 2>&1; then')
+    const branch = lines.indexOf('elif [ "$TAG" = "v2.0.0" ]; then')
+    const create = lines.findIndex((line) =>
+      line.startsWith('gh release create "$TAG" --generate-notes --verify-tag --notes-file'),
+    )
+    expect(branch).toBeGreaterThan(guard)
+    expect(create).toBeGreaterThan(branch)
+    expect(lines[create]).toBe(
+      'gh release create "$TAG" --generate-notes --verify-tag --notes-file docs/release-notes/v2.0.0.md',
+    )
+    const note = readFileSync(join(root, 'docs', 'release-notes', 'v2.0.0.md'), 'utf8')
+    expect(note).toContain('# dsh-studio 2.0.0')
+    expect(note).toContain('@dsh-setup/setup')
+  })
+
+  it('creates a later tag Release with generated notes only', () => {
+    const step = document.jobs?.release?.steps?.find((entry) => entry.run !== undefined)
+    const lines = (step?.run ?? '').split('\n').map((line) => line.trim())
+    const branch = lines.indexOf('elif [ "$TAG" = "v2.0.0" ]; then')
+    const otherwise = lines.indexOf('else', branch)
+    const create = lines.indexOf('gh release create "$TAG" --generate-notes --verify-tag')
+    expect(otherwise).toBeGreaterThan(branch)
+    expect(create).toBeGreaterThan(otherwise)
+    expect(lines[create]).toBe('gh release create "$TAG" --generate-notes --verify-tag')
   })
 
   it('runs the closeout after the index publication and the GitHub Release only', () => {
