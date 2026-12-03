@@ -63,8 +63,9 @@ classes to settle in one pass:
 - restartHold lifecycle: the hold must survive user events until the counter write succeeds
   (retry it before the next automatic mutation), and an applied extension charge must be durable
   before the cap edit deletes its journal.
-- Zero-charge reservations: decode a paid resume/extension only from a positive charge, never from
-  well-formed empty counters.
+- ~~Zero-charge reservations~~ FIXED in 6b3f8a1: a paid journal now decodes only from a positive
+  kind-aware charge with regressions for zero resume and zero extension; the legacy extension
+  fallback remains a separate decision.
 
 Until the pass lands, the change stays parked with this backlog and the review findings above.
 
