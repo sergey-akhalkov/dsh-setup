@@ -419,7 +419,7 @@ describe('reservation accounting', () => {
   })
 })
 
-describe('restart recovery claims', () => {
+describe('recovery claim retirement', () => {
   it('refuses a round-cap extension while a claimed recovery cannot be verified', async () => {
     const goalId = 'goal-round-limit'
     const harness = createHarness({
@@ -471,6 +471,146 @@ describe('restart recovery claims', () => {
     expect(countCalls(harness, 'resume')).toBe(0)
     expect(harness.goals.goal?.blockedReason?.code).toBe('continuity-stopped')
     expect(exists(harness, 'recovery.json')).toBe(false)
+  })
+
+  it('retires a cleared subject claim without blocking its armed replacement', async () => {
+    const harness = createHarness({
+      restart: true,
+      knownClear: true,
+      consumed: { resumes: 2 },
+      initialGoal: {
+        id: 'goal-replacement',
+        revision: 3,
+        roundsStarted: 1,
+        activation: 'armed',
+      },
+    })
+    // The durable clear of the claim's subject, as the clear event left it.
+    writeState(harness, 'stop-marker.json', {
+      version: 1,
+      goalId: 'goal-cleared',
+      revision: 4,
+      seq: 10,
+      at: 'seeded',
+    })
+    writeState(harness, 'recovery.json', {
+      version: 1,
+      goalId: 'goal-cleared',
+      revision: 4,
+      turn: 1,
+      cause: 'final-hook',
+      phase: 'claimed',
+      at: 'seeded',
+    })
+    writeState(harness, 'withholding.json', {
+      version: 1,
+      reason: 'fault',
+      detail: 'a stale recovery fault names the cleared goal',
+      goalId: 'goal-cleared',
+      revision: 4,
+      at: 'seeded',
+    })
+    await settle(harness)
+    expect(exists(harness, 'recovery.json')).toBe(false)
+    expect(exists(harness, 'withholding.json')).toBe(false)
+    expect(harness.goals.goal?.blockedReason).toBeUndefined()
+    expect(harness.goals.goal?.activation).toBe('armed')
+    expect(countCalls(harness, 'resume')).toBe(0)
+    expect(readState(harness, 'consumed.json')).toMatchObject({ resumes: 2 })
+  })
+
+  it('resumes a disarmed replacement after retiring a cleared subject claim', async () => {
+    const harness = createHarness({
+      restart: true,
+      knownClear: true,
+      initialGoal: {
+        id: 'goal-replacement',
+        revision: 3,
+        roundsStarted: 1,
+        activation: 'disarmed',
+      },
+    })
+    writeState(harness, 'recovery.json', {
+      version: 1,
+      goalId: 'goal-cleared',
+      revision: 4,
+      turn: 1,
+      cause: 'final-hook',
+      phase: 'claimed',
+      at: 'seeded',
+    })
+    await settle(harness)
+    expect(exists(harness, 'recovery.json')).toBe(false)
+    expect(exists(harness, 'withholding.json')).toBe(false)
+    expect(harness.goals.goal?.blockedReason).toBeUndefined()
+    expect(countCalls(harness, 'resume')).toBe(1)
+  })
+
+  it('still delivers the recovery failure when the claim names the current goal', async () => {
+    const goalId = 'goal-current-claim'
+    const harness = createHarness({
+      restart: true,
+      knownClear: true,
+      initialGoal: { id: goalId, revision: 2, roundsStarted: 1, activation: 'armed' },
+    })
+    writeState(harness, 'recovery.json', {
+      version: 1,
+      goalId,
+      revision: 2,
+      turn: 1,
+      cause: 'final-hook',
+      phase: 'claimed',
+      at: 'seeded',
+    })
+    await settle(harness)
+    expect(exists(harness, 'recovery.json')).toBe(false)
+    expect(readState(harness, 'withholding.json').reason).toBe('fault')
+    expect(harness.goals.goal?.blockedReason?.code).toBe('continuity-stopped')
+  })
+
+  it('retires a claim from another goal when a new goal is created', async () => {
+    const harness = createHarness()
+    await settle(harness)
+    writeState(harness, 'recovery.json', {
+      version: 1,
+      goalId: 'goal-cleared',
+      revision: 4,
+      turn: 1,
+      cause: 'final-hook',
+      phase: 'claimed',
+      at: 'seeded',
+    })
+    harness.goals.create(harness.agent, { objective: 'a fresh goal' })
+    await settle(harness)
+    expect(exists(harness, 'recovery.json')).toBe(false)
+    expect(harness.goals.goal?.blockedReason).toBeUndefined()
+    expect(harness.followups).toHaveLength(0)
+  })
+
+  it('retires an open claim when its goal is cleared in process', async () => {
+    const harness = createHarness({ initialGoal: { id: 'goal-old', revision: 1 } })
+    const goal = harness.goals.goal
+    if (goal === undefined) throw new Error('test goal missing')
+    writeState(harness, 'recovery.json', {
+      version: 1,
+      goalId: goal.id,
+      revision: goal.revision,
+      turn: 1,
+      cause: 'final-hook',
+      phase: 'claimed',
+      at: 'seeded',
+    })
+    harness.goals.clear(harness.agent, {
+      id: goal.id as never,
+      revision: goal.revision,
+    })
+    await settle(harness)
+    expect(exists(harness, 'recovery.json')).toBe(false)
+    harness.goals.create(harness.agent, { objective: 'a fresh goal' })
+    await settle(harness)
+    expect(harness.goals.goal?.blockedReason).toBeUndefined()
+    expect(exists(harness, 'withholding.json')).toBe(false)
+    expect(harness.followups).toHaveLength(0)
   })
 
   it('releases the recovery claim when a pause wins before idle', async () => {

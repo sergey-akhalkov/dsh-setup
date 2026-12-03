@@ -10438,6 +10438,41 @@ export function apply(ctx: Context, config?: Config): void {
     appendStatus(workspace, sessionId, 'withholding', `unreadable ${invalid} record`)
   }
 
+  /**
+   * Drop one recovery claim and the records that name its subject, with no
+   * notice, block, or counter move.
+   */
+  function retireRecoveryClaim(agent: Agent, claim: RecoveryClaimRecord): void {
+    const workspace = stateWorkspaceFor(ctx, agent)
+    const sessionId = agent.session.id
+    removeStateRecord(recoveryClaimPath(workspace, sessionId))
+    const withholding = readWithholding(workspace, sessionId)
+    if (withholding?.reason === 'fault' && withholding.goalId === claim.goalId) {
+      removeStateRecord(withholdingPath(workspace, sessionId))
+    }
+    const operation = readPendingOperation(workspace, sessionId)
+    if (operation?.goalId === claim.goalId) clearPendingOperation(workspace, sessionId)
+    appendStatus(
+      workspace,
+      sessionId,
+      'recovery',
+      'retired an obsolete recovery claim from a cleared or replaced goal',
+    )
+  }
+
+  /**
+   * A claim names the goal it was made for. Once that goal was cleared or
+   * replaced, the claim is retired: the replacement inherits no failure, block,
+   * or counter move. An in-place edit keeps the same goal id, so its claim still
+   * surfaces one visible failure.
+   */
+  function retireReplacedRecoveryClaim(agent: Agent, claim: RecoveryClaimRecord): boolean {
+    const current = readGoal(agent)
+    if (current !== undefined && current.id === claim.goalId) return false
+    retireRecoveryClaim(agent, claim)
+    return true
+  }
+
   function restartAllowsResume(agent: Agent, state: AgentState, goal: GoalView): boolean {
     const workspace = stateWorkspaceFor(ctx, agent)
     const sessionId = agent.session.id
@@ -10527,10 +10562,15 @@ export function apply(ctx: Context, config?: Config): void {
       return false
     }
     if (claim !== undefined) {
+      // A claim whose subject goal was cleared or replaced belongs to no live
+      // goal; a same-id revision or turn mismatch still blocks visibly.
+      if (claim.goalId !== goal.id) {
+        retireReplacedRecoveryClaim(agent, claim)
+        return false
+      }
       // A claim is replayable only for the exact goal revision and settled turn
       // that produced it; an unverifiable claim blocks instead of rearming.
       if (
-        claim.goalId !== goal.id ||
         claim.revision !== goal.revision ||
         settledTurn === undefined ||
         claim.turn !== settledTurn
@@ -10711,6 +10751,10 @@ export function apply(ctx: Context, config?: Config): void {
   ): void {
     const workspace = stateWorkspaceFor(ctx, agent)
     const sessionId = agent.session.id
+    // A failure raised while the claim's subject is already cleared or replaced
+    // belongs to no live goal: retire it without a notice, block, or counter move.
+    const claim = readRecoveryClaim(workspace, sessionId)
+    if (claim !== undefined && retireReplacedRecoveryClaim(agent, claim)) return
     removeStateRecord(recoveryClaimPath(workspace, sessionId))
     writeWithholding(workspace, sessionId, 'fault', detail, {
       goalId: goal.id,
@@ -11051,9 +11095,13 @@ export function apply(ctx: Context, config?: Config): void {
 
   async function runRecovery(agent: Agent, state: AgentState, cause: StopCause): Promise<void> {
     const goal = readGoal(agent)
-    if (goal === undefined || goal.phase !== 'active') return
     const workspace = stateWorkspaceFor(ctx, agent)
     const sessionId = agent.session.id
+    // A claim whose subject goal was cleared or replaced has nothing to settle;
+    // retire it before a recovery failure or mutation can reach a healthy goal.
+    const openClaim = readRecoveryClaim(workspace, sessionId)
+    if (openClaim !== undefined && retireReplacedRecoveryClaim(agent, openClaim)) return
+    if (goal === undefined || goal.phase !== 'active') return
     // A safety record that exists but cannot be read is not an absent veto: a
     // failed done-plan, claim, or counter read must withhold, never resume past it.
     const invalid = invalidStateRecord(workspace, sessionId)
@@ -12080,6 +12128,10 @@ export function apply(ctx: Context, config?: Config): void {
       }
     }
     const goal = readGoal(agent)
+    // A claim whose subject goal was cleared or replaced is not this goal's
+    // interrupted recovery; retire it before any branch can block the live goal.
+    const openClaim = readRecoveryClaim(workspace, sessionId)
+    if (openClaim !== undefined) retireReplacedRecoveryClaim(agent, openClaim)
     if (goal === undefined) return
     if (goal.phase === 'blocked') {
       if (goal.blockedReason?.code === 'round-limit') {
@@ -12128,6 +12180,12 @@ export function apply(ctx: Context, config?: Config): void {
           'an interrupted compaction recovery could not be read after the restart',
           'review the goal and resume with /goal resume',
         )
+        return
+      }
+      if (claim !== undefined && claim.goalId !== goal.id) {
+        // The claim's subject was cleared or replaced; this live goal inherits
+        // no failure and stays armed.
+        retireReplacedRecoveryClaim(agent, claim)
         return
       }
       if (claim !== undefined) {
@@ -13789,6 +13847,19 @@ export function apply(ctx: Context, config?: Config): void {
         state.suppression = { cause: 'user-clear', terminal: false, detail: 'the goal was cleared' }
         state.extensions.clear()
         const workspace = stateWorkspaceFor(ctx, agent)
+        // A clear invalidates its open recovery claim before a restart can
+        // attribute that interrupted recovery to the replacement goal.
+        const clearedId = change.goal?.id ?? change.ref.id
+        const claim = readRecoveryClaim(workspace, agent.session.id)
+        if (claim !== undefined && claim.goalId === clearedId) {
+          retireRecoveryClaim(agent, claim)
+          // A recovery still waiting for idle is cancelled; a running compaction
+          // clears its own guard when it sees the clear's Stop marker.
+          const waitingForIdle = state.recoveryPending
+          state.recoveryPending = false
+          state.recoveryCause = undefined
+          if (waitingForIdle) state.recovering = false
+        }
         if (!writeStopMarker(agent, workspace, change.ref.id, change.ref.revision)) {
           writeWithholding(
             workspace,
@@ -13805,6 +13876,9 @@ export function apply(ctx: Context, config?: Config): void {
       }
       if (change.operation === 'create') {
         const workspace = stateWorkspaceFor(ctx, agent)
+        // A replacement goal inherits nothing from a claim made for another goal.
+        const claim = readRecoveryClaim(workspace, agent.session.id)
+        if (claim !== undefined) retireReplacedRecoveryClaim(agent, claim)
         writeKnownClear(workspace, agent.session.id)
         clearWithholding(workspace, agent.session.id, ['done'])
         appendStatus(workspace, agent.session.id, 'setup', 'goal created')
