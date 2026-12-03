@@ -17,7 +17,7 @@ command, and reasoning content MUST NOT be forwarded.
 
 #### Scenario: Each assistant message is forwarded once
 
-- **WHEN** a turn produces two assistant text messages and then ends
+- **WHEN** a turn produces two assistant text messages that each fit one part and then ends
 - **THEN** the topic receives exactly those two messages in event order
 
 #### Scenario: Duplicate event is ignored
@@ -246,14 +246,14 @@ emphasis MUST NOT emit a crossed entity.
 ### Requirement: Formatted text cap
 
 `maxTextChars` SHALL be the per-part visible-text budget for streamed assistant text and turn
-completions, and Telegram's 4096 UTF-16-unit message limit SHALL bound each part as well. Text over
-the budget SHALL NOT be trimmed: it SHALL be split into ordered messages, at a paragraph boundary
-when one fits, otherwise at a line boundary, otherwise by a hard split inside a long unbreakable
-line. A tag, an entity, or a surrogate pair MUST NOT be cut; every tag open at a split SHALL be
-closed at the end of that part and reopened at the start of the next. Every part SHALL use the same
-group queue, one rate-budget slot per part, and ordinary text MUST NOT carry the trim marker. A
-single-message edit, approval, question, or notice that cannot be split keeps the existing bounded
-behavior.
+completions, counted in visible Unicode code points. Each part separately SHALL allow up to 4096
+visible UTF-16 units. Text over either budget SHALL NOT be trimmed: it SHALL be split into ordered
+messages, at a paragraph boundary when one fits, otherwise at a line boundary, otherwise by a hard
+split inside a long unbreakable line. A tag, an entity, or a surrogate pair MUST NOT be cut; every
+tag open at a split SHALL be closed at the end of that part and reopened at the start of the next.
+Every part SHALL use the same group queue, one rate-budget slot per part, and ordinary text MUST NOT
+carry the trim marker. A single-message edit, approval, question, or notice that cannot be split keeps
+the existing bounded behavior.
 
 #### Scenario: Short label with a long URL survives
 
@@ -530,8 +530,8 @@ edit, approval, question, or notice that cannot be split keeps the bounded trim 
 
 #### Scenario: Sustained burst stays within the group limit
 
-- **WHEN** many completions arrive across topics in one minute
-- **THEN** the queue spreads them within the group budget
+- **WHEN** many completions and split parts arrive across topics in one minute
+- **THEN** each message and each part occupies one rate-budget slot, spread within the group limit
 
 #### Scenario: 429 is honored
 

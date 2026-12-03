@@ -492,6 +492,47 @@ describe('outbound queue', () => {
     expect(telegram.sendAttempts).toBe(1)
   })
 
+  it('stops the multipart delivery when suspension begins and ends during the held second slot', async () => {
+    const clock = new FakeClock()
+    const telegram = new FakeTelegram()
+    telegram.now = clock.now
+    const warnings: string[] = []
+    let enabled = true
+    let epoch = 0
+    let release: (() => void) | undefined
+    const outbox = new Outbox({
+      client: telegram,
+      chatId: -100,
+      minIntervalMs: 3000,
+      now: clock.now,
+      sleep: (ms) => {
+        clock.time += ms
+        return new Promise<void>((resolve) => {
+          release = resolve
+        })
+      },
+      isEnabled: () => enabled,
+      deliveryEpoch: () => epoch,
+      onWarning: (message) => warnings.push(message),
+    })
+    const pending = outbox.sendResolved(() => 1, 'alpha '.repeat(20), { maxChars: 20 })
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    // Part one is accepted and part two waits for its own rate slot.
+    expect(release).toBeDefined()
+    // The gate closes and reopens while that second slot is held.
+    enabled = false
+    epoch += 1
+    enabled = true
+    epoch += 1
+    release?.()
+    await expect(pending).resolves.toBe(1)
+    expect(telegram.sent).toHaveLength(1)
+    expect(telegram.sendAttempts).toBe(1)
+    expect(warnings).toHaveLength(1)
+    expect(warnings[0]).toContain('1 accepted part')
+    expect(warnings[0]).toContain('suspended')
+  })
+
   it('refuses a retry attempt once delivery is suspended', async () => {
     const clock = new FakeClock()
     const telegram = new FakeTelegram()

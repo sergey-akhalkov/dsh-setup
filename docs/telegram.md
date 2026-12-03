@@ -110,8 +110,9 @@ only afterwards. Thread ids are chat-scoped and never cross groups.
   (balanced brackets allowed in alt text, and image syntax inside inline code stays code); a
   malformed destination (whitespace or a non-HTTP scheme) stays literal; a single-line triple-backtick
   fence keeps its body; a code-labeled link renders its visible code text as a single anchor entity
-  with the full URL, and URLs may contain balanced parentheses. `maxTextChars` limits each message's
-  visible text, not the tags: a short label with a long URL survives, and genuinely oversized text is
+  with the full URL, and URLs may contain balanced parentheses. `maxTextChars` counts each part's
+  visible text in Unicode code points, not the tags, and each part separately allows up to 4096
+  visible UTF-16 units: a short label with a long URL survives, and genuinely oversized text is
   split into ordered parts at paragraph or line boundaries (with a hard split inside an unbreakable
   line), closing and reopening open entities per part. If Telegram rejects the entities, that part is
   retried once as plain text with the tags stripped, through the normal group queue. Approval,
@@ -150,17 +151,17 @@ only afterwards. Thread ids are chat-scoped and never cross groups.
 
 ## Configuration
 
-| Key              | Default  | Meaning                                                                                                                   |
-| ---------------- | -------- | ------------------------------------------------------------------------------------------------------------------------- |
-| `enabled`        | omitted  | Optional mirror switch; omit it. The setup ships the row `disabled: true`, and an explicit `false` keeps the bridge inert |
-| `token`          | —        | Bot token from @BotFather; machine-local, never committed                                                                 |
-| `ownerId`        | —        | Numeric Telegram user id of the only human member                                                                         |
-| `chatId`         | —        | Numeric private forum group id (negative)                                                                                 |
-| `pollTimeoutSec` | `30`     | `getUpdates` long-poll timeout, capped at 60                                                                              |
-| `debounceMs`     | `400`    | Reserved; currently unused — typed text is admitted immediately                                                           |
-| `maxTextChars`   | `3500`   | Per-part visible-text budget for assistant messages and completions; longer text is split, capped at 4096                 |
-| `approvalWaitMs` | `120000` | Bounded approval wait before the fail-closed outcome; clamped to 2147483647 ms                                            |
-| `questionTtlMs`  | `900000` | How long an actionable question message stays answerable; clamped to 2147483647 ms                                        |
+| Key              | Default  | Meaning                                                                                                                                    |
+| ---------------- | -------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
+| `enabled`        | omitted  | Optional mirror switch; omit it. The setup ships the row `disabled: true`, and an explicit `false` keeps the bridge inert                  |
+| `token`          | —        | Bot token from @BotFather; machine-local, never committed                                                                                  |
+| `ownerId`        | —        | Numeric Telegram user id of the only human member                                                                                          |
+| `chatId`         | —        | Numeric private forum group id (negative)                                                                                                  |
+| `pollTimeoutSec` | `30`     | `getUpdates` long-poll timeout, capped at 60                                                                                               |
+| `debounceMs`     | `400`    | Reserved; currently unused — typed text is admitted immediately                                                                            |
+| `maxTextChars`   | `3500`   | Per-part visible-text budget in Unicode code points; longer text is split, and each part separately allows up to 4096 visible UTF-16 units |
+| `approvalWaitMs` | `120000` | Bounded approval wait before the fail-closed outcome; clamped to 2147483647 ms                                                             |
+| `questionTtlMs`  | `900000` | How long an actionable question message stays answerable; clamped to 2147483647 ms                                                         |
 
 Without a token, owner id, or chat id the bridge logs one informational line and makes no Telegram
 request. The durable routing state is `.dsh-setup-telegram.json` in the Harness home; it is derived
@@ -191,10 +192,12 @@ data, and a missing or unparsable file starts from defaults.
   outbound queue and handled-message identities are not.
 - A `409 Conflict` means another process polls the same bot: stop that consumer. A `401` stops
   polling once; a `403` means the bot lost group rights. The token is never printed.
-- Telegram caps one message at 4096 UTF-16 units and a topic name at 128. The bridge splits streamed
-  assistant text and completions into cap-bounded parts without cutting a tag, entity, or surrogate
-  pair; it trims and marks a topic name and single-message actionable/notice text, and an oversized
-  question form is split into bounded messages with stable numbers and one call identity.
+- Telegram caps each message's visible text at 4096 UTF-16 units and a topic name at 128; each part
+  separately allows up to 4096 visible units, while `maxTextChars` counts visible Unicode code points.
+  The bridge splits streamed assistant text and completions into cap-bounded parts without cutting a
+  tag, entity, or surrogate pair; it trims and marks a topic name and single-message actionable/notice
+  text, and an oversized question form is split into bounded messages with stable numbers and one call
+  identity.
 - If the bridge is configured in the setup layer, a profile `cordis.patch.yml` value still wins. Do
   not install the setup bundle and an individual plugin bundle for the same plugin.
 
