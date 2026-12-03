@@ -248,6 +248,7 @@ describe('packaged-host acceptance', () => {
         token: 'synthetic-token',
         ownerId: 42,
         chatId: -100,
+        instanceId: 'instance-a',
       })
       const statePath = join(home, '.dsh-setup-telegram.json')
       const readState = (): Record<string, unknown> => {

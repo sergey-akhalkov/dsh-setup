@@ -183,7 +183,13 @@ describe('production poller and outbox against a local Telegram server', () => {
     const sessions = new FakeSessions()
     const controller = new FakeController()
     const bridge = new Bridge({
-      config: { ownerId: 42, chatId: -100, pollTimeoutSec: 1, maxTextChars: 4096 },
+      config: {
+        ownerId: 42,
+        chatId: -100,
+        instanceId: 'instance-a',
+        pollTimeoutSec: 1,
+        maxTextChars: 4096,
+      },
       state,
       client,
       outbox,

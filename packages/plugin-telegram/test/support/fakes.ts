@@ -715,6 +715,7 @@ export function createHarness(
     config: {
       ownerId,
       chatId,
+      instanceId: 'instance-a',
       pollTimeoutSec: 1,
       maxTextChars,
     },

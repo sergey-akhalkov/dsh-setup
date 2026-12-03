@@ -109,11 +109,20 @@ describe('telegram plugin entry point', () => {
     vi.stubGlobal('fetch', fetchSpy)
     const configs = [
       {},
-      { token: 'secret' },
-      { token: 'secret', ownerId: 42 },
-      { token: 'secret', chatId: -100 },
-      { ownerId: 42, chatId: -100 },
-      { enabled: false, token: 'secret', ownerId: 42, chatId: -100 },
+      { instanceId: 'instance-a' },
+      { instanceId: 'instance-a', token: 'secret' },
+      { instanceId: 'instance-a', token: 'secret', ownerId: 42 },
+      { token: 'secret', ownerId: 42, chatId: -100 },
+      { instanceId: '  ', token: 'secret', ownerId: 42, chatId: -100 },
+      { instanceId: 'bad id', token: 'secret', ownerId: 42, chatId: -100 },
+      { instanceId: 'x'.repeat(65), token: 'secret', ownerId: 42, chatId: -100 },
+      {
+        enabled: false,
+        token: 'secret',
+        ownerId: 42,
+        chatId: -100,
+        instanceId: 'instance-a',
+      },
     ]
     for (const config of configs) {
       const host = fakeHost()
@@ -177,7 +186,7 @@ describe('telegram plugin entry point', () => {
     })
 
     const host = fakeHost()
-    apply(host.ctx, { token: 'secret', ownerId: 42, chatId: -100 })
+    apply(host.ctx, { token: 'secret', ownerId: 42, chatId: -100, instanceId: 'instance-a' })
     await waitFor(() => calls.includes('getChatMember'))
     await waitFor(() => calls.includes('getUpdates'))
     const statePath = join(home, '.dsh-setup-telegram.json')
@@ -274,6 +283,7 @@ describe('telegram plugin entry point', () => {
       token: 'secret',
       ownerId: 42,
       chatId: -100,
+      instanceId: 'instance-a',
       approvalWaitMs: 40,
     })
     await waitFor(() => calls.includes('getUpdates'))

@@ -15,6 +15,8 @@ export interface Config {
   ownerId?: number
   /** Numeric id of the private forum group, negative for supergroups. */
   chatId?: number
+  /** Machine-local binding id: 1-64 letters, digits, `.`, `_`, or `-`. */
+  instanceId?: string
   /** `getUpdates` long-poll timeout in seconds (default 30). */
   pollTimeoutSec?: number
   /** Quiet window before a typed prompt is admitted (default 400 ms). */
@@ -32,6 +34,7 @@ export interface ResolvedConfig {
   readonly token: string
   readonly ownerId: number
   readonly chatId: number
+  readonly instanceId: string
   readonly pollTimeoutSec: number
   readonly debounceMs: number
   readonly maxTextChars: number
@@ -76,8 +79,8 @@ function numericId(value: unknown): number | undefined {
 
 /**
  * Resolve the row configuration. The bridge is inert and makes no Telegram
- * request without a token, owner id, and chat id; a missing value is reported
- * as one informational line by the caller.
+ * request without a token, owner id, chat id, and instance id; a missing value
+ * is reported as one informational line by the caller.
  */
 export function resolveConfig(config: Config | undefined): ConfigState {
   const value = config ?? {}
@@ -88,12 +91,18 @@ export function resolveConfig(config: Config | undefined): ConfigState {
   if (ownerId === undefined) return { kind: 'inert', reason: 'ownerId is not configured' }
   const chatId = numericId(value.chatId)
   if (chatId === undefined) return { kind: 'inert', reason: 'chatId is not configured' }
+  const instanceId = typeof value.instanceId === 'string' ? value.instanceId.trim() : ''
+  if (instanceId === '') return { kind: 'inert', reason: 'instanceId is not configured' }
+  if (!/^[A-Za-z0-9._-]{1,64}$/.test(instanceId)) {
+    return { kind: 'inert', reason: 'instanceId must be 1-64 letters, digits, ".", "_", or "-"' }
+  }
   return {
     kind: 'active',
     config: {
       token,
       ownerId,
       chatId,
+      instanceId,
       pollTimeoutSec: Math.min(
         60,
         positiveInteger(value.pollTimeoutSec, DEFAULT_CONFIG.pollTimeoutSec),
