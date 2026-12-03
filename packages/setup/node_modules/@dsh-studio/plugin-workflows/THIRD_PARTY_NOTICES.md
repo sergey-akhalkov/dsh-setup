@@ -1,6 +1,6 @@
 # Third-party notices
 
-The published `@dsh-setup/plugin-workflows` package bundles
+The published `@dsh-studio/plugin-workflows` package bundles
 [React Flow](https://reactflow.dev) (`@xyflow/react` 12.12.1) into
 `lib/client.js`. React Flow is not installed into a DSH profile; the client
 build includes it. The package is MIT-licensed:
