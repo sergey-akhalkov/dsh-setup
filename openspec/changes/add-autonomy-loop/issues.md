@@ -95,7 +95,10 @@ predicate listed above; the concrete repros are recorded here so the design pass
   backlog item.
 - ~~Paid legacy extension charged twice~~ FIXED in 14ce9df: an identity-only extension journal is treated
   as ambiguous and stops visibly (no reuse, no recharge, both records preserved); the refund path now
-  keeps the journal when the refund write fails. The owner-resume guard-follow-up item stays open.
+  keeps the journal when the refund write fails. The owner-resume guard-follow-up item is FIXED in
+  de379d2: a successful owner `/goal resume` clears the restart-policy latch inside settleOwnerAck
+  (after the stale-goal guard), while counterHold, suppression, pending asks, and the durable vetoes
+  keep gating.
 
 ### Additional section-3 repros (2026-12-03)
 
