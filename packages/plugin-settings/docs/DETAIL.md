@@ -1,7 +1,7 @@
 # DSH setup settings page
 
-The `@dsh-setup/plugin-settings` bundle adds one `DSH setup` section to
-**Settings**. The section lists every profile row whose id starts with `dsh-setup-` and that the
+The `@dsh-studio/plugin-settings` bundle adds one `DSH setup` section to
+**Settings**. The section lists every profile row whose id starts with `dsh-studio-` and that the
 settings mirror exposes: rows with at least one live (volatile) field render their fields in a card
 under **Live settings**, and every other known setup row is a card under the collapsed **Managed in
 the profile file** section. Rows outside that prefix are never listed, exported, or written.
@@ -155,7 +155,7 @@ version-1 document:
 }
 ```
 
-- Only `dsh-setup-` rows are read. Entries and keys are sorted; the formatting
+- Only `dsh-studio-` rows are read. Entries and keys are sorted; the formatting
   is stable, so two exports without a change are byte-identical. Excluded
   values are counted across every known setup row, including a disabled-only
   row that the form list intentionally hides.
@@ -242,7 +242,7 @@ restated in `design.md`, the delta spec, and `docs/plugins.md`:
 
 The page refuses nothing it cannot preserve and adds no client workaround it
 cannot enforce. Both exceptions are tracked in
-https://github.com/sergey-akhalkov/dsh-setup/issues/29 and are removed when a
+https://github.com/sergey-akhalkov/dsh-studio/issues/29 and are removed when a
 supported Host preserves ancestor secret roles and untouched sibling properties
 respectively.
 
@@ -253,8 +253,8 @@ self-authored.
 
 ## Installation
 
-A setup installation already ships this bundle through `@dsh-setup/setup`.
-Update the setup bundle; do not also select `@dsh-setup/plugin-settings` for the
-same profile, because both mount the `dsh-setup-settings` row. A profile
+A setup installation already ships this bundle through `@dsh-studio/setup`.
+Update the setup bundle; do not also select `@dsh-studio/plugin-settings` for the
+same profile, because both mount the `dsh-studio` settings section. A profile
 without the settings stack never shows the section, and disabling the row (or
 downgrading the set) turns the page off while written values stay valid.

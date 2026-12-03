@@ -1,6 +1,6 @@
-# @dsh-setup/plugin-notifications
+# @dsh-studio/plugin-notifications
 
-Client-only bundle mounted as row `dsh-setup-notifications`. It reads the client `uiSession`
+Client-only bundle mounted as row `dsh-studio-notifications`. It reads the client `uiSession`
 session status that already drives the sidebar state dot and adds ambient delivery on the Web GUI
 and the Desktop app:
 

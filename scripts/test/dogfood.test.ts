@@ -285,7 +285,7 @@ describe('checkSetupDefaults', () => {
 
   it('compares the composed signal map structurally', () => {
     const shipped = {
-      id: 'dsh-setup-quoted',
+      id: 'dsh-studio-quoted',
       config: {
         rows: [
           { id: 'delegation-rules', kind: 'signal', match: [{ tool: 'delegate' }] },
@@ -294,8 +294,8 @@ describe('checkSetupDefaults', () => {
       },
     }
     const dump = [
-      '- id: dsh-setup-quoted',
-      "  name: '@dsh-setup/plugin-observability'",
+      '- id: dsh-studio-quoted',
+      "  name: '@dsh-studio/plugin-observability'",
       '  config:',
       '    rows:',
       '      - id: delegation-rules',
@@ -310,25 +310,25 @@ describe('checkSetupDefaults', () => {
     expect(checkSetupDefaults([shipped], [], dump)).toEqual([])
     const renamed = dump.replace('tool: delegate', 'tool: delegate_nonexistent')
     expect(checkSetupDefaults([shipped], [], renamed)).toEqual([
-      'setup default "dsh-setup-quoted" does not match the shipped config',
+      'setup default "dsh-studio-quoted" does not match the shipped config',
     ])
     const swapped = dump
       .replace('tool: delegate', 'tool: TEMP')
       .replace('tool: mcp_tools', 'tool: delegate')
       .replace('tool: TEMP', 'tool: mcp_tools')
     expect(checkSetupDefaults([shipped], [], swapped)).toEqual([
-      'setup default "dsh-setup-quoted" does not match the shipped config',
+      'setup default "dsh-studio-quoted" does not match the shipped config',
     ])
   })
 
   it('accepts a composed value YAML had to quote', () => {
     const quoted = {
-      id: 'dsh-setup-quoted',
+      id: 'dsh-studio-quoted',
       config: { rows: [{ id: 'loop-guard', match: [{ abortPrefix: 'loop-guard:reset:' }] }] },
     }
     const dump = [
-      '- id: dsh-setup-quoted',
-      "  name: '@dsh-setup/plugin-observability'",
+      '- id: dsh-studio-quoted',
+      "  name: '@dsh-studio/plugin-observability'",
       '  config:',
       '    rows:',
       '      - id: loop-guard',
@@ -377,8 +377,8 @@ describe('checkSetupRows', () => {
   })
 
   it('reports a missing setup row', () => {
-    expect(checkSetupRows(['dsh-setup-example'], DUMP)).toEqual([
-      'setup row "dsh-setup-example" is missing from the composed profile',
+    expect(checkSetupRows(['dsh-studio-example'], DUMP)).toEqual([
+      'setup row "dsh-studio-example" is missing from the composed profile',
     ])
   })
 })

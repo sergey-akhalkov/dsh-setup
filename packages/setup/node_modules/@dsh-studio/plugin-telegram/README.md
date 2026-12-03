@@ -1,4 +1,4 @@
-# @dsh-setup/plugin-telegram
+# @dsh-studio/plugin-telegram
 
 Telegram bridge for DeepSeek Harness: one private forum group with a topic per root session,
 streamed assistant messages and error notices, a quoted echo of each direct GUI prompt, questions and
@@ -35,7 +35,7 @@ logged; the instance id is a non-secret name persisted in the state file.
 Put the values in the profile's `cordis.patch.yml`, enabling the row:
 
 ```yaml
-- id: dsh-setup-telegram
+- id: dsh-studio-telegram
   disabled: false
   config:
     token: "<bot token from @BotFather>"

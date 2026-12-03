@@ -1,4 +1,4 @@
-# @dsh-setup/plugin-goal-continuity
+# @dsh-studio/plugin-goal-continuity
 
 Host goal supervisor for DeepSeek Harness. It adopts a goal for an eligible substantial root turn,
 re-arms an active idle goal from a watchdog, reviews goal blocks and agent-initiated questions with one
