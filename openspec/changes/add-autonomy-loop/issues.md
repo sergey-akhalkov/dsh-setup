@@ -123,3 +123,5 @@ Close note: the autonomy spec round is restarted on the current tree; the parked
 Lane handoff: section 5 (composition/integration) is delegated to a tagged worker in its own worktree so the parked change keeps a reviewable record.
 
 Plan-alignment note: task 4.3, design D6, and the proposal now name the retry distinction the published spec requires; the plan artifacts and the delta agree.
+
+Progress note: the Telegram section-13 work advanced (13.5-13.7 committed); this change keeps its live section rounds while awaiting the design pass.
