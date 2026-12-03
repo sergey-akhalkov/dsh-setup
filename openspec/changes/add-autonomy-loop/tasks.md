@@ -42,7 +42,7 @@ shared `resource:merge-gate`.
   - Prerequisite: the design pass in issues.md (issue 37) lands first; the gate alone does not close this task.
 
   Gate result (2026-12-03): typecheck, lint, build, gen:check (844), validate:composition (20 ok) and
-  validate:repo (1886 files) are green; the full test suite reached 5475 passed / 2 failed / 16 skipped
+  validate:repo (1886 files) are green; a clean-tree section-5 gate run passed 265/265 test files, 5488 passed / 16 skipped
   (265 files) in five runs. The two remaining failures are real-timer flakes in
   packages/plugin-workflows/test/host-wiring.test.ts owned by other in-flight changes; both pass in
   isolation and none touches this change. 5.4 stays unchecked until the shared suite is green.
