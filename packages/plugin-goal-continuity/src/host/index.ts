@@ -9655,6 +9655,11 @@ export function apply(ctx: Context, config?: Config): void {
       }
     }
     state.extensions = extensions
+    // The journal's charge is already spent: persist the reconciled counters so
+    // a second restart before the journal is deleted cannot spend it again.
+    if (pending?.paid === true) {
+      writeConsumed(workspace, agent.session.id, state.resumes, state.extensions)
+    }
   }
 
   /** The latest direct user message text, or undefined before one arrives. */
@@ -11625,9 +11630,11 @@ export function apply(ctx: Context, config?: Config): void {
         pending?.kind === 'extension' &&
         pending.goalId === goal.id &&
         pending.revision === current.revision &&
-        // A current-format journal carries its own counters; a legacy journal
-        // proves payment only when this goal's counter exceeds the consumed one.
-        (pending.paid === true || (pending.extensions[goal.id] ?? 0) > used)
+        // A current-format journal carries its own counters and must show a
+        // positive charge for this goal; a legacy journal proves payment only
+        // when this goal's counter exceeds the consumed one.
+        ((pending.paid === true && (pending.extensions[goal.id] ?? 0) > 0) ||
+          (pending.extensions[goal.id] ?? 0) > used)
       if (!reuse && used >= resolved.maxRoundExtensions) {
         terminate(
           agent,
