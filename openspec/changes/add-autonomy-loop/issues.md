@@ -109,3 +109,5 @@ predicate listed above; the concrete repros are recorded here so the design pass
 - A failed goal block deletes the unverified recovery claim, so the next restart re-arms.
 - A failed claim or withholding read is treated as absent, letting recovery extend and resume.
 - Restart for a cleared goal sends the replacement goal to recoveryFailure.
+
+Latest section-2 round: the same seventeen findings at digest d2a26af7, byte-identical tree; the fixes stay inside the consolidated design pass above.
