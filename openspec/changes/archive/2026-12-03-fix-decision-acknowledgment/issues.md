@@ -1,5 +1,13 @@
 # Issues and deferred work
 
+- **Archived with a documented deviation (2026-12-03).** The implementation is merged and its suites
+  pass 684/684; the spec review passed with three P1s. The section reviews stay on FINDINGS for the
+  replay-binding P0 below (and the task audit therefore lacks some portable approvals), so the change
+  was finalized through the documented CLI path instead of waiting for a design pass. The delta specs
+  are ADDED-only (goal-continuity and work-checkpoints), so the sync adds requirements without
+  rewriting existing bodies. Re-review after the design pass in
+  https://github.com/sergey-akhalkov/dsh-studio/issues/37.
+
 - **Task 2.2 live acceptance is open.** The throwaway-profile walkthrough (ask A → hold → ask B
   pending → `/goal resume` → answer B → new ask) needs a driven live host; the lane verified the
   unit tests instead.
