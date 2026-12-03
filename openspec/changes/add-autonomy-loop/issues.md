@@ -127,3 +127,5 @@ Plan-alignment note: task 4.3, design D6, and the proposal now name the retry di
 Progress note: the Telegram section-13 work advanced (13.5-13.7 committed); this change keeps its live section rounds while awaiting the design pass.
 
 Close note: the spec round is restarted on the current tree; the backlog and lane evidence are unchanged.
+
+Lane note: a second tagged section-5 lane runs the gate on the current tree; its evidence supplements the clean-tree run already recorded.
