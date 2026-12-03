@@ -90,3 +90,12 @@ predicate listed above; the concrete repros are recorded here so the design pass
   budget; direct input releases the failed-write hold before the charge is durable.
 - A paid legacy extension is charged twice across the crash window, and an owner resume leaves the
   next guard follow-up disarmed because the policy hold survives it.
+
+### Additional section-3 repros (2026-12-03)
+
+- The bottleneck-age check reads checkpoint records from the current working directory instead of
+  the session starting directory, so changing the directory disables the age requirement.
+- A failed checkpoint amendment leaves the older done checkpoint authorizing the close.
+- Resolving one decision releases a second unanswered checkpoint decision.
+- A round-limit restart resumes a goal whose persisted checkpoint says done.
+- Earlier work counts toward threshold adoption of a later informational question.
