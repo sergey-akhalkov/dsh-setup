@@ -27,7 +27,7 @@ independent lanes.
 
 ## 3. Row ids and prompt sections
 
-- [ ] 3.1 Rename the row ids that currently use the `dsh-setup-` prefix in all 23 `packages/plugin-*/cordis.fragment.yml` files to the `dsh-studio-` prefix; keep the approved Harness-owned `preset-goal-reviewer` row id.
+- [ ] 3.1 Rename the row ids that currently use the `dsh-setup-` prefix in all 27 `packages/plugin-*/cordis.fragment.yml` files to the `dsh-studio-` prefix; keep the approved Harness-owned `preset-goal-reviewer` row id.
 - [ ] 3.2 Rename the row ids and `mounted.section` values in `packages/setup/defaults.yml`.
 - [ ] 3.3 Rename the prompt-section constants in `plugin-ponytail`, `plugin-working-principles`, `plugin-rtk`, and `plugin-serena` to the `dsh-studio:` prefix.
 - [ ] 3.4 Update `scripts/lib/fragments.ts` (`ROW_ID_PATTERN`), the prefix guard in `scripts/lib/generate.ts`, and the current-row ids in `scripts/lib/dogfood.ts`; keep the retired allowance on `dsh-setup-nuphus-mcp`, `dsh-setup-serena`, and the removed `dsh-setup-delegation-rules` so an orphaned delegation entry is accepted while a missing active row still fails.
