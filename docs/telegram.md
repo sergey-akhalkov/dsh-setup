@@ -1,6 +1,6 @@
 # Telegram bridge
 
-`@dsh-setup/plugin-telegram` (row `dsh-studio-telegram`) mirrors DeepSeek Harness sessions into one
+`@dsh-studio/plugin-telegram` (row `dsh-studio-telegram`) mirrors DeepSeek Harness sessions into one
 private Telegram forum group: one topic per root session, assistant text messages and error notices
 in it (a message over the cap is split into ordered parts), inline keyboards for questions and
 approvals, each direct GUI prompt echoed as a quoted message, `/new <idea>` starting a root session

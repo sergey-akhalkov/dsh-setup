@@ -2,7 +2,7 @@
 
 This page carries the repository detail that [AGENTS.md](../AGENTS.md) summarizes. The fast path is
 capped at 16,000 bytes by `scripts/lib/workspace.ts` and enforced by `pnpm validate:repo`;
-`AGENTS.md` currently measures 15,944 bytes. Put new repository-wide detail here (or in an
+`AGENTS.md` currently measures 15,987 bytes. Put new repository-wide detail here (or in an
 existing page) rather than in `AGENTS.md`.
 
 ## Repository map: handwritten vs generated
