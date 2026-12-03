@@ -48,6 +48,7 @@ const PROFILE_PATCH = [
   '  config:',
   '    provider: local-test',
   '    model: fake',
+  '    reasoningEffort: max',
   '- insert:',
   '    - id: local-test-provider',
   '      name: dsh-accept-codex-route-provider',
@@ -339,6 +340,12 @@ function main() {
     parentAssistant?.message?.source?.provider === 'local-test',
     parentAssistant?.message?.source?.provider,
   )
+  const parentRequestHeader = payload(parent.records, 'request/header')?.header
+  check(
+    'parent ran with an explicit supported reasoning effort',
+    parentRequestHeader?.config?.reasoningEffort === 'max',
+    parentRequestHeader?.config?.reasoningEffort,
+  )
 
   const catalogRows = payloads(parent.records, 'subagent/catalog')
   const catalog = catalogRows[0]
@@ -449,6 +456,7 @@ function main() {
     `${String(thread?.sandbox)} ${String(thread?.cwd)}`,
   )
   check('thread sentinel omitted the Codex model', thread?.model === null, thread?.model)
+  check('thread store records no inherited parent effort', thread?.effort === null, thread?.effort)
 }
 
 try {

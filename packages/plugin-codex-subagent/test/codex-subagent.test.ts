@@ -27,6 +27,26 @@ function isAscii(text: string): boolean {
 // The published DSH packages have peer dependencies the repository installs
 // explicitly, not via autoInstallPeers. Mock the two host seams the fork calls
 // so these tests exercise the fork's code against the documented contracts.
+const { stderrWrites } = vi.hoisted(() => ({ stderrWrites: [] as unknown[] }))
+
+// Record direct host-stderr writes while still delegating every other fs call.
+vi.mock('node:fs', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:fs')>()
+  const writeFileSync = ((
+    file: Parameters<typeof actual.writeFileSync>[0],
+    data: Parameters<typeof actual.writeFileSync>[1],
+    options?: Parameters<typeof actual.writeFileSync>[2],
+  ): void => {
+    if (file === process.stderr.fd) {
+      stderrWrites.push(data)
+      return
+    }
+    if (options === undefined) actual.writeFileSync(file, data)
+    else actual.writeFileSync(file, data, options)
+  }) as typeof actual.writeFileSync
+  return { ...actual, writeFileSync }
+})
+
 vi.mock('@deepseek-ai/dsh-subagent', () => ({
   NO_START_CAPABILITIES: Object.freeze({
     agentOptions: false,
@@ -98,10 +118,31 @@ vi.mock('@deepseek-ai/dsh-tools', () => ({
 
 const packageDir = fileURLToPath(new URL('..', import.meta.url))
 
+interface FakeCodexWire {
+  start: () => void
+  initialize: (signal: AbortSignal) => Promise<void>
+  startThread: (cwd: string, signal: AbortSignal, ephemeral?: boolean) => Promise<string>
+  runTurn: (
+    texts: readonly string[],
+    signal: AbortSignal,
+  ) => Promise<{ output: { type: string; text: string }[]; stopReason: string }>
+  collectTranscript: () => string
+  close: () => void
+}
+
 interface PluginModule {
   name: string
   inject: string[]
   apply: (ctx: unknown, config?: Record<string, unknown>) => void
+  CodexAppServerWire: new (
+    input: PassThrough,
+    output: PassThrough,
+    permissionMode: string,
+    model?: string,
+    sandbox?: string,
+    reasoningEffort?: string,
+    recordTranscript?: boolean,
+  ) => FakeCodexWire
   discoverCodexPath: (
     codexPath: string | undefined,
     env: Record<string, string | undefined>,
@@ -241,6 +282,7 @@ type AppServerMode =
   | 'mismatch'
   | 'stall'
   | 'noncompleted'
+  | 'unauthorized'
   | 'crash'
   | 'active'
 
@@ -274,8 +316,16 @@ interface FakeAppServerOptions {
   usage?: boolean
   /** Override the canonical 0.170.0 token counts. */
   usageCounts?: FakeUsageCounts
+  /** Per-response usage deltas; each sends one `thread/tokenUsage/updated`. */
+  usageDeltas?: readonly FakeUsageCounts[]
+  /** Cumulative thread totals carried beside each delta (must be ignored). */
+  usageTotals?: readonly number[]
   /** Scripted completed items; when set, they replace the default final answer. */
   items?: readonly Record<string, unknown>[]
+  /** Text written to child stderr once the turn starts. */
+  stderrText?: string
+  /** Throw from the handle's `waitForExit` to simulate unconfirmed quiescence. */
+  waitForExitError?: string
 }
 
 function createAppServer(mode: AppServerMode, options: FakeAppServerOptions = {}): FakeAppServer {
@@ -316,22 +366,28 @@ function createAppServer(mode: AppServerMode, options: FakeAppServerOptions = {}
   }
   const sendUsage = (): void => {
     if (options.usage === false) return
-    // The thread total is cumulative across turns; only `last` describes this turn.
-    const total = {
-      ...usage,
-      totalTokens: usage.totalTokens + 50,
-      inputTokens: usage.inputTokens + 40,
-      outputTokens: usage.outputTokens + 10,
+    const deltas = options.usageDeltas ?? [usage]
+    for (const [index, delta] of deltas.entries()) {
+      // The thread total is cumulative across turns; only `last` describes this response.
+      const total =
+        options.usageDeltas === undefined
+          ? {
+              ...usage,
+              totalTokens: usage.totalTokens + 50,
+              inputTokens: usage.inputTokens + 40,
+              outputTokens: usage.outputTokens + 10,
+            }
+          : { ...delta, totalTokens: options.usageTotals?.[index] ?? delta.totalTokens }
+      send({
+        jsonrpc: '2.0',
+        method: 'thread/tokenUsage/updated',
+        params: {
+          threadId: activeThreadId,
+          turnId: 'turn-1',
+          tokenUsage: { total, last: delta, modelContextWindow: 200000 },
+        },
+      })
     }
-    send({
-      jsonrpc: '2.0',
-      method: 'thread/tokenUsage/updated',
-      params: {
-        threadId: activeThreadId,
-        turnId: 'turn-1',
-        tokenUsage: { total, last: usage, modelContextWindow: 200000 },
-      },
-    })
   }
   let turnHeld = false
   let resolveTurnActive: () => void = () => {}
@@ -441,6 +497,7 @@ function createAppServer(mode: AppServerMode, options: FakeAppServerOptions = {}
           const items = options.items ?? [
             { type: 'agentMessage', phase: 'final_answer', text: 'review passed' },
           ]
+          if (options.stderrText !== undefined) stderr.write(options.stderrText)
           for (const item of items) {
             send({
               jsonrpc: '2.0',
@@ -496,6 +553,15 @@ function createAppServer(mode: AppServerMode, options: FakeAppServerOptions = {}
         } else if (mode === 'noncompleted') {
           send({
             jsonrpc: '2.0',
+            method: 'item/completed',
+            params: {
+              threadId: activeThreadId,
+              turnId: 'turn-1',
+              item: { type: 'agentMessage', phase: 'partial_answer', text: 'partial answer' },
+            },
+          })
+          send({
+            jsonrpc: '2.0',
             method: 'turn/completed',
             params: {
               threadId: activeThreadId,
@@ -505,6 +571,19 @@ function createAppServer(mode: AppServerMode, options: FakeAppServerOptions = {}
                 error: {
                   codexErrorInfo: { httpConnectionFailed: { httpStatusCode: 401 } },
                 },
+              },
+            },
+          })
+        } else if (mode === 'unauthorized') {
+          send({
+            jsonrpc: '2.0',
+            method: 'turn/completed',
+            params: {
+              threadId: activeThreadId,
+              turn: {
+                id: 'turn-1',
+                status: 'failed',
+                error: { codexErrorInfo: 'unauthorized' },
               },
             },
           })
@@ -538,6 +617,7 @@ function createAppServer(mode: AppServerMode, options: FakeAppServerOptions = {}
       done,
       terminate,
       waitForExit: async () => {
+        if (options.waitForExitError !== undefined) throw new Error(options.waitForExitError)
         await done.catch(() => {})
       },
     },
@@ -929,14 +1009,21 @@ describe('Codex discovery', () => {
     const executable = writeExecutable(directory, 'codex.exe')
     const spawn = createSpawn({ versionExit: 1, versionStderr: 'shim exploded' })
 
-    await expect(
-      plugin.resolveCodexCli({
+    const failure = await plugin
+      .resolveCodexCli({
         codexPath: executable,
         cwd: directory,
         spawn: spawn.spawn,
         bundled: {},
-      }),
-    ).rejects.toThrow(/failed `--version`[\s\S]*shim exploded[\s\S]*codex_subagent_status/u)
+      })
+      .then(
+        () => undefined,
+        (error: unknown) => error,
+      )
+    expect(String(failure)).toMatch(
+      /failed `--version`[\s\S]*exit code 1[\s\S]*codex_subagent_status/u,
+    )
+    expect(String(failure)).not.toContain('shim exploded')
   })
 
   it('rejects version output without a version token', async () => {
@@ -945,14 +1032,19 @@ describe('Codex discovery', () => {
     const executable = writeExecutable(directory, 'codex.exe')
     const spawn = createSpawn({ versionText: 'no version here\n' })
 
-    await expect(
-      plugin.resolveCodexCli({
+    const failure = await plugin
+      .resolveCodexCli({
         codexPath: executable,
         cwd: directory,
         spawn: spawn.spawn,
         bundled: {},
-      }),
-    ).rejects.toThrow(/did not report a version/u)
+      })
+      .then(
+        () => undefined,
+        (error: unknown) => error,
+      )
+    expect(String(failure)).toMatch(/did not report a version/u)
+    expect(String(failure)).not.toContain('no version here')
   })
 
   it('treats an invalid configured executable as terminal and never falls back to PATH', async () => {
@@ -971,15 +1063,22 @@ describe('Codex discovery', () => {
           : { text: 'codex-cli 0.170.0\n' },
     })
 
-    await expect(
-      plugin.resolveCodexCli({
+    const failure = await plugin
+      .resolveCodexCli({
         codexPath: configured,
         env: { PATH: pathDirectory },
         cwd: directory,
         spawn: spawn.spawn,
         bundled: {},
-      }),
-    ).rejects.toThrow(/failed `--version`[\s\S]*configured shim exploded/u)
+      })
+      .then(
+        () => undefined,
+        (error: unknown) => error,
+      )
+    expect(String(failure)).toMatch(
+      /failed `--version`[\s\S]*exit code 1[\s\S]*codex_subagent_status/u,
+    )
+    expect(String(failure)).not.toContain('configured shim exploded')
     expect(spawn.argv).toHaveLength(1)
     expect(spawn.argv[0]).toContain(configured)
     expect(spawn.argv[0]?.join(' ')).not.toContain(pathCodex)
@@ -1001,14 +1100,21 @@ describe('Codex discovery', () => {
           : { text: 'codex-cli 0.170.0\n' },
     })
 
-    await expect(
-      plugin.resolveCodexCli({
+    const failure = await plugin
+      .resolveCodexCli({
         env: { PATH: pathDirectory },
         cwd: directory,
         spawn: spawn.spawn,
         bundled: { path: bundled, version: '0.170.0' },
-      }),
-    ).rejects.toThrow(/failed `--version`[\s\S]*bundled binary failed/u)
+      })
+      .then(
+        () => undefined,
+        (error: unknown) => error,
+      )
+    expect(String(failure)).toMatch(
+      /failed `--version`[\s\S]*exit code 1[\s\S]*codex_subagent_status/u,
+    )
+    expect(String(failure)).not.toContain('bundled binary failed')
     expect(spawn.argv).toHaveLength(1)
     expect(spawn.argv[0]).toContain(bundled)
     expect(spawn.argv[0]?.join(' ')).not.toContain(pathCodex)
@@ -1595,6 +1701,26 @@ describe('codex-cli LLM adapter stream', () => {
     )
   })
 
+  it('keeps the selected answer last and exactly once in the transcript', async () => {
+    const answer = 'final answer'
+    const { adapter } = await adapterFor(['success'], {
+      items: [
+        { type: 'agentMessage', id: 'message-1', phase: 'final_answer', text: answer },
+        SCRIPTED_COMMAND_ITEM,
+        { type: 'agentMessage', id: 'message-2', phase: 'final_answer', text: answer },
+      ],
+    })
+    const chunks = await collectAdapterChunks(adapter.stream(createAdapterRequest()))
+    const text = (
+      chunks.find((chunk) => (chunk as { type: string }).type === 'text-delta') as {
+        text: string
+      }
+    ).text
+
+    expect(text).toBe(`$ npm test\nok 1 passed\nexit code: 0\n\n${answer}`)
+    expect(text.match(/final answer/gu)).toHaveLength(1)
+  })
+
   it('fails a completed turn with a blank final answer despite projected command text', async () => {
     const { adapter } = await adapterFor(['success'], {
       items: [
@@ -1608,7 +1734,11 @@ describe('codex-cli LLM adapter stream', () => {
     expect(finish.reason).toMatchObject({ kind: 'error', failure: { code: 'UNKNOWN' } })
     const failure = (finish.reason as { failure: { message: string } }).failure
     expect(failure.message).toContain('category: invalid-result')
-    expect(chunks.some((chunk) => (chunk as { type: string }).type === 'text-delta')).toBe(false)
+    expect(chunks).toContainEqual({
+      type: 'text-delta',
+      index: 0,
+      text: '$ npm test\nok 1 passed\nexit code: 0',
+    })
     expect(chunks.some((chunk) => (chunk as { type: string }).type === 'tool-call-delta')).toBe(
       false,
     )
@@ -1617,7 +1747,7 @@ describe('codex-cli LLM adapter stream', () => {
   it('subtracts cache reads and cache writes from the uncached input count', async () => {
     const { adapter } = await adapterFor(['success'], {
       usageCounts: {
-        totalTokens: 300,
+        totalTokens: 210,
         inputTokens: 200,
         cachedInputTokens: 100,
         cacheWriteInputTokens: 20,
@@ -1632,10 +1762,74 @@ describe('codex-cli LLM adapter stream', () => {
       usage: {
         inputTokens: 80,
         outputTokens: 10,
-        totalTokens: 300,
+        totalTokens: 210,
         cacheReadTokens: 100,
         cacheWriteTokens: 20,
         reasoningTokens: 4,
+      },
+    })
+  })
+
+  it('sums per-response usage deltas and ignores the cumulative thread total', async () => {
+    const { adapter } = await adapterFor(['success'], {
+      usageDeltas: [
+        {
+          totalTokens: 210,
+          inputTokens: 200,
+          cachedInputTokens: 100,
+          cacheWriteInputTokens: 20,
+          outputTokens: 10,
+          reasoningOutputTokens: 4,
+        },
+        {
+          totalTokens: 105,
+          inputTokens: 100,
+          cachedInputTokens: 0,
+          cacheWriteInputTokens: 0,
+          outputTokens: 5,
+          reasoningOutputTokens: 1,
+        },
+      ],
+      usageTotals: [9000, 9105],
+    })
+    const chunks = await collectAdapterChunks(adapter.stream(createAdapterRequest()))
+
+    expect(chunks).toContainEqual({
+      type: 'usage',
+      usage: {
+        inputTokens: 180,
+        outputTokens: 15,
+        totalTokens: 315,
+        cacheReadTokens: 100,
+        cacheWriteTokens: 20,
+        reasoningTokens: 5,
+      },
+    })
+  })
+
+  it('omits an aggregate total that does not match the mapped usage', async () => {
+    const { adapter } = await adapterFor(['success'], {
+      usageDeltas: [
+        {
+          totalTokens: 999,
+          inputTokens: 200,
+          cachedInputTokens: 0,
+          cacheWriteInputTokens: 0,
+          outputTokens: 10,
+          reasoningOutputTokens: 0,
+        },
+      ],
+    })
+    const chunks = await collectAdapterChunks(adapter.stream(createAdapterRequest()))
+
+    expect(chunks).toContainEqual({
+      type: 'usage',
+      usage: {
+        inputTokens: 200,
+        outputTokens: 10,
+        cacheReadTokens: 0,
+        cacheWriteTokens: 0,
+        reasoningTokens: 0,
       },
     })
   })
@@ -1696,6 +1890,14 @@ describe('codex-cli LLM adapter stream', () => {
     const chunks = await collectAdapterChunks(adapter.stream(createAdapterRequest()))
     const finish = finishOf(chunks)
 
+    expect(chunks.map((chunk) => (chunk as { type: string }).type)).toEqual([
+      'block-start',
+      'text-delta',
+      'block-end',
+      'usage',
+      'finish',
+    ])
+    expect(chunks).toContainEqual({ type: 'text-delta', index: 0, text: 'partial answer' })
     expect(finish.reason).toMatchObject({ kind: 'aborted', failure: { code: 'ABORTED' } })
     const failure = (finish.reason as { failure: { message: string } }).failure
     expect(failure.message).toContain('interrupted')
@@ -1713,6 +1915,22 @@ describe('codex-cli LLM adapter stream', () => {
     const failure = (finish.reason as { failure: { message: string } }).failure
     expect(failure.message).toContain('stage: turn')
     expect(failure.message).toContain('Codex is not authenticated')
+    expect(chunks).toContainEqual({ type: 'text-delta', index: 0, text: 'partial answer' })
+  })
+
+  it('maps codex unauthorized to INVALID_CREDENTIAL with the login remedy', async () => {
+    const { adapter } = await adapterFor(['unauthorized'])
+    const chunks = await collectAdapterChunks(adapter.stream(createAdapterRequest()))
+    const finish = finishOf(chunks)
+
+    expect(finish.reason).toMatchObject({
+      kind: 'error',
+      failure: { code: 'INVALID_CREDENTIAL' },
+    })
+    const failure = (finish.reason as { failure: { message: string } }).failure
+    expect(failure.message).toContain('stage: turn')
+    expect(failure.message).toContain('Codex is not authenticated')
+    expect(failure.message).not.toContain('HTTP status')
   })
 
   it('starts exactly one app-server and no retry turn for a failed turn', async () => {
@@ -1752,6 +1970,39 @@ describe('codex-cli LLM adapter stream', () => {
     expect(failure.message).toContain('stage: process')
   })
 
+  it('turns an active-turn stderr read error into a terminal error finish', async () => {
+    const { adapter, spawn } = await adapterFor(['active'])
+    const chunksPromise = collectAdapterChunks(adapter.stream(createAdapterRequest()))
+    await waitFor(() => spawn.appServers.length === 1, 'the app-server spawn')
+    const appServer = spawn.appServers[0]
+    if (appServer === undefined) throw new Error('app-server missing')
+    await appServer.turnActive
+    appServer.handle.stderr.emit('error', new Error('EIO canary'))
+    const chunks = await chunksPromise
+    const finish = finishOf(chunks)
+
+    expect(finish.reason).toMatchObject({ kind: 'error', failure: { code: 'UNKNOWN' } })
+    const failure = (finish.reason as { failure: { message: string } }).failure
+    expect(failure.message).toContain('stage: process')
+    expect(failure.message).toContain('category: transport')
+    expect(failure.message).not.toContain('EIO canary')
+    expect(appServer.terminated()).toBe(true)
+  })
+
+  it('publishes a teardown failure instead of a stop finish', async () => {
+    const { adapter, spawn } = await adapterFor(['success'], {
+      waitForExitError: 'waitForExit could not confirm quiescence',
+    })
+    const chunks = await collectAdapterChunks(adapter.stream(createAdapterRequest()))
+    const finish = finishOf(chunks)
+
+    expect(finish.reason).toMatchObject({ kind: 'error', failure: { code: 'UNKNOWN' } })
+    const failure = (finish.reason as { failure: { message: string } }).failure
+    expect(failure.message).toContain('stage: teardown')
+    expect(failure.message).not.toContain('waitForExit could not confirm')
+    expect(spawn.appServers[0]?.terminated()).toBe(true)
+  })
+
   it('maps a protocol failure to an error finish', async () => {
     const { adapter } = await adapterFor(['mismatch'])
     const chunks = await collectAdapterChunks(adapter.stream(createAdapterRequest()))
@@ -1789,6 +2040,40 @@ describe('codex-cli LLM adapter stream', () => {
     expect(failure.message).toContain('is not an executable file')
     expect(failure.message).toContain('codex_subagent_status')
     expect(spawn.argv.some((argv) => argv.includes('app-server'))).toBe(false)
+  })
+
+  it('never forwards child stderr or version-probe output into host diagnostics', async () => {
+    stderrWrites.length = 0
+    const token = 'synthetic-canary-token-4f8a2c1d9e7b6a50'
+    const { adapter } = await adapterFor(['success'], { stderrText: token })
+    const chunks = await collectAdapterChunks(adapter.stream(createAdapterRequest()))
+    expect(finishOf(chunks).reason).toEqual({ kind: 'stop' })
+    expect(stderrWrites.join('')).not.toContain(token)
+
+    const plugin = await loadPlugin()
+    const directory = temporaryDirectory()
+    const executable = writeExecutable(directory, 'codex.exe')
+    const failedProbe = createSpawn({ versionExit: 1, versionStderr: token })
+    const failed = await plugin
+      .resolveCodexCli({ codexPath: executable, cwd: directory, spawn: failedProbe.spawn })
+      .then(
+        () => undefined,
+        (error: unknown) => error,
+      )
+    expect(failed).toBeInstanceOf(Error)
+    expect(String(failed)).not.toContain(token)
+    expect(String(failed)).toContain('failed `--version`')
+
+    const noisyProbe = createSpawn({ versionText: token })
+    const noisy = await plugin
+      .resolveCodexCli({ codexPath: executable, cwd: directory, spawn: noisyProbe.spawn })
+      .then(
+        () => undefined,
+        (error: unknown) => error,
+      )
+    expect(noisy).toBeInstanceOf(Error)
+    expect(String(noisy)).not.toContain(token)
+    expect(String(noisy)).toContain('did not report a version')
   })
 
   it('starts a persistent thread with the fixed read-only sandbox and approval parameters', async () => {
@@ -2396,6 +2681,38 @@ describe('app-server execution', () => {
       config: { model_reasoning_effort: 'xhigh' },
     })
     await run.dispose()
+  })
+
+  it('records projected transcript text only for the adapter wire', async () => {
+    const plugin = await loadPlugin()
+    const signal = new AbortController().signal
+    const reviewTurn = async (recordTranscript: boolean): Promise<string> => {
+      const server = createAppServer('success', { items: SCRIPTED_TURN_ITEMS })
+      const wire = new plugin.CodexAppServerWire(
+        server.handle.stdout,
+        server.handle.stdin,
+        'approve-for-me',
+        undefined,
+        'read-only',
+        undefined,
+        recordTranscript,
+      )
+      wire.start()
+      try {
+        await wire.initialize(signal)
+        await wire.startThread(temporaryDirectory(), signal)
+        await wire.runTurn(['Review.'], signal)
+        return wire.collectTranscript()
+      } finally {
+        wire.close()
+        server.handle.terminate()
+      }
+    }
+
+    // The external providers create the default wire and never read a transcript.
+    expect(await reviewTurn(false)).toBe('')
+    // The codex-cli adapter opts in and projects commands, files, reasoning, and the answer.
+    expect(await reviewTurn(true)).toBe(SCRIPTED_TRANSCRIPT)
   })
 
   it('reuses the persisted review thread for the same key', async () => {
@@ -3052,7 +3369,17 @@ describe('codex_subagent tool', () => {
 
   it('starts a native spawn child on the codex-cli route with the default sentinel', async () => {
     const { tool, activations } = await subagentTool()
-    const agent = { id: 'session-1' }
+    // A parent on another route with its own effort must not leak into the child:
+    // the host clears inherited effort when the requested route changes.
+    const agent = {
+      id: 'session-1',
+      options: { provider: 'local-test', model: 'fake', reasoningEffort: 'max' },
+      session: {
+        requestHeader: () => ({
+          config: { provider: 'local-test', model: 'fake', reasoningEffort: 'max' },
+        }),
+      },
+    }
     const signal = new AbortController().signal
 
     const result = await tool.execute(
@@ -3080,6 +3407,7 @@ describe('codex_subagent tool', () => {
       provider: 'codex-cli',
       model: 'codex-default',
     })
+    expect(activations[0]?.agentOptions).not.toHaveProperty('reasoningEffort')
   })
 
   it('passes the configured row model and effort on the codex-cli route', async () => {
@@ -3205,6 +3533,12 @@ describe('package provenance and bundled Codex', () => {
     expect(locale.meta?.description).toMatch(/native local child/iu)
     expect(locale.meta?.description).toMatch(/codex-cli/u)
     expect(locale.meta?.description).toMatch(/text transcript/u)
+    expect(locale.meta?.description).toMatch(/no row model/iu)
+    expect(locale.meta?.description).toMatch(/codex-default/u)
+    expect(locale.meta?.description).toMatch(/user's Codex configuration/u)
+    expect(locale.meta?.description).toMatch(/read-only Codex sandbox/u)
+    expect(locale.meta?.description).toMatch(/codex-subagent-write/u)
+    expect(locale.meta?.description).toMatch(/isolated worktree/u)
     expect(statSync(join(packageDir, 'icon.svg')).size).toBeGreaterThan(100)
   })
 })
