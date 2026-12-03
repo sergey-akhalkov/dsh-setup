@@ -11020,9 +11020,25 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
               // run leaves the current obligation uncovered; a run with neither
               // digest keeps the liveness fallback.
               // The shared-thread lookup deliberately ignores the rule; coverage
-              // must not: the live run has to be this definition's own attempt.
+              // must not: the live run has to be this definition's own attempt or
+              // one that writes the same shared record store.
               const liveOwnsDefinition =
-                liveUnit === undefined || liveUnit.definition.id === definition.id
+                liveUnit === undefined ||
+                (() => {
+                  if (liveUnit.definition.id === definition.id) return true
+                  const liveDefinition = definitions.find(
+                    (entry) => entry.id === liveUnit.definition.id,
+                  )
+                  if (liveDefinition === undefined) return false
+                  const liveStep = liveDefinition.steps.find(
+                    (entry) => entry.executor === 'review',
+                  )
+                  if (liveStep === undefined) return false
+                  return (
+                    reviewStoreOf(liveDefinition, liveStep) ===
+                    reviewStoreOf(definition, settledStep)
+                  )
+                })()
               const liveDigest =
                 liveUnit === undefined ? undefined : reviewScheduler?.digestFor(liveUnit.id)
               const liveScopeDigest =
