@@ -134,6 +134,15 @@ describe('Telegram assistant formatting', () => {
     )
   })
 
+  it('measures the configured budget in code points with a separate UTF-16 ceiling', () => {
+    expect(splitPlainText('😀😀', 1)).toEqual(['😀', '😀'])
+    expect(splitPlainText('😀😀😀', 2)).toEqual(['😀😀', '😀'])
+    expect(splitPlainText('😀'.repeat(2049), 4096).map((part) => part.length)).toEqual([4096, 2])
+    expect(splitFormattedHtml('😀'.repeat(2049), 4096).map((part) => part.length)).toEqual([
+      4096, 2,
+    ])
+  })
+
   it('resolves heading emphasis before wrapping it in bold', () => {
     expect(formatTelegramHtml('# **alpha')).toBe('<b>**alpha</b>')
     expect(formatTelegramHtml('# **alpha\nbeta**')).toBe('<b>**alpha</b>\nbeta**')

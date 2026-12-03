@@ -111,5 +111,5 @@ state field, so no shared contract is serialized before the lane starts.
 - [ ] 13.4 Carry the suspension epoch into multipart delivery and recheck it before every part/retry; test a gate close and reopen during the held second slot sends only the first part.
 - [x] 13.5 Never issue a whitespace-only part: consume separators at a boundary without a send; test plain and formatted full-part-then-blank-line inputs.
 - [x] 13.6 Resolve emphasis within the heading line before wrapping it in bold, preventing crossed tags; test an unmatched opener in a heading and a matching marker on the next line.
-- [ ] 13.7 Define the configured budget in Unicode code points and the 4096 limit as a separate UTF-16 transport ceiling; test emoji at caps 1, 2, and the ceiling.
+- [x] 13.7 Define the configured budget in Unicode code points and the 4096 limit as a separate UTF-16 transport ceiling; test emoji at caps 1, 2, and the ceiling.
 - [ ] 13.8 Run the Telegram suite, typecheck/build/gen:check, and fresh task/spec reviews for this section before the archive gate.

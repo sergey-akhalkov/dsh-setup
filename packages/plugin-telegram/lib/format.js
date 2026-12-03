@@ -411,7 +411,7 @@ function tokenizeHtml(html) {
         if (code === undefined)
             break;
         const text = String.fromCodePoint(code);
-        tokens.push({ text, visible: text.length, newline: text === '\n' });
+        tokens.push({ text, visible: 1, newline: text === '\n' });
         index += text.length;
     }
     return tokens;
@@ -456,18 +456,21 @@ function renderHtmlPart(tokens, start, end, openAtStart, openAtEnd) {
 export function splitFormattedHtml(html, maxChars) {
     if (maxChars <= 0)
         return [];
-    const budget = Math.min(maxChars, TELEGRAM_TEXT_LIMIT);
+    // The configured budget counts Unicode code points; 4096 UTF-16 units stays a
+    // separate transport ceiling on every rendered part.
+    const budget = maxChars;
     const tokens = tokenizeHtml(html);
     let total = 0;
     for (const token of tokens)
         total += token.visible;
-    if (total <= budget)
+    if (total <= budget && html.length <= TELEGRAM_TEXT_LIMIT)
         return [html];
     const parts = [];
     let start = 0;
     let openAtStart = [];
     while (start < tokens.length) {
         let visible = 0;
+        let units = 0;
         let index = start;
         let fitEnd = start;
         let fitOpen = [...openAtStart];
@@ -478,10 +481,14 @@ export function splitFormattedHtml(html, maxChars) {
             const token = tokens[index];
             if (token === undefined)
                 break;
-            // Always consume the first visible token, even when it alone exceeds a tiny budget.
-            if (visible > 0 && token.visible > 0 && visible + token.visible > budget)
+            // Always consume the first token, even when it alone exceeds a tiny budget.
+            if (visible > 0 &&
+                token.visible > 0 &&
+                (visible + token.visible > budget || units + token.text.length > TELEGRAM_TEXT_LIMIT)) {
                 break;
+            }
             visible += token.visible;
+            units += token.text.length;
             updateOpenTags(open, token);
             index += 1;
             fitEnd = index;
@@ -520,14 +527,17 @@ export function splitFormattedHtml(html, maxChars) {
 export function splitPlainText(text, maxChars) {
     if (maxChars <= 0)
         return [];
-    const budget = Math.min(maxChars, TELEGRAM_TEXT_LIMIT);
-    if (text.length <= budget)
+    // The configured budget counts code points; 4096 UTF-16 units is the separate
+    // transport ceiling on each part.
+    const budget = maxChars;
+    if ([...text].length <= budget && text.length <= TELEGRAM_TEXT_LIMIT)
         return [text];
     const parts = [];
     let start = 0;
     while (start < text.length) {
         let index = start;
         let width = 0;
+        let units = 0;
         let paragraph = -1;
         let line = -1;
         while (index < text.length) {
@@ -536,9 +546,10 @@ export function splitPlainText(text, maxChars) {
                 break;
             const char = String.fromCodePoint(code);
             // Always consume the first code point, even when it alone exceeds a tiny budget.
-            if (width > 0 && width + char.length > budget)
+            if (width > 0 && (width + 1 > budget || units + char.length > TELEGRAM_TEXT_LIMIT))
                 break;
-            width += char.length;
+            width += 1;
+            units += char.length;
             index += char.length;
             if (char === '\n') {
                 line = index;
