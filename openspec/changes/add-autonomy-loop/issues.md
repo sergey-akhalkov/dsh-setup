@@ -129,3 +129,5 @@ Progress note: the Telegram section-13 work advanced (13.5-13.7 committed); this
 Close note: the spec round is restarted on the current tree; the backlog and lane evidence are unchanged.
 
 Lane note: a second tagged section-5 lane runs the gate on the current tree; its evidence supplements the clean-tree run already recorded.
+
+Round note: the parent rate-limit requirement and the assistant-stream plan now agree on ordered parts; the parked backlog is unchanged.
