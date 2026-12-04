@@ -214,6 +214,17 @@ describe('always-on contract budget', () => {
     expect(claims).toContain('tools and records remain')
   })
 
+  it('requires the run the user runs and a machine left as it was found', () => {
+    const claims = (contract.split('## Claims are evidence or they are nothing')[1] ?? '').replace(
+      /\s+/g,
+      ' ',
+    )
+    // The reported failure: a fix announced from a log line, with the host it
+    // started still holding the port the user's next run needs.
+    expect(claims).toContain('Run what the user runs and observe it')
+    expect(claims).toContain('then leave nothing of yours running')
+  })
+
   it('carries the lane plan, bottleneck, remedy, and next action in a checkpoint', () => {
     const section = (contract.split('## Recover instead of repeating')[1] ?? '').replace(
       /\s+/g,

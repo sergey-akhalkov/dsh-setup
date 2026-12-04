@@ -101,6 +101,16 @@ own.
 The sharpest version: if the pass did not exercise the thing that was broken, nothing was verified.
 Fixing a symptom while the trigger quietly stopped firing is the most common version of this.
 
+The version that keeps recurring: a fix announced from a piece of the run, with the thing under test
+still running. A page that answered, a helper that returned success, a config that parsed, a log line
+that looked right — each is evidence, none is the run. The run is the command the user will type, in
+the conditions they will hit, with its effect observed rather than inferred.
+
+A verified fix also gives the machine back. Stop the server, the watcher, the tunnel, the container you
+started, and check: the port is free, the process is gone, the temporary state removed. Leaving one
+running is not a detail — it is how a fixed bug becomes the user's next failure report, because the
+thing you forgot still holds what their retry needs.
+
 ## Everyday use before design
 
 Before an interface is designed, someone has to say how it will be used on an ordinary day: who does

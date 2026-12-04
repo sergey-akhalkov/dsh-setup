@@ -37,8 +37,8 @@ fails when the registered section (contract plus its footer) exceeds 1,575 estim
 token is estimated as one quarter of the UTF-8 byte count. Raise the budget only as a deliberate
 decision, because it is paid on every step of every session.
 
-The three skills cost only their catalog descriptions. `working-principles` is 7,889 bytes,
-`verify-change` is 4,547 bytes, and `instruction-budget` is 2,241 bytes, and all load only when
+The three skills cost only their catalog descriptions. `working-principles` is 10,611 bytes,
+`verify-change` is 5,079 bytes, and `instruction-budget` is 2,241 bytes, and all load only when
 invoked.
 
 ## Plan before the edit

@@ -59,7 +59,7 @@ interface FakeContext {
 interface PluginModule {
   name: string
   inject: string[]
-  apply: (ctx: FakeContext) => void
+  apply: (ctx: FakeContext, config?: { alwaysOn?: boolean }) => void
   registerAnswerPage: (ctx: FakeContext, directory: string) => void
   assertVendoredBytes: (record: unknown, content: Uint8Array) => void
 }
@@ -182,10 +182,10 @@ function createFixture(options: FixtureOptions = {}): Fixture {
 }
 
 describe('answer-page plugin', () => {
-  it('exports the package identity and the only injected service', async () => {
+  it('exports the package identity and the injected services', async () => {
     const plugin = await loadPlugin()
     expect(plugin.name).toBe('@dsh-studio/plugin-answer-page')
-    expect(plugin.inject).toEqual(['skills'])
+    expect(plugin.inject).toEqual(['skills', 'systemPrompt'])
   })
 
   it('lists one catalog candidate with our proactive description and bundled rank', async () => {
@@ -207,11 +207,12 @@ describe('answer-page plugin', () => {
       rank: 600,
       resourceBase: { kind: 'directory' },
     })
-    expect(candidate?.description).toContain('Prefer it proactively')
-    expect(candidate?.description).toContain('one-line facts')
-    expect(candidate?.description).toContain('pure code answers')
+    expect(candidate?.description).toContain('Before composing a reply')
+    expect(candidate?.description).toContain('a code-change reply that is only a diff')
     expect(candidate?.description).toContain('delegated reports')
-    expect(candidate?.description).toContain('No always-on mode')
+    expect(candidate?.description).toContain('plain-text requests')
+    expect(candidate?.description).not.toContain('No always-on mode')
+    expect(candidate?.description).not.toContain('pure code answers')
     expect(candidate?.description).not.toContain('No always-on use')
     expect(candidate?.description).not.toContain('Use only when the user asks')
     expect(candidate?.description).not.toContain('Use it proactively and liberally')
@@ -223,13 +224,24 @@ describe('answer-page plugin', () => {
     )
   })
 
-  it('registers no system-prompt section and no always-on contribution', async () => {
+  it('registers one trigger section by default and none when alwaysOn is false', async () => {
     const plugin = await loadPlugin()
     const { ctx, providers, sections } = createContext()
     plugin.apply(ctx)
 
-    expect(sections).toHaveLength(0)
     expect(providers).toHaveLength(1)
+    expect(sections).toHaveLength(1)
+    expect(sections[0]).toMatchObject({
+      name: 'dsh-studio:answer-page',
+      order: 140,
+      interpolate: false,
+    })
+    expect(String((sections[0] as { text?: unknown }).text)).toContain('stop answer pages')
+
+    const optedOut = createContext()
+    plugin.apply(optedOut.ctx, { alwaysOn: false })
+    expect(optedOut.providers).toHaveLength(1)
+    expect(optedOut.sections).toHaveLength(0)
   })
 
   it('loads the vendored skill body only on get, followed by the adapter note', async () => {
@@ -264,7 +276,7 @@ describe('answer-page plugin', () => {
     expect(suffix).toContain('prefer a page when the explanation is complex enough')
     expect(suffix).toContain('even when the user did not ask for one')
     expect(suffix).toContain(
-      'Do not attach a page to every answer: render none for small talk, a one-line fact, a pure code answer, a delegated report returned to a parent agent, or a request for plain text.',
+      'Do not attach a page to every answer: render none for small talk, a one-line fact, a code-change reply that is only a diff, a delegated report returned to a parent agent, or a request for plain text.',
     )
     expect(suffix).toContain(
       'Do not enable the upstream `[answer-me-with-html always-on]` reminder',

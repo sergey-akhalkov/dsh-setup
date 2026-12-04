@@ -75,6 +75,9 @@ model's memory, is missing the rule. Answering it by promising more care is the 
   sleeping and hoping.
 - Clean up only what you started. Other processes, containers, and files on the machine may belong to
   someone else's work.
+- Cleanup is part of the run, not a courtesy: stop what you started and verify the machine is back
+  where you found it — the port free, the process gone, the temporary state removed. A server left
+  running turns your verified fix into the user's next failure report.
 - A process that exists is not a process that works, and a closed process is not a failure.
 
 ## Report the result
@@ -82,6 +85,10 @@ model's memory, is missing the rule. Answering it by promising more care is the 
 End with what a reader needs to decide: what changed, which checks actually ran with their outcomes,
 what remains unverified, what you would do next, and where the detail lives. Keep the outcome and the
 caveat in the same place — a green summary with the caveat three paragraphs later is a false report.
+
+A fix claimed from a log line, a parsed config, or a helper invocation is not a verified fix. Name the
+command the user runs, the observed result, and the state you left behind; if the run never happened,
+say that it is unverified instead of calling it fixed.
 
 Record durable decisions in the place that already owns them (a project guide, a spec, a check),
 not in a new log.

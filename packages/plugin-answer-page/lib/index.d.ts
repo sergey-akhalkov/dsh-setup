@@ -1,13 +1,14 @@
 import type { Context } from '@deepseek-ai/cordis';
 /**
  * Answer-page plugin: registers the pinned answer-me-with-html skill as one
- * on-demand catalog entry. The vendored skill directory is the resource base,
- * so the body's `${CLAUDE_SKILL_DIR}/scripts/am.mjs` resolves to the vendored
- * renderer. There is no always-on section, no tool, and no Client half.
+ * on-demand catalog entry and one short always-on trigger section. The vendored
+ * skill directory is the resource base, so the body's
+ * `${CLAUDE_SKILL_DIR}/scripts/am.mjs` resolves to the vendored renderer. There
+ * is no tool and no Client half; the section only decides when to load the skill.
  */
 /** Cordis plugin name, equal to the package name. */
 export declare const name = "@dsh-studio/plugin-answer-page";
-/** Service the registration depends on. */
+/** Services the registration depends on. */
 export declare const inject: string[];
 /** One vendored file's provenance entry. */
 export interface AnswerPageFileRecord {
@@ -28,5 +29,13 @@ export declare function assertVendoredBytes(record: AnswerPageFileRecord, conten
  * drive a fixture package without touching the shipped assets.
  */
 export declare function registerAnswerPage(ctx: Context, directory: string): void;
-/** Register the skill from the package the built module ships in. */
-export declare function apply(ctx: Context): void;
+/** Row configuration; only an explicit false hides the trigger section. */
+interface BundleConfig {
+    alwaysOn?: boolean;
+}
+/**
+ * Register the skill and, unless the row configures `alwaysOn: false`, the
+ * always-on trigger section.
+ */
+export declare function apply(ctx: Context, config?: BundleConfig): void;
+export {};

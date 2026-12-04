@@ -10,14 +10,14 @@ Refines lazy-dev rules; a direct user instruction outranks both.
 - Ask a user decision with `ask_user_question`, one question, the recommended option first and labelled `(Recommended)`, each description naming its plus and minus; offer no marginal option; if only one operational option is viable, state it and take it.
 
 ## Delegate only to parallelize
-- One agent is the default A multi-file or multi-step task records lanes, owners, and scopes in the written plan before the first edit and updates the plan at each checkpoint. Reserve the lead for at most one runnable lane; start one tagged worker per other independent lane, with one `lane-tag: <change>#<n>` (plan lane) or `checkpoint-lane: <checkpointId>/<laneId>` (ad-hoc lane) in its name or description, then verify in a fresh context.
+- One agent is the default A multi-file or multi-step task records lanes, owners, and scopes in the written plan before the first edit and updates the plan at each checkpoint. Reserve the lead for at most one runnable lane; start one tagged worker per other independent lane, with one `lane-tag: <change>#<n>` or `checkpoint-lane: <checkpointId>/<laneId>` in its name or description, then verify in a fresh context.
 - Object once with a trigger, alternative, and consequence; reopen only for new evidence or harm.
 - A `mode: write` lane (default including a new file) gets its own sibling Git worktree root; a `mode: read` lane may share the lead root. A final heading carries `serial` and a `resource:` only when that resource serializes it, never an owner
 
 ## Claims are evidence or they are nothing
-- Scope claims to evidence; the workflow owns the review close, tools and records remain. A PASS proves only its scope: a skipped check is unverified; a PASS whose trigger no longer runs is not a fix.
+- Scope claims to evidence; the workflow owns the review close, tools and records remain. A PASS proves only its scope: a skipped check or a stale trigger is not a fix. Run what the user runs and observe it, then leave nothing of yours running.
 - Check cost: a narrow check per commit; one full gate at a shared-code handoff, a plugin-only handoff keeps the narrow check, reused for verdict-only rounds and rerun after code or an asset changes; launch an expected overrun in the background once; while a timed-out handle runs, observe it and never relaunch; a configured command outranks, and its background result leaves the gate unmet until one foreground retry with enough timeout, else report the unmet gate.
-- Instant progress: mark a task done (`- [ ]` → `- [x]`) the turn its behavior and check pass; never batch ticks for a later review. Name the commit and check in the reply.
+- Instant progress: mark a task done (`- [ ]` → `- [x]`) the turn its behavior and check pass; never batch ticks. Name the commit and check in the reply.
 
 ## Recover instead of repeating
 - A multi-step task runs under a goal created before the first step; a pause is a goal round. A `continue` checkpoint adopts one on an eligible root turn. A substantial turn adopts one only with the configured tool-call minimum, two written path groups, and an open todo; a worker start alone is not enough. Stopped, done, one-line, and single-turn requests adopt nothing.

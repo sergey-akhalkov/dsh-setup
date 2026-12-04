@@ -5,18 +5,35 @@ import { join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 /**
  * Answer-page plugin: registers the pinned answer-me-with-html skill as one
- * on-demand catalog entry. The vendored skill directory is the resource base,
- * so the body's `${CLAUDE_SKILL_DIR}/scripts/am.mjs` resolves to the vendored
- * renderer. There is no always-on section, no tool, and no Client half.
+ * on-demand catalog entry and one short always-on trigger section. The vendored
+ * skill directory is the resource base, so the body's
+ * `${CLAUDE_SKILL_DIR}/scripts/am.mjs` resolves to the vendored renderer. There
+ * is no tool and no Client half; the section only decides when to load the skill.
  */
 /** Cordis plugin name, equal to the package name. */
 export const name = '@dsh-studio/plugin-answer-page';
-/** Service the registration depends on. */
-export const inject = ['skills'];
+/** Services the registration depends on. */
+export const inject = ['skills', 'systemPrompt'];
 /** Skill name advertised in the catalog and loaded on demand. */
 const SKILL_NAME = 'answer-me-with-html';
 /** Skill provider name unique inside the global skill layer. */
 const PROVIDER_NAME = 'dsh-studio-answer-page';
+/** Prompt-section name unique inside the system-prompt registry. */
+const SECTION_NAME = 'dsh-studio:answer-page';
+/** After Serena (130): the trigger is read when the reply is composed. */
+const SECTION_ORDER = 140;
+/**
+ * The decision gate, not the render recipe: paths, flags, and presentation stay
+ * in the skill body and adapter note.
+ */
+const SECTION_TEXT = [
+    'Answer pages: before composing the reply, check its shape. When the reply will explain a flow,',
+    'architecture, request path, comparison of three or more options, hierarchy, ranked findings, or a',
+    'state machine, load the answer-me-with-html skill and render one page even when the user did not ask',
+    'for one; then call `present` and keep the reply to a few lines with the page link. Keep the answer',
+    'in text for small talk, a one-line fact, a code-change reply that is only a diff, a delegated report,',
+    'or a request for plain text. Say "stop answer pages" to suspend this for the rest of the session.',
+].join('\n');
 /**
  * `BUNDLED_SKILL_RANK` from `@deepseek-ai/dsh-skill@0.2.1-rc.3`, hardcoded
  * because the plugin intentionally imports no DSH package at runtime.
@@ -27,7 +44,7 @@ const BUNDLED_SKILL_RANK = 600;
  * model to use the skill liberally; this line advertises the proactive bar
  * while keeping the simple-answer exclusions and the no-always-on boundary.
  */
-const SKILL_DESCRIPTION = 'Render an answer as one self-contained HTML page with the bundled offline renderer. Prefer it proactively, without being asked, when the explanation is complex enough that a diagram, flow, or comparison carries the answer; skip one-line facts, pure code answers, and delegated reports. No always-on mode.';
+const SKILL_DESCRIPTION = 'Render an answer as one self-contained HTML page with the bundled offline renderer. Before composing a reply, prefer a page when the explanation is a flow, architecture, comparison of three or more options, hierarchy, ranked findings, or state machine — even when the user did not ask. Skip small talk, a one-line fact, a code-change reply that is only a diff, delegated reports, and plain-text requests.';
 /** Package-relative record paths the runtime needs from the provenance lock. */
 const SKILL_RECORD = 'assets/answer-me-with-html/SKILL.md';
 const CLI_RECORD = 'assets/answer-me-with-html/scripts/am.mjs';
@@ -144,7 +161,7 @@ function skillAdapterNote(lock) {
         '',
         `DeepSeek Harness adapter: this skill is packaged from answer-me-with-html ${upstream.version} (${upstream.repository}, MIT, by QingYunA), pinned at ${upstream.tag} (${upstream.commit}). The skill's base directory is the vendored skill directory; \`am\` means \`node "<base directory>/scripts/am.mjs"\` and needs Node.js 20 or newer.`,
         '',
-        'Policy for this deployment: prefer a page when the explanation is complex enough that a diagram, comparison, hierarchy, or ranked list carries it — even when the user did not ask for one. Do not attach a page to every answer: render none for small talk, a one-line fact, a pure code answer, a delegated report returned to a parent agent, or a request for plain text. Do not enable the upstream `[answer-me-with-html always-on]` reminder.',
+        'Policy for this deployment: prefer a page when the explanation is complex enough that a diagram, comparison, hierarchy, or ranked list carries it — even when the user did not ask for one. Do not attach a page to every answer: render none for small talk, a one-line fact, a code-change reply that is only a diff, a delegated report returned to a parent agent, or a request for plain text. Do not enable the upstream `[answer-me-with-html always-on]` reminder.',
         '',
         'The render flow in the upstream body is host-generic. If the body and this adapter disagree, this adapter wins; never pass the draft through stdin and never use the default `~/.answer-me-with-html` directory.',
         '',
@@ -157,6 +174,16 @@ function skillAdapterNote(lock) {
         '',
         'After a successful render, call `present` with the absolute page path and end the reply with a Markdown link to that same path (the path as the label, angle brackets around the destination). Keep the reply to 2-3 lines and do not repeat the page content. Rerender a workspace page by reusing the same `-o` path; `--replace` is only for pages the CLI wrote into its own data directory.',
     ].join('\n');
+}
+/** Register the always-on trigger as a literal system-prompt section. */
+function registerTriggerSection(ctx) {
+    const section = {
+        name: SECTION_NAME,
+        order: SECTION_ORDER,
+        text: SECTION_TEXT,
+        interpolate: false,
+    };
+    ctx.systemPrompt.section(section);
 }
 /** Build the provider that lists one candidate and reads its body on demand. */
 function createSkillProvider(directory, lock) {
@@ -221,7 +248,12 @@ export function registerAnswerPage(ctx, directory) {
     }
     ctx.skills.registerProvider(() => createSkillProvider(packageDir, lock));
 }
-/** Register the skill from the package the built module ships in. */
-export function apply(ctx) {
+/**
+ * Register the skill and, unless the row configures `alwaysOn: false`, the
+ * always-on trigger section.
+ */
+export function apply(ctx, config = {}) {
     registerAnswerPage(ctx, packageDirectory);
+    if (config.alwaysOn !== false)
+        registerTriggerSection(ctx);
 }
