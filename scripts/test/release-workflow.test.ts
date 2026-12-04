@@ -86,7 +86,8 @@ describe('release workflow closeout', () => {
     const branch = lines.indexOf('elif [ "$TAG" = "v2.0.0" ]; then')
     const otherwise = lines.indexOf('else', branch)
     const create = lines.findIndex(
-      (line, index) => index > otherwise && line === 'gh release create "$TAG" --generate-notes --verify-tag',
+      (line, index) =>
+        index > otherwise && line === 'gh release create "$TAG" --generate-notes --verify-tag',
     )
     expect(otherwise).toBeGreaterThan(branch)
     expect(create).toBeGreaterThan(otherwise)
