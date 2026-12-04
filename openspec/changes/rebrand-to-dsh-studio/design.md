@@ -182,7 +182,8 @@ only these matches:
   `docs/workflows.md`;
 - the removed `dsh-setup-delegation-rules` row id where the migration and dogfood instructions
   keep it as an inert old-profile entry: `docs/workflows.md`, the migration and dogfood sections of
-  `docs/install.md`, `scripts/lib/dogfood.ts`, and `scripts/test/dogfood.test.ts`;
+  `docs/install.md`, `scripts/lib/dogfood.ts`, `scripts/test/dogfood.test.ts`, and the
+  `scripts/validate-composition.ts` current-row and retired-row assertions;
 - the preserved host-key path `~/.dsh-setup/workflows-host.key` in
   `packages/plugin-workflows/src/host/host-auth.ts`, its generated
   `packages/plugin-workflows/lib/host-auth.js`, the first-party vendored copy under
