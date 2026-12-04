@@ -50,5 +50,7 @@ intentional negation assertions.
 - The unmitigated full gate failed only in unrelated workflows/goal-continuity suites; the failures
   changed per run (run 1: 5; run 2: 3 different) and the isolated retry passed 286/287, with the one
   remaining failure the host-wiring disposal/resume race.
-- The documented loaded-host mitigation `pnpm check --maxWorkers=1` (docs/releasing.md:36-37) is the
-  current gate run; its result is recorded here when it settles.
+- The documented loaded-host mitigation `pnpm check --maxWorkers=1` (docs/releasing.md:36-37) passed
+  with exit 0 after the workflows disposal/resume race fix (commit `50fc0ce`).
+- The validators passed on the same tree: `validate:repo` (no problems; AGENTS.md 15,998/16,000),
+  `validate:composition`, `validate:installer`, and `openspec validate --strict`.
