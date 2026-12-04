@@ -1,6 +1,6 @@
 {
   "name": "@dsh-studio/plugin-mcp-lazy",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "description": "Lazy MCP: dormant stdio MCP servers behind two proxy tools, so a session pays no tool-schema cost for servers it never uses",
   "license": "MIT",
   "icon": "./icon.svg",

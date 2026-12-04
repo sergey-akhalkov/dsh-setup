@@ -1,6 +1,6 @@
 {
   "name": "@dsh-studio/plugin-hindsight",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "description": "Hindsight long-term memory: the official native DSH plugin with a local-only default endpoint",
   "license": "MIT",
   "icon": "./icon.svg",

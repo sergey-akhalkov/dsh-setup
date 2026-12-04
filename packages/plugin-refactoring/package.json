@@ -1,6 +1,6 @@
 {
   "name": "@dsh-studio/plugin-refactoring",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "description": "Opt-in refactoring method: a read-only audit ranks refactoring paths by evidence and ROI, the user approves one path, a four-proof test safety net precedes the first production edit, and small green steps leave an enforceable ratchet",
   "license": "MIT",
   "icon": "./icon.svg",

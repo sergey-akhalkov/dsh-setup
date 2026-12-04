@@ -1,6 +1,6 @@
 {
   "name": "@dsh-studio/plugin-observability",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "description": "Observability view: derives per-plugin signal counts from the session event logs DeepSeek Harness already records, with no second log",
   "license": "MIT",
   "icon": "./icon.svg",
