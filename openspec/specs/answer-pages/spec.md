@@ -22,7 +22,7 @@ When the user asks for a page, or an explanation is complex enough that a flow, 
 
 #### Scenario: Simple answer stays text
 
-- **WHEN** the answer is a code change, a one-line fact, a delegated report, or a request for plain text
+- **WHEN** the answer is a one-line fact, a code-change reply that is only a diff, a delegated report, or a request for plain text
 - **THEN** the agent answers in text and renders no page
 
 ### Requirement: Workspace page and presentation
@@ -79,4 +79,37 @@ The loaded skill text SHALL make this deployment's render flow authoritative ove
 #### Scenario: Always-on stays off
 
 - **WHEN** the skill text is presented
+- **THEN** it does not enable the upstream `[answer-me-with-html always-on]` reminder
+
+### Requirement: Always-on trigger section
+
+The plugin SHALL register one always-on system-prompt section named `dsh-studio:answer-page` at order 140 that, before the reply is composed, tells the agent to load the `answer-me-with-html` skill and render one page for a flow, architecture, request path, comparison of three or more options, hierarchy, ranked findings, or state machine, even when the user did not ask. A row configured `alwaysOn: false` SHALL register the skill and no section.
+
+#### Scenario: Default prompt
+
+- **WHEN** the answer-page row is active with default configuration
+- **THEN** the assembled system prompt contains the section and the skill catalog lists `answer-me-with-html`
+
+#### Scenario: Proactive page
+
+- **WHEN** the user asks a complex explanation without asking for a page
+- **THEN** the agent renders one page and returns a short reply that links it
+
+#### Scenario: Configuration opt-out
+
+- **WHEN** the row is configured with `alwaysOn: false`
+- **THEN** the prompt contains no section and the skill remains cataloged and loadable
+
+### Requirement: Section suspension and upstream boundary
+
+The section SHALL state that "stop answer pages" suspends it for the rest of the session and MUST NOT enable the upstream `[answer-me-with-html always-on]` reminder.
+
+#### Scenario: Suspension
+
+- **WHEN** the user says "stop answer pages"
+- **THEN** the agent stops using the section for the rest of the session
+
+#### Scenario: Upstream reminder stays off
+
+- **WHEN** the section text is present in the prompt
 - **THEN** it does not enable the upstream `[answer-me-with-html always-on]` reminder
