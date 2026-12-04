@@ -63,5 +63,6 @@ describe('always-on answer-page trigger budget', () => {
     expect(section.text).toContain('a request for plain text')
     expect(section.text).toContain('stop answer pages')
     expect(section.text).not.toContain('every answer')
+    expect(section.text).not.toContain('[answer-me-with-html always-on]')
   })
 })

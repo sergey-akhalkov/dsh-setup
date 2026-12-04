@@ -5370,6 +5370,13 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
       try {
         // A new agent generation makes the session live again.
         endedSessionIds.delete(String(agent.session.id))
+        // A recreated agent may resume the session's interrupted runs: drop the
+        // disposal's run-level fences with the session fence.
+        for (const [runId, ownerSession] of knownRunsById) {
+          if (ownerSession !== String(agent.session.id)) continue
+          endedRunIds.delete(runId)
+          disposalFenced.delete(runId)
+        }
         bindLifecycle(agent)
         observeSession(agent.session)
       } catch {
@@ -5851,6 +5858,141 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
   /** Persist an advance unless the run's snapshot, session or state moved. */
   /** A bounded snapshot-fallback cause per run id, kept until the step settles. */
   const fallbackReasons = new Map<string, string>()
+  const persistRunLocked = async (
+    workspace: string,
+    run: WorkflowRun,
+    auth: HostAuth,
+    generation?: number,
+    capturedSessionGeneration?: number,
+    expectedUpdatedAt?: number,
+    cancelled?: () => boolean,
+    resuming?: boolean,
+  ): Promise<WorkflowRun> => {
+    const current = await readAuthenticatedRun(workspace, run.id, auth)
+    if (current === undefined) return run
+    // The stop may have landed while this read was pending: never write then.
+    if (cancelled?.() === true) return current
+    const sessionStale = (): boolean =>
+      capturedSessionGeneration !== undefined &&
+      capturedSessionGeneration !== sessionGeneration(run.session)
+    const ended = (): boolean =>
+      endedRunIds.has(run.id) || endedSessionIds.has(run.session) || disposalFenced.has(run.id)
+    const interruptedFrom = (): WorkflowRun =>
+      interruptEndedRun(current, true, journal.time()) ?? current
+    // A disposal already fenced the session: persist the interrupted state,
+    // keeping the prior durable pending steps so resume works.
+    if (ended()) {
+      const replacement = interruptedFrom()
+      if (replacement !== current) await writeCommit(workspace, replacement, auth, cancelled)
+      return replacement
+    }
+    // A completed-soft run is terminal without its review: a late reviewer
+    // publication must never restore its open step or drop the violation.
+    if (!runReplaceable(current, run)) return current
+    // A resume replaced this snapshot's lifecycle; its stale advance must not
+    // touch the resumed state.
+    if (generation !== undefined && generation !== runGeneration(run.id)) return current
+    // A newer session generation means this advance came from an older agent
+    // lifetime; reject it. A real disposal is caught by `ended()` above (or by
+    // the post-write fence below), so a re-created session never interrupts a
+    // resumed run.
+    if (sessionStale()) return current
+    if (
+      (expectedUpdatedAt !== undefined && current.updatedAt !== expectedUpdatedAt) ||
+      current.status === 'cancelled' ||
+      // A resume's own interrupted->running transition is its intent; the
+      // disposal and session fences above still protect it.
+      (current.status === 'interrupted' &&
+        run.status !== 'interrupted' &&
+        run.status !== 'completed' &&
+        run.status !== 'cancelled' &&
+        resuming !== true)
+    ) {
+      // The stored state is newer; the stale advance must not be written.
+      return current
+    }
+    // An advance built before the review admission must not lose the retry
+    // attempt facts a concurrent admission already stamped on the stored
+    // step. Take the higher count and keep the stored failure class only
+    // while it is still the newer fact; a successful settlement clears it.
+    const reviewStepIds = new Set(
+      (
+        definitionsByWorkspace.get(workspace)?.find((entry) => entry.id === run.definition.id)
+          ?.steps ?? []
+      )
+        .filter((entry) => entry.executor === 'review')
+        .map((entry) => entry.id),
+    )
+    const withAttempts = (): WorkflowRun => {
+      const storedSteps = new Map(current.steps.map((step) => [step.id, step]))
+      const fallback = fallbackReasons.get(run.id)
+      const source =
+        fallback === undefined
+          ? run
+          : {
+              ...run,
+              steps: run.steps.map((step) =>
+                reviewStepIds.has(step.id) && step.fallbackReason === undefined
+                  ? { ...step, fallbackReason: fallback.slice(0, 200) }
+                  : step,
+              ),
+            }
+      let changed = source !== run
+      // The queue's live facts cover the window before its write lands: this
+      // lifecycle snapshot may otherwise predate the retry stamp entirely.
+      const live = reviewScheduler.attemptFacts(run.id)
+      const steps = source.steps.map((step) => {
+        // Only a review step carries retry facts across a stale lifecycle
+        // write; a non-review step keeps the gate's own counts and resets.
+        if (!reviewStepIds.has(step.id)) return step
+        const stored = storedSteps.get(step.id)
+        if (stored?.attempts === undefined && live.attempts === undefined) return step
+        const incoming = step.attempts
+        const base = Math.max(stored?.attempts ?? 0, live.attempts ?? 0)
+        const attempts =
+          incoming === undefined ? base : incoming === 0 ? 0 : Math.max(incoming, base)
+        const settled = step.state === 'done' || step.state === 'cancelled'
+        // A failed attempt keeps its class visible while the unit is still due;
+        // a successful settlement must never inherit an old retry class.
+        const retryClass = stored?.failureClass ?? live.failureClass
+        const failureClass = !settled && step.failureClass === undefined ? retryClass : undefined
+        // A settlement write built from an earlier snapshot must not drop the
+        // fallback cause the live step already carries.
+        const fallbackReason =
+          stored?.fallbackReason !== undefined && step.fallbackReason === undefined
+            ? stored.fallbackReason
+            : undefined
+        if (
+          attempts === step.attempts &&
+          failureClass === undefined &&
+          fallbackReason === undefined
+        ) {
+          return step
+        }
+        changed = true
+        return {
+          ...step,
+          attempts,
+          ...(failureClass === undefined ? {} : { failureClass }),
+          ...(fallbackReason === undefined ? {} : { fallbackReason }),
+        }
+      })
+      return changed ? { ...source, steps } : source
+    }
+    const merged = withAttempts()
+    if (merged !== current) await writeCommit(workspace, merged, auth, cancelled)
+    // The cause is durably on the step now; drop the pending copy.
+    if (merged !== current && fallbackReasons.has(run.id)) fallbackReasons.delete(run.id)
+    // A disposal can fence the session during the write; the lock serializes
+    // the writers, but the fence and the session generation are set
+    // synchronously, so re-check both after the write.
+    if (ended() || sessionStale()) {
+      const replacement = interruptedFrom()
+      if (replacement !== merged) await writeCommit(workspace, replacement, auth, cancelled)
+      return replacement
+    }
+    return merged
+  }
   const persistRun = async (
     workspace: string,
     run: WorkflowRun,
@@ -5860,129 +6002,67 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
     expectedUpdatedAt?: number,
     cancelled?: () => boolean,
   ): Promise<WorkflowRun> =>
-    withRunLock(run.id, async () => {
-      const current = await readAuthenticatedRun(workspace, run.id, auth)
-      if (current === undefined) return run
-      // The stop may have landed while this read was pending: never write then.
-      if (cancelled?.() === true) return current
-      const sessionStale = (): boolean =>
-        capturedSessionGeneration !== undefined &&
-        capturedSessionGeneration !== sessionGeneration(run.session)
-      const ended = (): boolean =>
-        endedRunIds.has(run.id) || endedSessionIds.has(run.session) || disposalFenced.has(run.id)
-      const interruptedFrom = (): WorkflowRun =>
-        interruptEndedRun(current, true, journal.time()) ?? current
-      // A disposal already fenced the session: persist the interrupted state,
-      // keeping the prior durable pending steps so resume works.
-      if (ended()) {
-        const replacement = interruptedFrom()
-        if (replacement !== current) await writeCommit(workspace, replacement, auth, cancelled)
-        return replacement
-      }
-      // A completed-soft run is terminal without its review: a late reviewer
-      // publication must never restore its open step or drop the violation.
-      if (!runReplaceable(current, run)) return current
-      // A resume replaced this snapshot's lifecycle; its stale advance must not
-      // touch the resumed state.
-      if (generation !== undefined && generation !== runGeneration(run.id)) return current
-      // A newer session generation means this advance came from an older agent
-      // lifetime; reject it. A real disposal is caught by `ended()` above (or by
-      // the post-write fence below), so a re-created session never interrupts a
-      // resumed run.
-      if (sessionStale()) return current
-      if (
-        (expectedUpdatedAt !== undefined && current.updatedAt !== expectedUpdatedAt) ||
-        current.status === 'cancelled' ||
-        (current.status === 'interrupted' &&
-          run.status !== 'interrupted' &&
-          run.status !== 'completed' &&
-          run.status !== 'cancelled')
-      ) {
-        // The stored state is newer; the stale advance must not be written.
-        return current
-      }
-      // An advance built before the review admission must not lose the retry
-      // attempt facts a concurrent admission already stamped on the stored
-      // step. Take the higher count and keep the stored failure class only
-      // while it is still the newer fact; a successful settlement clears it.
-      const reviewStepIds = new Set(
-        (
-          definitionsByWorkspace.get(workspace)?.find((entry) => entry.id === run.definition.id)
-            ?.steps ?? []
-        )
-          .filter((entry) => entry.executor === 'review')
-          .map((entry) => entry.id),
-      )
-      const withAttempts = (): WorkflowRun => {
-        const storedSteps = new Map(current.steps.map((step) => [step.id, step]))
-        const fallback = fallbackReasons.get(run.id)
-        const source =
-          fallback === undefined
-            ? run
-            : {
-                ...run,
-                steps: run.steps.map((step) =>
-                  reviewStepIds.has(step.id) && step.fallbackReason === undefined
-                    ? { ...step, fallbackReason: fallback.slice(0, 200) }
-                    : step,
-                ),
-              }
-        let changed = source !== run
-        // The queue's live facts cover the window before its write lands: this
-        // lifecycle snapshot may otherwise predate the retry stamp entirely.
-        const live = reviewScheduler.attemptFacts(run.id)
-        const steps = source.steps.map((step) => {
-          // Only a review step carries retry facts across a stale lifecycle
-          // write; a non-review step keeps the gate's own counts and resets.
-          if (!reviewStepIds.has(step.id)) return step
-          const stored = storedSteps.get(step.id)
-          if (stored?.attempts === undefined && live.attempts === undefined) return step
-          const incoming = step.attempts
-          const base = Math.max(stored?.attempts ?? 0, live.attempts ?? 0)
-          const attempts =
-            incoming === undefined ? base : incoming === 0 ? 0 : Math.max(incoming, base)
-          const settled = step.state === 'done' || step.state === 'cancelled'
-          // A failed attempt keeps its class visible while the unit is still due;
-          // a successful settlement must never inherit an old retry class.
-          const retryClass = stored?.failureClass ?? live.failureClass
-          const failureClass = !settled && step.failureClass === undefined ? retryClass : undefined
-          // A settlement write built from an earlier snapshot must not drop the
-          // fallback cause the live step already carries.
-          const fallbackReason =
-            stored?.fallbackReason !== undefined && step.fallbackReason === undefined
-              ? stored.fallbackReason
-              : undefined
-          if (
-            attempts === step.attempts &&
-            failureClass === undefined &&
-            fallbackReason === undefined
-          ) {
-            return step
-          }
-          changed = true
-          return {
-            ...step,
-            attempts,
-            ...(failureClass === undefined ? {} : { failureClass }),
-            ...(fallbackReason === undefined ? {} : { fallbackReason }),
-          }
-        })
-        return changed ? { ...source, steps } : source
-      }
-      const merged = withAttempts()
-      if (merged !== current) await writeCommit(workspace, merged, auth, cancelled)
-      // The cause is durably on the step now; drop the pending copy.
-      if (merged !== current && fallbackReasons.has(run.id)) fallbackReasons.delete(run.id)
-      // A disposal can fence the session during the write; the lock serializes
-      // the writers, but the fence and the session generation are set
-      // synchronously, so re-check both after the write.
-      if (ended() || sessionStale()) {
-        const replacement = interruptedFrom()
-        if (replacement !== merged) await writeCommit(workspace, replacement, auth, cancelled)
-        return replacement
-      }
-      return merged
-    })
+    withRunLock(run.id, () =>
+      persistRunLocked(
+        workspace,
+        run,
+        auth,
+        generation,
+        capturedSessionGeneration,
+        expectedUpdatedAt,
+        cancelled,
+      ),
+    )
+  /**
+   * Commit one resume inside the caller's per-run lock. A disposal that lands
+   * while the write is pending keeps its interrupted state instead of the
+   * resumed running one.
+   */
+  const commitResume = async (
+    workspace: string,
+    resumed: { readonly run: WorkflowRun; readonly stepId: string },
+    prior: WorkflowRun | undefined,
+    sessionId: string,
+    auth: HostAuth,
+    entryGeneration: number,
+  ): Promise<{ readonly run: WorkflowRun; readonly stepId: string } | undefined> => {
+    const runId = resumed.run.id
+    // A recreated agent clears the session fence; a run-level fence from the
+    // same disposal is stale once that session is live again.
+    if (!endedSessionIds.has(sessionId)) {
+      endedRunIds.delete(runId)
+      disposalFenced.delete(runId)
+    }
+    // The resuming flag below accepts the intended interrupted->running
+    // transition; the disposal, session, generation, and freshness fences still
+    // reject a concurrent disposal.
+    const persisted = await persistRunLocked(
+      workspace,
+      resumed.run,
+      auth,
+      runGeneration(runId),
+      sessionGeneration(sessionId),
+      prior?.updatedAt,
+      undefined,
+      true,
+    )
+    if (persisted.status !== 'running' || persisted.updatedAt !== resumed.run.updatedAt) {
+      bumpRunGeneration(runId)
+      return undefined
+    }
+    if (entryGeneration !== sessionGeneration(sessionId)) {
+      const replacement =
+        prior === undefined ? undefined : (interruptEndedRun(prior, true, journal.time()) ?? prior)
+      if (replacement !== undefined) await writeCommit(workspace, replacement, auth)
+      bumpRunGeneration(runId)
+      return undefined
+    }
+    endedRunIds.delete(runId)
+    disposalFenced.delete(runId)
+    endedSessionIds.delete(sessionId)
+    bumpRunGeneration(runId)
+    return resumed
+  }
   const settledReviewsByWorkspace = new Map<string, readonly ReviewSettledEntry[]>()
   /**
    * The durable record scan is cached briefly; a 4s poll must not re-read the
@@ -9036,7 +9116,7 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
                     },
                     resumeRun: async (runId) => {
                       const entryGeneration = sessionGenerationAtEntry
-                      const resumed = await withRunLock(runId, async () => {
+                      const committed = await withRunLock(runId, async () => {
                         try {
                           const prior = await readAuthenticatedRun(workspace, runId, auth)
                           const result = await resumeRun(
@@ -9047,35 +9127,22 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
                             sessionId,
                             false,
                           )
-                          if (entryGeneration !== sessionGeneration(sessionId)) return undefined
-                          await writeCommit(workspace, result.run, auth)
-                          if (entryGeneration !== sessionGeneration(sessionId)) {
-                            // Always persist the prior interrupted state:
-                            // interruptEndedRun returns undefined for an already
-                            // interrupted run.
-                            const replacement =
-                              prior === undefined
-                                ? undefined
-                                : (interruptEndedRun(prior, true, journal.time()) ?? prior)
-                            if (replacement !== undefined) {
-                              await writeCommit(workspace, replacement, auth)
-                            }
-                            bumpRunGeneration(runId)
-                            return undefined
-                          }
-                          endedRunIds.delete(runId)
-                          disposalFenced.delete(runId)
-                          endedSessionIds.delete(sessionId)
-                          bumpRunGeneration(runId)
-                          return result
+                          return await commitResume(
+                            workspace,
+                            result,
+                            prior,
+                            sessionId,
+                            auth,
+                            entryGeneration,
+                          )
                         } catch {
                           return undefined
                         }
                       })
-                      if (resumed === undefined) {
+                      if (committed === undefined) {
                         throw new Error('the run could not be resumed; retry')
                       }
-                      return { stepId: resumed.stepId }
+                      return { stepId: committed.stepId }
                     },
                   })
                 } catch (error) {
@@ -11755,26 +11822,7 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
           try {
             const prior = await readAuthenticatedRun(workspace, runId, auth)
             const resumed = await resumeRun(workspace, runId, auth, Date.now(), sessionId, false)
-            if (entryGeneration !== sessionGeneration(sessionId)) return undefined
-            await writeCommit(workspace, resumed.run, auth)
-            // A disposal can land during the write; keep its fence and restore
-            // the prior pending steps so the run remains resumable.
-            if (entryGeneration !== sessionGeneration(sessionId)) {
-              // Always persist the prior interrupted state: interruptEndedRun
-              // returns undefined for an already interrupted run.
-              const replacement =
-                prior === undefined
-                  ? undefined
-                  : (interruptEndedRun(prior, true, journal.time()) ?? prior)
-              if (replacement !== undefined) await writeCommit(workspace, replacement, auth)
-              bumpRunGeneration(runId)
-              return undefined
-            }
-            endedRunIds.delete(runId)
-            disposalFenced.delete(runId)
-            endedSessionIds.delete(sessionId)
-            bumpRunGeneration(runId)
-            return resumed
+            return await commitResume(workspace, resumed, prior, sessionId, auth, entryGeneration)
           } catch {
             return undefined
           }
@@ -11970,9 +12018,6 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
             text?: unknown
           }) => {
             try {
-              const sessionGenerationAtEntry = sessionGeneration(
-                String(invocation.agent.session.id),
-              )
               const workspace = workspaceFor(services, invocation.agent.session)
               if (workspace === undefined) {
                 return { kind: 'error', text: 'the session workspace is unavailable' }
@@ -12072,8 +12117,8 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
                 },
                 resume: async (runId) => {
                   await recoverIfNeeded(workspace)
-                  const entryGeneration = sessionGenerationAtEntry
-                  const resumed = await withRunLock(runId, async () => {
+                  const entryGeneration = sessionGeneration(sessionId)
+                  const committed = await withRunLock(runId, async () => {
                     try {
                       const prior = await readAuthenticatedRun(workspace, runId, auth)
                       const result = await resumeRun(
@@ -12084,35 +12129,23 @@ export function apply(ctx: Context, config: WorkflowsConfig = {}): void {
                         sessionId,
                         false,
                       )
-                      if (entryGeneration !== sessionGeneration(sessionId)) return undefined
-                      await writeCommit(workspace, result.run, auth)
-                      if (entryGeneration !== sessionGeneration(sessionId)) {
-                        // Always persist the prior interrupted state:
-                        // interruptEndedRun returns undefined for an already
-                        // interrupted run.
-                        const replacement =
-                          prior === undefined
-                            ? undefined
-                            : (interruptEndedRun(prior, true, journal.time()) ?? prior)
-                        if (replacement !== undefined) {
-                          await writeCommit(workspace, replacement, auth)
-                        }
-                        bumpRunGeneration(runId)
-                        return undefined
-                      }
-                      endedRunIds.delete(runId)
-                      disposalFenced.delete(runId)
-                      endedSessionIds.delete(sessionId)
-                      bumpRunGeneration(runId)
-                      return result
+                      return await commitResume(
+                        workspace,
+                        result,
+                        prior,
+                        sessionId,
+                        auth,
+                        entryGeneration,
+                      )
                     } catch {
                       return undefined
                     }
                   })
-                  if (resumed === undefined) throw new Error('the run could not be resumed; retry')
+                  if (committed === undefined)
+                    throw new Error('the run could not be resumed; retry')
                   void refreshPromptRuns(workspace)
                   await steerPending(invocation.agent, runId)
-                  return { stepId: resumed.stepId }
+                  return { stepId: committed.stepId }
                 },
                 install: async (path) => {
                   const installed = await installDefinition(workspace, path, auth)

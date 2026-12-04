@@ -4349,6 +4349,14 @@ export function apply(ctx, config = {}) {
         try {
             // A new agent generation makes the session live again.
             endedSessionIds.delete(String(agent.session.id));
+            // A recreated agent may resume the session's interrupted runs: drop the
+            // disposal's run-level fences with the session fence.
+            for (const [runId, ownerSession] of knownRunsById) {
+                if (ownerSession !== String(agent.session.id))
+                    continue;
+                endedRunIds.delete(runId);
+                disposalFenced.delete(runId);
+            }
             bindLifecycle(agent);
             observeSession(agent.session);
         }
@@ -4778,7 +4786,7 @@ export function apply(ctx, config = {}) {
     /** Persist an advance unless the run's snapshot, session or state moved. */
     /** A bounded snapshot-fallback cause per run id, kept until the step settles. */
     const fallbackReasons = new Map();
-    const persistRun = async (workspace, run, auth, generation, capturedSessionGeneration, expectedUpdatedAt, cancelled) => withRunLock(run.id, async () => {
+    const persistRunLocked = async (workspace, run, auth, generation, capturedSessionGeneration, expectedUpdatedAt, cancelled, resuming) => {
         const current = await readAuthenticatedRun(workspace, run.id, auth);
         if (current === undefined)
             return run;
@@ -4813,10 +4821,13 @@ export function apply(ctx, config = {}) {
             return current;
         if ((expectedUpdatedAt !== undefined && current.updatedAt !== expectedUpdatedAt) ||
             current.status === 'cancelled' ||
+            // A resume's own interrupted->running transition is its intent; the
+            // disposal and session fences above still protect it.
             (current.status === 'interrupted' &&
                 run.status !== 'interrupted' &&
                 run.status !== 'completed' &&
-                run.status !== 'cancelled')) {
+                run.status !== 'cancelled' &&
+                resuming !== true)) {
             // The stored state is newer; the stale advance must not be written.
             return current;
         }
@@ -4895,7 +4906,42 @@ export function apply(ctx, config = {}) {
             return replacement;
         }
         return merged;
-    });
+    };
+    const persistRun = async (workspace, run, auth, generation, capturedSessionGeneration, expectedUpdatedAt, cancelled) => withRunLock(run.id, () => persistRunLocked(workspace, run, auth, generation, capturedSessionGeneration, expectedUpdatedAt, cancelled));
+    /**
+     * Commit one resume inside the caller's per-run lock. A disposal that lands
+     * while the write is pending keeps its interrupted state instead of the
+     * resumed running one.
+     */
+    const commitResume = async (workspace, resumed, prior, sessionId, auth, entryGeneration) => {
+        const runId = resumed.run.id;
+        // A recreated agent clears the session fence; a run-level fence from the
+        // same disposal is stale once that session is live again.
+        if (!endedSessionIds.has(sessionId)) {
+            endedRunIds.delete(runId);
+            disposalFenced.delete(runId);
+        }
+        // The resuming flag below accepts the intended interrupted->running
+        // transition; the disposal, session, generation, and freshness fences still
+        // reject a concurrent disposal.
+        const persisted = await persistRunLocked(workspace, resumed.run, auth, runGeneration(runId), sessionGeneration(sessionId), prior?.updatedAt, undefined, true);
+        if (persisted.status !== 'running' || persisted.updatedAt !== resumed.run.updatedAt) {
+            bumpRunGeneration(runId);
+            return undefined;
+        }
+        if (entryGeneration !== sessionGeneration(sessionId)) {
+            const replacement = prior === undefined ? undefined : (interruptEndedRun(prior, true, journal.time()) ?? prior);
+            if (replacement !== undefined)
+                await writeCommit(workspace, replacement, auth);
+            bumpRunGeneration(runId);
+            return undefined;
+        }
+        endedRunIds.delete(runId);
+        disposalFenced.delete(runId);
+        endedSessionIds.delete(sessionId);
+        bumpRunGeneration(runId);
+        return resumed;
+    };
     const settledReviewsByWorkspace = new Map();
     /**
      * The durable record scan is cached briefly; a 4s poll must not re-read the
@@ -7529,40 +7575,20 @@ export function apply(ctx, config = {}) {
                                     },
                                     resumeRun: async (runId) => {
                                         const entryGeneration = sessionGenerationAtEntry;
-                                        const resumed = await withRunLock(runId, async () => {
+                                        const committed = await withRunLock(runId, async () => {
                                             try {
                                                 const prior = await readAuthenticatedRun(workspace, runId, auth);
                                                 const result = await resumeRun(workspace, runId, auth, Date.now(), sessionId, false);
-                                                if (entryGeneration !== sessionGeneration(sessionId))
-                                                    return undefined;
-                                                await writeCommit(workspace, result.run, auth);
-                                                if (entryGeneration !== sessionGeneration(sessionId)) {
-                                                    // Always persist the prior interrupted state:
-                                                    // interruptEndedRun returns undefined for an already
-                                                    // interrupted run.
-                                                    const replacement = prior === undefined
-                                                        ? undefined
-                                                        : (interruptEndedRun(prior, true, journal.time()) ?? prior);
-                                                    if (replacement !== undefined) {
-                                                        await writeCommit(workspace, replacement, auth);
-                                                    }
-                                                    bumpRunGeneration(runId);
-                                                    return undefined;
-                                                }
-                                                endedRunIds.delete(runId);
-                                                disposalFenced.delete(runId);
-                                                endedSessionIds.delete(sessionId);
-                                                bumpRunGeneration(runId);
-                                                return result;
+                                                return await commitResume(workspace, result, prior, sessionId, auth, entryGeneration);
                                             }
                                             catch {
                                                 return undefined;
                                             }
                                         });
-                                        if (resumed === undefined) {
+                                        if (committed === undefined) {
                                             throw new Error('the run could not be resumed; retry');
                                         }
-                                        return { stepId: resumed.stepId };
+                                        return { stepId: committed.stepId };
                                     },
                                 });
                             }
@@ -9820,27 +9846,7 @@ export function apply(ctx, config = {}) {
                     try {
                         const prior = await readAuthenticatedRun(workspace, runId, auth);
                         const resumed = await resumeRun(workspace, runId, auth, Date.now(), sessionId, false);
-                        if (entryGeneration !== sessionGeneration(sessionId))
-                            return undefined;
-                        await writeCommit(workspace, resumed.run, auth);
-                        // A disposal can land during the write; keep its fence and restore
-                        // the prior pending steps so the run remains resumable.
-                        if (entryGeneration !== sessionGeneration(sessionId)) {
-                            // Always persist the prior interrupted state: interruptEndedRun
-                            // returns undefined for an already interrupted run.
-                            const replacement = prior === undefined
-                                ? undefined
-                                : (interruptEndedRun(prior, true, journal.time()) ?? prior);
-                            if (replacement !== undefined)
-                                await writeCommit(workspace, replacement, auth);
-                            bumpRunGeneration(runId);
-                            return undefined;
-                        }
-                        endedRunIds.delete(runId);
-                        disposalFenced.delete(runId);
-                        endedSessionIds.delete(sessionId);
-                        bumpRunGeneration(runId);
-                        return resumed;
+                        return await commitResume(workspace, resumed, prior, sessionId, auth, entryGeneration);
                     }
                     catch {
                         return undefined;
@@ -10005,7 +10011,6 @@ export function apply(ctx, config = {}) {
             },
             handler: async (invocation) => {
                 try {
-                    const sessionGenerationAtEntry = sessionGeneration(String(invocation.agent.session.id));
                     const workspace = workspaceFor(services, invocation.agent.session);
                     if (workspace === undefined) {
                         return { kind: 'error', text: 'the session workspace is unavailable' };
@@ -10093,42 +10098,22 @@ export function apply(ctx, config = {}) {
                         },
                         resume: async (runId) => {
                             await recoverIfNeeded(workspace);
-                            const entryGeneration = sessionGenerationAtEntry;
-                            const resumed = await withRunLock(runId, async () => {
+                            const entryGeneration = sessionGeneration(sessionId);
+                            const committed = await withRunLock(runId, async () => {
                                 try {
                                     const prior = await readAuthenticatedRun(workspace, runId, auth);
                                     const result = await resumeRun(workspace, runId, auth, Date.now(), sessionId, false);
-                                    if (entryGeneration !== sessionGeneration(sessionId))
-                                        return undefined;
-                                    await writeCommit(workspace, result.run, auth);
-                                    if (entryGeneration !== sessionGeneration(sessionId)) {
-                                        // Always persist the prior interrupted state:
-                                        // interruptEndedRun returns undefined for an already
-                                        // interrupted run.
-                                        const replacement = prior === undefined
-                                            ? undefined
-                                            : (interruptEndedRun(prior, true, journal.time()) ?? prior);
-                                        if (replacement !== undefined) {
-                                            await writeCommit(workspace, replacement, auth);
-                                        }
-                                        bumpRunGeneration(runId);
-                                        return undefined;
-                                    }
-                                    endedRunIds.delete(runId);
-                                    disposalFenced.delete(runId);
-                                    endedSessionIds.delete(sessionId);
-                                    bumpRunGeneration(runId);
-                                    return result;
+                                    return await commitResume(workspace, result, prior, sessionId, auth, entryGeneration);
                                 }
                                 catch {
                                     return undefined;
                                 }
                             });
-                            if (resumed === undefined)
+                            if (committed === undefined)
                                 throw new Error('the run could not be resumed; retry');
                             void refreshPromptRuns(workspace);
                             await steerPending(invocation.agent, runId);
-                            return { stepId: resumed.stepId };
+                            return { stepId: committed.stepId };
                         },
                         install: async (path) => {
                             const installed = await installDefinition(workspace, path, auth);

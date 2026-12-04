@@ -66,14 +66,14 @@ setup tree, and the docs; the lead owns every group and no independent lane exis
       `pnpm validate:composition`, `pnpm validate:installer`, and
       `openspec validate enable-answer-page-trigger --strict`; all exit 0. `pnpm check` does not run
       `gen:check`, which task 3.2 covers.
-- [ ] 4.3 Run the local live acceptance in a throwaway `DSH_HOME` or the dev host (never the live
+- [x] 4.3 Run the local live acceptance in a throwaway `DSH_HOME` or the dev host (never the live
       desktop profile): ask an unrequested complex explanation and confirm one page under
       `.tmp/answers/`, the `present` card, and a short reply link with no home/temp writes; ask a
       one-line fact and a pure diff and confirm no page; set `alwaysOn: false` and confirm no section
       while the skill still loads on request; disable the row and confirm neither; say "stop answer
       pages" and confirm the agent stops rendering. Record the observations in the change's acceptance
       notes.
-- [ ] 4.4 Review the final diff against the delta specs: every requirement and scenario has a matching
+- [x] 4.4 Review the final diff against the delta specs: every requirement and scenario has a matching
       test or an acceptance observation, and no stale policy claim remains in the touched files.
 
 ## Workflow follow-up
