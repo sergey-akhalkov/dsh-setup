@@ -180,3 +180,7 @@ current old name.
 - The uncovered README and `DETAIL.md` fixes will change the vendored tree through `pnpm gen`; the
   five installer backup-name lines and the three retired-id guards are test-only and matter only for
   the strict D10 reading.
+
+Section-2 re-review P1 follow-ups (review PASS at digest 4aa1f812, 2026-12-04; non-blocking):
+- `--refresh` should check the seed the recreated profile will use before initialization (it currently checks the existing dev patch, which the refresh discards); task 2.6 also wants a reused-profile test that puts the stale opt-out only in the dev patch and keeps Desktop clean, so the test cannot pass by checking Desktop alone.
+- The legacy-marker acceptance record should replay the packaged write-back instructions and verify the stub can record a successful comment when the marker is absent, then confirm the two-comment state when the legacy marker is present; the current test-local replay defines its own marker rule and its comment command should quote the marker and check the exit status.
