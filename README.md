@@ -4,7 +4,7 @@
 ![DeepSeek Harness 0.2.2-rc.2](https://img.shields.io/badge/DeepSeek%20Harness-0.2.2--rc.2-blue)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
-A portable setup for [DeepSeek Harness](https://www.deepseek.com/en/harness/) (DSH). Twenty-seven plugin
+A portable setup for [DeepSeek Harness](https://www.deepseek.com/en/harness/) (DSH). Twenty-eight plugin
 bundles add rules, skills, MCP access, second-model review, recovery guards, and memory to an agent
 session; `@dsh-studio/setup` mounts all of them with working defaults, and one PowerShell command
 reproduces the setup on another machine.
