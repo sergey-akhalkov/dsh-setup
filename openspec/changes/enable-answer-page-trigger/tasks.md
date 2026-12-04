@@ -62,7 +62,7 @@ setup tree, and the docs; the lead owns every group and no independent lane exis
 - [x] 4.1 Add the `.tmp/answers/` exception to the owner-file bullet in `AGENTS.md` and trim the same
       bullet; verify `pnpm validate:repo` reports `AGENTS.md` at or below 16,000 bytes and
       `pnpm exec vitest run scripts/test/instruction-budget.test.ts` passes.
-- [ ] 4.2 Run the full gate after the edits: `pnpm check`, `pnpm validate:repo`,
+- [x] 4.2 Run the full gate after the edits: `pnpm check`, `pnpm validate:repo`,
       `pnpm validate:composition`, `pnpm validate:installer`, and
       `openspec validate enable-answer-page-trigger --strict`; all exit 0. `pnpm check` does not run
       `gen:check`, which task 3.2 covers.
