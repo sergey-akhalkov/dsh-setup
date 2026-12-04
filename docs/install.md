@@ -392,8 +392,9 @@ Harness for every profile-writing step and run the installer from an external Po
    dsh plugin --profile migration-rehearsal remove @dsh-setup/plugin-<name>
    ```
 
-   Repeat the second command for every legacy plugin the refusal named, and remove any
-   already-selected standalone `@dsh-studio/plugin-*` as step 4 describes. For the full setup, run
+   Repeat the second command for every legacy plugin the refusal named. When rehearsing the full
+   setup, also remove any already-selected standalone `@dsh-studio/plugin-*` counterpart:
+   `dsh plugin --profile migration-rehearsal remove @dsh-studio/plugin-<name>`. For the full setup, run
    `& $installer -DshHome $rehearsal -Profile migration-rehearsal -NoHindsight -NoDesktopShortcut -NoStopApp -NoRestart`.
    For a standalone choice, add only the matching `@dsh-studio/plugin-*` bundles to that profile
    instead, for example
@@ -562,9 +563,11 @@ Substitute one pair per legacy plugin the restored selection contains.
 
 The full-setup command's commit is the `v1.1.0` release, the last `@dsh-setup/setup`; its own
 `enginesDsh` range still applies. The current installer refuses a legacy source by design, so the
-direct `dsh plugin add` is the rollback path. If the commit is not reachable from the renamed
-repository, keep your own clone of the last 1.x commit and add the matching `packages/setup` or
-`packages/plugin-<name>` directory through the same `dsh plugin add` command. The old market index is
+direct `dsh plugin add` is the rollback path. If a commit is not reachable from the renamed
+repository, keep your own clone and check out that package's saved commit, then add its original
+package directory through the same `dsh plugin add` command: for the full setup the `v1.1.0` commit is
+the fallback, while a standalone plugin uses its own saved commit because a retired plugin such as
+`@dsh-setup/plugin-delegation-rules` is absent from the `v1.1.0` tree. The old market index is
 not a rollback source; the pinned commit is the recovery.
 
 Rehearse the rollback on the `migration-rehearsal` copy from step 3 before touching the live profile:
