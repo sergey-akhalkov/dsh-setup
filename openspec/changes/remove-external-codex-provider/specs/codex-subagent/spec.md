@@ -262,8 +262,8 @@ visible `codex_subagent` tool and `codex_subagent_status` keep working.
 
 ### Requirement: Review thread reuse
 
-**Reason**: There is no external provider to own a review thread; every review round is a fresh
-native child, and prior-round context is rendered into the prompt.
+**Reason**: The external provider and its per-unit review-thread store are removed; a reusable
+native child per review unit resumes its own `codex-cli` thread instead.
 
 **Migration**: None. Local review records omit thread fields; no committed approval changes.
 

@@ -18,7 +18,7 @@ selected answer MUST fail the turn.
 #### Scenario: Result is the answer only
 
 - **WHEN** a Codex turn completes
-- **THEN** the child's captured result, the review runner's text, and the settlement notice carry the selected final answer only, never the transcript
+- **THEN** the review runner's text and the settlement notice carry the selected final answer only, while the child's last assistant message keeps the transcript as a reasoning block
 
 #### Scenario: No tool-call chunks
 

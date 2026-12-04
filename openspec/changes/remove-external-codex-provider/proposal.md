@@ -17,7 +17,13 @@ native child.
   is dropped, not replaced; the visible child stays read-only.
 - Workflow reviews run Codex as a native local child: reviewer `spawn` with
   `agentOptions.provider: codex-cli` and the configured model/effort. The workflows engine code is
-  unchanged; the shipped setup defaults change.
+  unchanged in its scheduling and verdict rules; it gains one seam: durable review role children.
+- Review roles are durable per review unit. The engine persists one native reviewer child per stable
+  review key (the change acceptance/spec unit, each task or lane unit, the integration unit) and
+  reuses it for that unit's later rounds: the first round starts it, later rounds continue that same
+  child and its Codex thread, so prior findings and context carry over instead of a fresh empty child
+  per round. Different units keep their own children and may run in parallel. A missing or unusable
+  unit child starts a fresh one and replaces the store entry.
 - Adapter output split: the readable transcript becomes a reasoning block, and the selected final
   answer becomes the text block. This keeps the review verdict parseable (exactly one fenced
   block) and the settlement notice compact, while the child row still shows the transcript.
@@ -49,14 +55,15 @@ None. The change removes and narrows existing behavior; it introduces no new cap
 - `codex-model-provider`: the assistant stream carries the readable transcript as reasoning and
   the final answer as text, so the model result and settlement notice are the answer only.
 - `workflows`: the shipped `reviewers.codex` entry runs on `spawn` with the internal
-  `codex-cli` route; review thread continuity is provider-supplied evidence, and the shipped
-  reviewer starts a fresh thread per round.
+  `codex-cli` route; the external provider's per-unit thread store is removed and each review unit's
+  reusable native child resumes its existing thread on later rounds.
 
 ## Impact
 
+- `packages/plugin-workflows`: scheduling and verdict rules unchanged; new role-child store and
+  continuation seam in the review runner, plus tests and docs.
 - `packages/plugin-codex-subagent`: `lib/**` (fork, hand-edited per its README), tests,
   README/NOTICE/description.
-- `packages/plugin-workflows`: no source change; tests and docs only.
 - `packages/setup/defaults.yml`, generated `cordis.patch.yml`, vendored setup tree;
   `scripts/validate-composition.ts`, `scripts/test/setup-release.test.ts`.
 - `docs/codex-subagent.md`, `docs/workflows.md`, `docs/review-approval.md`,
