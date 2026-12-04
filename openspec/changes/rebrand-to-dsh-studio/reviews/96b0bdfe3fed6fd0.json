@@ -1,0 +1,16 @@
+{
+  "rule": "task-review",
+  "change": "rebrand-to-dsh-studio",
+  "scope": "task",
+  "taskId": "96b0bdfe3fed6fd0",
+  "digest": "cc08cfdb4a3b0edfe39d044ab67db449f91ba400c9c7310c80da7b3d9c3b7880",
+  "worktreeDigest": "99221c24b27e3521719d07a126626842ffa4e6d1584277299408c09e298e68fc",
+  "verdict": "PASS",
+  "findings": [],
+  "target": {
+    "provider": "codex-subagent",
+    "model": "gpt-6.2-astra",
+    "reasoningEffort": "xhigh"
+  },
+  "time": "2026-12-04T00:37:53.023Z"
+}
