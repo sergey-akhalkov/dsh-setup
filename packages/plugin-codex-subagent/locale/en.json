@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Codex subagent (bundled CLI)",
-    "description": "MIT fork of the Codex subagent provider that runs the pinned bundled @openai/codex 0.170.0 binary (codexPath and PATH overrides) with the existing ~/.codex login, model/reasoning-effort targets, the read-only codex-subagent and workspace-write codex-subagent-write providers, codex_subagent_status, and a visible codex_subagent tool that starts a native local child on the internal codex-cli route with a native catalog row, running/completed/failed status, active-turn duration, token usage when reported, an openable text transcript, follow-up turns, and Stop; with no row model it uses the codex-default sentinel for the user's Codex configuration, the visible child runs in the read-only Codex sandbox, and write work goes to the external codex-subagent-write provider in an isolated worktree"
+    "description": "MIT fork of the Codex subagent provider that runs the pinned bundled @openai/codex 0.170.0 binary (codexPath and PATH overrides) with the existing ~/.codex login and the internal codex-cli route for workflow reviews and a visible codex_subagent tool that starts a native local child with a native catalog row, running/completed/failed status, active-turn duration, token usage when reported, an openable transcript with the answer as text, follow-up turns, and Stop; with no row model it uses the codex-default sentinel for the user's Codex configuration, the visible child runs in the read-only Codex sandbox, and the plugin registers no subagent provider or write route"
   }
 }

@@ -7,17 +7,17 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { describe, expect, it, vi } from 'vitest'
 
 /**
- * Manual live acceptance for the Codex provider (not part of `pnpm test`).
+ * Manual live acceptance for the hidden `codex-cli` route (not part of `pnpm test`).
  *
  * Run with: `pnpm exec vitest run --config scripts/manual/vitest.config.ts`
  *
- * It drives the shipped `lib/index.js` against the real bundled `@openai/codex`
- * binary with real subprocesses and the owner's existing `~/.codex` login. The
- * host seams (`@deepseek-ai/dsh-subagent`, `@deepseek-ai/dsh-tools`) are mocked
- * exactly as the package unit tests mock them; the provider, wire protocol,
- * binary, and status resolution are real. The signed-out case isolates
- * `CODEX_HOME` through a `.cmd` wrapper selected via `codexPath`, so the
- * owner's real login is never touched.
+ * It drives the registered `codex-cli` adapter from the shipped `lib/index.js`
+ * against the real bundled `@openai/codex` binary with real subprocesses and the
+ * owner's existing `~/.codex` login. The host seams (`@deepseek-ai/dsh-subagent`,
+ * `@deepseek-ai/dsh-tools`) are mocked exactly as the package unit tests mock
+ * them; the adapter, wire protocol, binary, and status resolution are real. The
+ * signed-out case isolates `CODEX_HOME` through a `.cmd` wrapper selected via
+ * `codexPath`, so the owner's real login is never touched.
  */
 
 vi.mock('@deepseek-ai/dsh-subagent', () => ({
@@ -96,6 +96,10 @@ interface SpawnSpec {
   env: Record<string, string | undefined>
 }
 
+interface FakeAdapter {
+  stream: (options: unknown) => AsyncIterable<unknown>
+}
+
 function realSpawn(spec: SpawnSpec) {
   const env: Record<string, string> = {}
   for (const [key, value] of Object.entries(process.env)) {
@@ -131,18 +135,11 @@ async function loadPlugin() {
   return import(pathToFileURL(join(packageDir, 'lib', 'index.js')).href)
 }
 
-function createContext() {
-  const providers = new Map<
-    string,
-    { name: string; start: (request: unknown) => Promise<unknown> }
-  >()
-  const childSession = { id: 'manual-child', cwd: repoRoot }
+/** Capture the registered hidden route adapter. */
+function createContext(cwd: string = repoRoot) {
+  const adapters: { providers: string[]; adapter: FakeAdapter }[] = []
+  const childSession = { id: 'manual-child', cwd }
   const ctx = {
-    subagents: {
-      registerProvider(provider: { name: string }) {
-        providers.set(provider.name, provider as never)
-      },
-    },
     sessions: {
       get() {
         return childSession
@@ -160,26 +157,56 @@ function createContext() {
       },
     },
     llm: {
-      registerAdapter() {
+      registerAdapter(providers: string[], adapter: FakeAdapter) {
+        adapters.push({ providers, adapter })
         return () => {}
       },
     },
     logger: { warn: () => {} },
   }
-  return { ctx, providers }
+  return { ctx, adapters }
 }
 
-function startRequest(cwd: string, text: string, signal: AbortSignal) {
+/** One adapter request shaped like the visible child's `codex-cli` model call. */
+function adapterRequest(prompt: string, signal: AbortSignal) {
   return {
-    prompt: [{ type: 'text', text }],
-    cwd,
+    provider: 'codex-cli',
+    model: 'gpt-6.2-astra',
+    reasoningEffort: 'xhigh',
+    sessionId: 'manual-child',
+    messages: [
+      {
+        id: 'manual-user',
+        role: 'user',
+        source: { kind: 'user' },
+        content: [{ type: 'text', text: prompt }],
+      },
+    ],
     signal,
-    agentOptions: { model: 'gpt-6.2-astra', reasoningEffort: 'xhigh' },
   }
 }
 
-describe('live provider acceptance (manual)', () => {
-  it('reports status and completes an authenticated run', async () => {
+async function collectChunks(stream: AsyncIterable<unknown>): Promise<unknown[]> {
+  const chunks: unknown[] = []
+  for await (const chunk of stream) chunks.push(chunk)
+  return chunks
+}
+
+function adapterFor(adapters: { providers: string[]; adapter: FakeAdapter }[]): FakeAdapter {
+  const registration = adapters[0]
+  if (registration === undefined) throw new Error('codex-cli adapter missing')
+  expect(registration.providers).toEqual(['codex-cli'])
+  return registration.adapter
+}
+
+function finishOf(chunks: readonly unknown[]): { type: string; reason: unknown } {
+  const finish = chunks.at(-1) as { type?: string; reason?: unknown } | undefined
+  if (finish?.type !== 'finish') throw new Error('adapter stream did not end with a finish chunk')
+  return finish as { type: string; reason: unknown }
+}
+
+describe('live codex-cli route acceptance (manual)', () => {
+  it('reports status and completes an authenticated turn', async () => {
     const plugin = await loadPlugin()
     const report = await plugin.codexSubagentStatus({
       cwd: repoRoot,
@@ -194,77 +221,34 @@ describe('live provider acceptance (manual)', () => {
     expect(report.bundledVersion).toBe('0.170.0')
     expect(report.loginCommand).toContain('login')
 
-    const { ctx, providers } = createContext()
-    plugin.apply(ctx)
-    const provider = providers.get('codex-subagent')
-    if (provider === undefined) throw new Error('provider missing')
-    const run = (await provider.start(
-      startRequest(
-        repoRoot,
-        'Reply with exactly the token PROVIDER-0.170.0 and nothing else.',
-        new AbortController().signal,
-      ),
-    )) as {
-      result: Promise<{ output: unknown[]; stopReason: string }>
-      dispose: () => Promise<void>
-    }
-    const result = await run.result
-    console.log('AUTHENTICATED', JSON.stringify(result, null, 2))
-    expect(result.stopReason).toBe('completed')
-    await run.dispose()
-  }, 180_000)
-
-  it('resumes the same review thread across two rounds of one unit key', async () => {
-    const root = mkdtempSync(join(tmpdir(), 'codex-live-review-thread-'))
-    const plugin = await loadPlugin()
+    const workspace = mkdtempSync(join(tmpdir(), 'codex-live-turn-'))
     try {
-      const { ctx, providers } = createContext()
-      plugin.apply(ctx)
-      const provider = providers.get('codex-subagent')
-      if (provider === undefined) throw new Error('provider missing')
-      const prompt = [
-        '- Digest: '.concat('a'.repeat(64)),
-        '- Review key: review:live-check:section:1',
-        '',
-        'Reply with exactly the token REVIEW-THREAD and nothing else.',
-      ].join('\n')
-      const first = (await provider.start(
-        startRequest(root, prompt, new AbortController().signal),
-      )) as {
-        result: Promise<{
-          output: unknown[]
-          stopReason: string
-          threadId?: string
-          threadReuse?: string
-        }>
-        dispose: () => Promise<void>
-      }
-      const firstResult = await first.result
-      console.log('THREAD-ROUND-1', JSON.stringify(firstResult, null, 2))
-      expect(firstResult.stopReason).toBe('completed')
-      expect(firstResult.threadReuse).toBe('created')
-      await first.dispose()
-      const second = (await provider.start(
-        startRequest(root, prompt, new AbortController().signal),
-      )) as {
-        result: Promise<{
-          output: unknown[]
-          stopReason: string
-          threadId?: string
-          threadReuse?: string
-        }>
-        dispose: () => Promise<void>
-      }
-      const secondResult = await second.result
-      console.log('THREAD-ROUND-2', JSON.stringify(secondResult, null, 2))
-      expect(secondResult.stopReason).toBe('completed')
-      expect(secondResult.threadReuse).toBe('resumed')
-      expect(secondResult.threadId).toBe(firstResult.threadId)
-      await second.dispose()
+      const { ctx: turnContext, adapters: turnAdapters } = createContext(workspace)
+      plugin.apply(turnContext)
+      const turnAdapter = adapterFor(turnAdapters)
+      const chunks = await collectChunks(
+        turnAdapter.stream(
+          adapterRequest(
+            'Reply with exactly the token PROVIDER-0.170.0 and nothing else.',
+            new AbortController().signal,
+          ),
+        ),
+      )
+      console.log('AUTHENTICATED', JSON.stringify(chunks, null, 2))
+      expect(finishOf(chunks).reason).toEqual({ kind: 'stop' })
+      const reasoning = chunks.filter(
+        (chunk) => (chunk as { type: string }).type === 'reasoning-delta',
+      ) as { text: string }[]
+      const text = chunks.filter((chunk) => (chunk as { type: string }).type === 'text-delta') as {
+        text: string
+      }[]
+      expect(reasoning.length).toBeGreaterThan(0)
+      expect(text).toHaveLength(1)
+      expect(text[0]?.text).toContain('PROVIDER-0.170.0')
     } finally {
-      rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+      rmSync(workspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
     }
-  }, 300_000)
+  }, 180_000)
 
   it('reports the login next action for an isolated signed-out home', async () => {
     const root = mkdtempSync(join(tmpdir(), 'codex-live-signed-out-'))
@@ -281,22 +265,18 @@ describe('live provider acceptance (manual)', () => {
     writeFileSync(shim, `@echo off\r\nset "CODEX_HOME=${home}"\r\n"${real}" %*\r\n`, 'utf8')
     try {
       const plugin = await loadPlugin()
-      const { ctx, providers } = createContext()
+      const { ctx, adapters } = createContext(root)
       plugin.apply(ctx, { codexPath: shim })
-      const provider = providers.get('codex-subagent')
-      if (provider === undefined) throw new Error('provider missing')
-      const run = (await provider.start(
-        startRequest(repoRoot, 'Signed out check.', new AbortController().signal),
-      )) as {
-        result: Promise<{ output: unknown[]; stopReason: string; diagnostic?: string }>
-        dispose: () => Promise<void>
-      }
-      const result = await run.result
-      console.log('SIGNED-OUT', JSON.stringify(result, null, 2))
-      expect(result.stopReason).toBe('error')
-      expect(result.diagnostic).toMatch(/HTTP status: 401/u)
-      expect(result.diagnostic).toMatch(/login/u)
-      await run.dispose()
+      const adapter = adapterFor(adapters)
+      const chunks = await collectChunks(
+        adapter.stream(adapterRequest('Signed out check.', new AbortController().signal)),
+      )
+      console.log('SIGNED-OUT', JSON.stringify(chunks, null, 2))
+      const finish = finishOf(chunks)
+      expect(finish.reason).toMatchObject({ kind: 'error' })
+      const failure = (finish.reason as { failure: { message: string } }).failure
+      expect(failure.message).toMatch(/not authenticated|HTTP status: 401/iu)
+      expect(failure.message).toMatch(/login/u)
     } finally {
       rmSync(root, { recursive: true, force: true })
     }

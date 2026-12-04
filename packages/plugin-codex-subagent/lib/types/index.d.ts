@@ -1,12 +1,14 @@
 /**
- * Forked bundled/installed-Codex subagent provider for `@dsh-studio/plugin-codex-subagent`.
+ * Forked bundled/installed-Codex integration for `@dsh-studio/plugin-codex-subagent`.
  *
  * Vendored from `@deepseek-ai/dsh-subagent-codex` 0.2.1-rc.3 (MIT, Copyright
  * (c) 2026 DeepSeek) and patched locally: resolution from `codexPath`, then the
  * pinned bundled `@openai/codex` platform binary, then PATH; `codex --version`
- * validation; target model/reasoning-effort mapping; Windows shim handling;
- * read-only/workspace-write provider instances; the status tool; and the
- * visible `codex_subagent` tool. See `NOTICE` and `README.md` in this package.
+ * validation; Windows shim handling; the hidden `codex-cli` LLM adapter that
+ * projects the transcript as a reasoning block and the answer as text; and the
+ * visible `codex_subagent` tool. The external provider instances are removed, so
+ * the plugin registers no subagent provider. See `NOTICE` and `README.md` in
+ * this package.
  */
 import type { Context } from '@deepseek-ai/cordis'
 import type { SubprocessHandle, SubprocessSpawnSpec } from '@deepseek-ai/dsh-subprocess'
@@ -21,9 +23,9 @@ export declare class CodexCliError extends Error {}
 export interface Config {
   /** Installed Codex path or command name; omitted to use the bundled binary, then PATH. */
   codexPath?: string
-  /** Default native Codex model for both instances; a target may override it. */
+  /** Default native Codex model for the visible child and the `codex-cli` route. */
   model?: string
-  /** Default Codex reasoning effort; a target may override it. */
+  /** Default Codex reasoning effort for the visible child and the `codex-cli` route. */
   reasoningEffort?: string
   /** Explicit environment entries layered over the subprocess seam's scrub. */
   env?: Record<string, string>
@@ -104,8 +106,9 @@ export declare function codexSubagentStatus(
   options: CodexResolveOptions,
 ): Promise<CodexSubagentStatus>
 /**
- * Register both Codex provider instances, the status tool, and the visible-subagent tool.
- * @param ctx - context carrying shared subagent, subprocess, and tools services.
+ * Register the hidden `codex-cli` LLM adapter, the status tool, and the
+ * visible-subagent tool. No subagent provider is registered.
+ * @param ctx - context carrying shared LLM, subagent, subprocess, and tools services.
  * @param config - optional CLI path, model, effort, child environment, and disposal grace.
  */
 export declare function apply(ctx: Context, config?: Config): void

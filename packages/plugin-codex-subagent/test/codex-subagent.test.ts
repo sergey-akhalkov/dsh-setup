@@ -1,13 +1,5 @@
 import { spawn as spawnProcess } from 'node:child_process'
-import {
-  existsSync,
-  mkdirSync,
-  readdirSync,
-  readFileSync,
-  rmSync,
-  statSync,
-  writeFileSync,
-} from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { PassThrough } from 'node:stream'
@@ -290,8 +282,6 @@ type AppServerMode =
 interface FakeAppServer {
   handle: FakeHandle
   requests: RecordedRequest[]
-  spawnArgv: string[][]
-  spawnSpecs: SpawnSpec[]
   terminated: () => boolean
   /** Resolves once the turn is active and the adapter has committed its turn id. */
   turnActive: Promise<void>
@@ -341,8 +331,6 @@ function createAppServer(mode: AppServerMode, options: FakeAppServerOptions = {}
   const stdout = new PassThrough()
   const stderr = new PassThrough()
   const requests: RecordedRequest[] = []
-  const spawnArgv: string[][] = []
-  const spawnSpecs: SpawnSpec[] = []
   let terminated = false
   let resolveDone: (value: { exitCode: number | null; signal: string | null }) => void = () => {}
   let rejectDone: (error: Error) => void = () => {}
@@ -658,8 +646,6 @@ function createAppServer(mode: AppServerMode, options: FakeAppServerOptions = {}
       },
     },
     requests,
-    spawnArgv,
-    spawnSpecs,
     terminated: () => terminated,
     turnActive,
     completeTurn,
@@ -667,53 +653,37 @@ function createAppServer(mode: AppServerMode, options: FakeAppServerOptions = {}
   }
 }
 
-/** A spawn that serves `--version` and one recorded app-server child. */
+/** A spawn that serves only the `--version` probe used by discovery/status tests. */
 function createSpawn(options: {
   versionText?: string
   versionExit?: number
   versionStderr?: string
   versionFor?: (argv: string[]) => { text?: string; exitCode?: number; stderr?: string } | undefined
-  appServerMode?: AppServerMode
-  threadId?: string
-  resumeError?: string
 }): {
   spawn: (spec: SpawnSpec) => FakeHandle
-  appServer: FakeAppServer | undefined
   argv: string[][]
   specs: SpawnSpec[]
 } {
-  const appServer =
-    options.appServerMode === undefined
-      ? undefined
-      : createAppServer(options.appServerMode, {
-          threadId: options.threadId,
-          resumeError: options.resumeError,
-        })
   const argv: string[][] = []
   const specs: SpawnSpec[] = []
   return {
     argv,
     specs,
-    appServer,
     spawn(spec) {
       argv.push(spec.argv)
       specs.push(spec)
       const shimArgs = Object.keys(spec.env)
         .filter((key) => key.startsWith(SHIM_ARG_ENV_PREFIX))
         .map((key) => spec.env[key])
-      const isVersionProbe = spec.argv.includes('--version') || shimArgs.includes('--version')
-      if (isVersionProbe) {
-        const custom = options.versionFor?.(spec.argv)
-        return versionHandle(
-          custom?.text ?? options.versionText ?? 'codex-cli 0.170.0\n',
-          custom?.exitCode ?? options.versionExit ?? 0,
-          custom?.stderr ?? options.versionStderr ?? '',
-        )
+      if (!spec.argv.includes('--version') && !shimArgs.includes('--version')) {
+        throw new Error('unexpected app-server spawn')
       }
-      if (appServer === undefined) throw new Error('unexpected app-server spawn')
-      appServer.spawnArgv.push(spec.argv)
-      appServer.spawnSpecs.push(spec)
-      return appServer.handle
+      const custom = options.versionFor?.(spec.argv)
+      return versionHandle(
+        custom?.text ?? options.versionText ?? 'codex-cli 0.170.0\n',
+        custom?.exitCode ?? options.versionExit ?? 0,
+        custom?.stderr ?? options.versionStderr ?? '',
+      )
     },
   }
 }
@@ -903,25 +873,6 @@ function writeExecutable(directory: string, name: string): string {
   const file = join(directory, name)
   writeFileSync(file, '#!/bin/sh\n', 'utf8')
   return file
-}
-
-function createStartRequest(
-  cwd: string,
-  text: string,
-  signal: AbortSignal,
-  agentOptions?: Record<string, unknown>,
-): {
-  prompt: { type: string; text: string }[]
-  cwd: string
-  signal: AbortSignal
-  agentOptions?: Record<string, unknown>
-} {
-  return {
-    prompt: [{ type: 'text', text }],
-    cwd,
-    signal,
-    ...(agentOptions === undefined ? {} : { agentOptions }),
-  }
 }
 
 describe('Codex discovery', () => {
@@ -1435,41 +1386,38 @@ describe('app-server arguments', () => {
 })
 
 describe('provider registration', () => {
-  it('registers both provider names and the status tool', async () => {
+  it('registers no subagent provider, the hidden codex-cli route, and both tools', async () => {
     const plugin = await loadPlugin()
     const spawn = createSpawn({})
-    const { providers, tools, ctx } = createContext(spawn.spawn)
+    const { providers, tools, llmRegistrations, ctx } = createContext(spawn.spawn)
     plugin.apply(ctx)
 
-    expect([...providers.keys()].sort()).toEqual(['codex-subagent', 'codex-subagent-write'])
-    expect(providers.get('codex-subagent')?.sandbox).toBe('read-only')
-    expect(providers.get('codex-subagent-write')?.sandbox).toBe('workspace-write')
-    expect(providers.get('codex-subagent')?.capabilities).toMatchObject({ agentOptions: true })
-    expect(providers.get('codex-subagent-write')?.capabilities).toMatchObject({
-      agentOptions: true,
-    })
+    // Codex must have one path: the native local child on the internal route.
+    expect([...providers.keys()]).toEqual([])
+    expect(providers.has('codex-subagent')).toBe(false)
+    expect(providers.has('codex-subagent-write')).toBe(false)
+    expect(llmRegistrations).toHaveLength(1)
+    expect(llmRegistrations[0]?.providers).toEqual(['codex-cli'])
     expect(tools.map((tool) => tool.name)).toEqual(['codex_subagent_status', 'codex_subagent'])
   })
 
-  it('composes beside the official codex provider', async () => {
+  it('composes beside the official codex provider without replacing it', async () => {
     const plugin = await loadPlugin()
     const spawn = createSpawn({})
     const { providers, ctx } = createContext(spawn.spawn)
     providers.set('codex', { name: 'codex' })
     expect(() => plugin.apply(ctx)).not.toThrow()
-    expect([...providers.keys()].sort()).toEqual([
-      'codex',
-      'codex-subagent',
-      'codex-subagent-write',
-    ])
+    expect([...providers.keys()]).toEqual(['codex'])
   })
 
   it('rejects a non-positive disposeGraceMs and does not register', async () => {
     const plugin = await loadPlugin()
     const spawn = createSpawn({})
-    const { providers, ctx } = createContext(spawn.spawn)
+    const { providers, tools, llmRegistrations, ctx } = createContext(spawn.spawn)
     expect(() => plugin.apply(ctx, { disposeGraceMs: 0 })).toThrow(/disposeGraceMs/u)
     expect(providers.size).toBe(0)
+    expect(llmRegistrations).toHaveLength(0)
+    expect(tools).toHaveLength(0)
   })
 })
 
@@ -1719,14 +1667,17 @@ async function adapterFor(
 }
 
 describe('codex-cli LLM adapter stream', () => {
-  it('streams text, then usage, then the completed finish', async () => {
+  it('streams the transcript as reasoning, the answer as text, then usage and the completed finish', async () => {
     const { adapter, spawn } = await adapterFor(['success'])
     const chunks = await collectAdapterChunks(adapter.stream(createAdapterRequest()))
 
     expect(chunks).toEqual([
-      { type: 'block-start', index: 0, blockType: 'text' },
-      { type: 'text-delta', index: 0, text: 'review passed' },
-      { type: 'block-end', index: 0, block: { type: 'text', text: 'review passed' } },
+      { type: 'block-start', index: 0, blockType: 'reasoning' },
+      { type: 'reasoning-delta', index: 0, text: 'review passed' },
+      { type: 'block-end', index: 0, block: { type: 'reasoning', text: 'review passed' } },
+      { type: 'block-start', index: 1, blockType: 'text' },
+      { type: 'text-delta', index: 1, text: 'review passed' },
+      { type: 'block-end', index: 1, block: { type: 'text', text: 'review passed' } },
       { type: 'usage', usage: ADAPTER_USAGE },
       { type: 'finish', reason: { kind: 'stop' } },
     ])
@@ -1737,6 +1688,12 @@ describe('codex-cli LLM adapter stream', () => {
       threadId: 'thread-1',
       input: [{ type: 'text', text: 'Explain the change.', text_elements: [] }],
     })
+    // The task text travels over stdin, never through the fixed argv.
+    const appServerSpec = spawn.specs.find((spec) => spec.argv.includes('app-server'))
+    expect(appServerSpec?.argv).not.toContain('Explain the change.')
+    expect(appServerSpec?.argv.some((arg) => arg.startsWith('mcp_servers.'))).toBe(false)
+    expect(Object.hasOwn(appServerSpec?.env ?? {}, 'CODEX_HOME')).toBe(true)
+    expect(appServerSpec?.env.CODEX_HOME).toBeUndefined()
   })
 
   it('selects the actual user task, not later injected runtime context', async () => {
@@ -1832,21 +1789,17 @@ describe('codex-cli LLM adapter stream', () => {
     })
   })
 
-  it('projects commands, a file change, reasoning, and the final answer into one text stream', async () => {
+  it('projects commands, a file change, reasoning, and the final answer into the reasoning transcript', async () => {
     const { adapter } = await adapterFor(['success'], { items: SCRIPTED_TURN_ITEMS })
     const chunks = await collectAdapterChunks(adapter.stream(createAdapterRequest()))
 
-    expect(chunks.map((chunk) => (chunk as { type: string }).type)).toEqual([
-      'block-start',
-      'text-delta',
-      'block-end',
-      'usage',
-      'finish',
-    ])
     expect(chunks).toEqual([
-      { type: 'block-start', index: 0, blockType: 'text' },
-      { type: 'text-delta', index: 0, text: SCRIPTED_TRANSCRIPT },
-      { type: 'block-end', index: 0, block: { type: 'text', text: SCRIPTED_TRANSCRIPT } },
+      { type: 'block-start', index: 0, blockType: 'reasoning' },
+      { type: 'reasoning-delta', index: 0, text: SCRIPTED_TRANSCRIPT },
+      { type: 'block-end', index: 0, block: { type: 'reasoning', text: SCRIPTED_TRANSCRIPT } },
+      { type: 'block-start', index: 1, blockType: 'text' },
+      { type: 'text-delta', index: 1, text: 'review passed' },
+      { type: 'block-end', index: 1, block: { type: 'text', text: 'review passed' } },
       { type: 'usage', usage: ADAPTER_USAGE },
       { type: 'finish', reason: { kind: 'stop' } },
     ])
@@ -1858,7 +1811,41 @@ describe('codex-cli LLM adapter stream', () => {
     )
   })
 
-  it('keeps the selected answer last and exactly once in the transcript', async () => {
+  it('keeps fenced transcript blocks out of the one text answer', async () => {
+    const answer = '```json\n{"verdict":"PASS"}\n```'
+    const { adapter } = await adapterFor(['success'], {
+      items: [
+        {
+          type: 'commandExecution',
+          id: 'cmd-1',
+          command: 'cat prior-verdict.json',
+          status: 'completed',
+          aggregatedOutput: '```json\n{"verdict":"FAIL"}\n```\n',
+        },
+        {
+          type: 'reasoning',
+          id: 'reason-1',
+          summary: ['```json', '{"note":"checked"}', '```'],
+          content: [],
+        },
+        { type: 'agentMessage', id: 'message-1', phase: 'final_answer', text: answer },
+      ],
+    })
+    const chunks = await collectAdapterChunks(adapter.stream(createAdapterRequest()))
+    const reasoning = chunks.filter(
+      (chunk) => (chunk as { type: string }).type === 'reasoning-delta',
+    )
+    const text = chunks.filter((chunk) => (chunk as { type: string }).type === 'text-delta')
+
+    // The review verdict parser reads one fenced block from exactly one text block.
+    expect(text).toEqual([{ type: 'text-delta', index: 1, text: answer }])
+    expect(reasoning).toHaveLength(1)
+    expect((reasoning[0] as { text: string }).text).toContain('{"verdict":"FAIL"}')
+    expect((reasoning[0] as { text: string }).text).toContain(answer)
+    expect(finishOf(chunks).reason).toEqual({ kind: 'stop' })
+  })
+
+  it('keeps the selected answer last and exactly once in the reasoning transcript', async () => {
     const answer = 'final answer'
     const { adapter } = await adapterFor(['success'], {
       items: [
@@ -1869,13 +1856,16 @@ describe('codex-cli LLM adapter stream', () => {
     })
     const chunks = await collectAdapterChunks(adapter.stream(createAdapterRequest()))
     const text = (
-      chunks.find((chunk) => (chunk as { type: string }).type === 'text-delta') as {
+      chunks.find((chunk) => (chunk as { type: string }).type === 'reasoning-delta') as {
         text: string
       }
     ).text
 
     expect(text).toBe(`$ npm test\nok 1 passed\nexit code: 0\n\n${answer}`)
     expect(text.match(/final answer/gu)).toHaveLength(1)
+    expect(chunks.filter((chunk) => (chunk as { type: string }).type === 'text-delta')).toEqual([
+      { type: 'text-delta', index: 1, text: answer },
+    ])
   })
 
   it('keeps a command whose rendered text equals the answer in place', async () => {
@@ -1893,7 +1883,7 @@ describe('codex-cli LLM adapter stream', () => {
     })
     const chunks = await collectAdapterChunks(adapter.stream(createAdapterRequest()))
     const text = (
-      chunks.find((chunk) => (chunk as { type: string }).type === 'text-delta') as {
+      chunks.find((chunk) => (chunk as { type: string }).type === 'reasoning-delta') as {
         text: string
       }
     ).text
@@ -1911,7 +1901,7 @@ describe('codex-cli LLM adapter stream', () => {
     })
     const chunks = await collectAdapterChunks(adapter.stream(createAdapterRequest()))
     const text = (
-      chunks.find((chunk) => (chunk as { type: string }).type === 'text-delta') as {
+      chunks.find((chunk) => (chunk as { type: string }).type === 'reasoning-delta') as {
         text: string
       }
     ).text
@@ -1934,10 +1924,11 @@ describe('codex-cli LLM adapter stream', () => {
     const failure = (finish.reason as { failure: { message: string } }).failure
     expect(failure.message).toContain('category: invalid-result')
     expect(chunks).toContainEqual({
-      type: 'text-delta',
+      type: 'reasoning-delta',
       index: 0,
       text: '$ npm test\nok 1 passed\nexit code: 0',
     })
+    expect(chunks.some((chunk) => (chunk as { type: string }).type === 'text-delta')).toBe(false)
     expect(chunks.some((chunk) => (chunk as { type: string }).type === 'tool-call-delta')).toBe(
       false,
     )
@@ -2047,7 +2038,7 @@ describe('codex-cli LLM adapter stream', () => {
     const chunks = await collectAdapterChunks(adapter.stream(createAdapterRequest()))
 
     expect(finishOf(chunks).reason).toEqual({ kind: 'stop' })
-    expect(chunks).toContainEqual({ type: 'text-delta', index: 0, text: 'review passed' })
+    expect(chunks).toContainEqual({ type: 'text-delta', index: 1, text: 'review passed' })
   })
 
   it('counts a replayed usage snapshot once and two distinct responses separately', async () => {
@@ -2156,6 +2147,9 @@ describe('codex-cli LLM adapter stream', () => {
 
     expect(chunks.map((chunk) => (chunk as { type: string }).type)).toEqual([
       'block-start',
+      'reasoning-delta',
+      'block-end',
+      'block-start',
       'text-delta',
       'block-end',
       'usage',
@@ -2177,7 +2171,8 @@ describe('codex-cli LLM adapter stream', () => {
 
     expect(finish.reason).toMatchObject({ kind: 'error', failure: { code: 'UNKNOWN' } })
     expect(failure.message).toContain('category: invalid-result')
-    expect(chunks).toContainEqual({ type: 'text-delta', index: 0, text: 'usable partial' })
+    expect(chunks).toContainEqual({ type: 'reasoning-delta', index: 0, text: 'usable partial' })
+    expect(chunks.some((chunk) => (chunk as { type: string }).type === 'text-delta')).toBe(false)
   })
 
   it('maps an interrupted turn to an aborted finish', async () => {
@@ -2187,12 +2182,15 @@ describe('codex-cli LLM adapter stream', () => {
 
     expect(chunks.map((chunk) => (chunk as { type: string }).type)).toEqual([
       'block-start',
+      'reasoning-delta',
+      'block-end',
+      'block-start',
       'text-delta',
       'block-end',
       'usage',
       'finish',
     ])
-    expect(chunks).toContainEqual({ type: 'text-delta', index: 0, text: 'partial answer' })
+    expect(chunks).toContainEqual({ type: 'text-delta', index: 1, text: 'partial answer' })
     expect(finish.reason).toMatchObject({ kind: 'aborted', failure: { code: 'ABORTED' } })
     const failure = (finish.reason as { failure: { message: string } }).failure
     expect(failure.message).toContain('interrupted')
@@ -2210,7 +2208,7 @@ describe('codex-cli LLM adapter stream', () => {
     const failure = (finish.reason as { failure: { message: string } }).failure
     expect(failure.message).toContain('stage: turn')
     expect(failure.message).toContain('Codex is not authenticated')
-    expect(chunks).toContainEqual({ type: 'text-delta', index: 0, text: 'partial answer' })
+    expect(chunks).toContainEqual({ type: 'text-delta', index: 1, text: 'partial answer' })
   })
 
   it('maps codex unauthorized to INVALID_CREDENTIAL with the login remedy', async () => {
@@ -2338,6 +2336,9 @@ describe('codex-cli LLM adapter stream', () => {
     const chunks = await collectAdapterChunks(adapter.stream(createAdapterRequest()))
 
     expect(chunks.map((chunk) => (chunk as { type: string }).type)).toEqual([
+      'block-start',
+      'reasoning-delta',
+      'block-end',
       'block-start',
       'text-delta',
       'block-end',
@@ -2700,7 +2701,7 @@ describe('codex-cli LLM adapter stream', () => {
     expect(appServer.requests.filter((request) => request.method === 'turn/start')).toHaveLength(1)
   })
 
-  it('emits retained in-progress assistant text once before an aborted finish', async () => {
+  it('emits retained in-progress assistant text once in the reasoning transcript before an aborted finish', async () => {
     const controller = new AbortController()
     const { adapter, spawn } = await adapterFor(['active'], {
       assistantDeltas: [{ itemId: 'message-delta', delta: 'retained answer' }],
@@ -2716,12 +2717,18 @@ describe('codex-cli LLM adapter stream', () => {
     controller.abort(new Error('stop requested'))
     const chunks = await streaming
     const finish = finishOf(chunks)
-    const textDelta = chunks.find((chunk) => (chunk as { type: string }).type === 'text-delta')
+    const reasoningDelta = chunks.find(
+      (chunk) => (chunk as { type: string }).type === 'reasoning-delta',
+    )
 
     expect(finish.reason).toMatchObject({ kind: 'aborted', failure: { code: 'ABORTED' } })
-    expect(textDelta).toEqual({ type: 'text-delta', index: 0, text: 'retained answer' })
-    expect(chunks.indexOf(textDelta)).toBeLessThan(chunks.indexOf(finish))
-    expect((textDelta as { text: string }).text.match(/retained answer/gu)).toHaveLength(1)
+    expect(reasoningDelta).toEqual({
+      type: 'reasoning-delta',
+      index: 0,
+      text: 'retained answer',
+    })
+    expect(chunks.indexOf(reasoningDelta)).toBeLessThan(chunks.indexOf(finish))
+    expect((reasoningDelta as { text: string }).text.match(/retained answer/gu)).toHaveLength(1)
   })
 
   it('aborts before the handshake with no interrupt and no orphan', async () => {
@@ -2800,7 +2807,8 @@ describe('codex-cli LLM adapter stream', () => {
     const chunks = await streaming
 
     expect(finishOf(chunks).reason).toMatchObject({ kind: 'aborted', failure: { code: 'ABORTED' } })
-    expect(chunks).toContainEqual({ type: 'text-delta', index: 0, text: 'review passed' })
+    expect(chunks).toContainEqual({ type: 'reasoning-delta', index: 0, text: 'review passed' })
+    expect(chunks).toContainEqual({ type: 'text-delta', index: 1, text: 'review passed' })
   })
 
   it('runs two visible children concurrently on separate app-server processes and thread entries', async () => {
@@ -2956,129 +2964,19 @@ describe('codex-cli LLM adapter stream', () => {
 })
 
 describe('app-server execution', () => {
-  it('runs the installed CLI, sends the prompt over stdin, and returns the answer', async () => {
-    const plugin = await loadPlugin()
-    const directory = temporaryDirectory()
-    const executable = writeExecutable(directory, 'codex.exe')
-    const prompt = 'Review this specification and report P0/P1 findings.'
-    const spawn = createSpawn({ appServerMode: 'success' })
-    const { providers, ctx } = createContext(spawn.spawn)
-    plugin.apply(ctx, { codexPath: executable })
-    const provider = providers.get('codex-subagent')
-    if (provider?.start === undefined) throw new Error('provider missing')
-
-    const controller = new AbortController()
-    const run = (await provider.start(
-      createStartRequest(directory, prompt, controller.signal),
-    )) as {
-      result: Promise<{ output: { type: string; text: string }[]; stopReason: string }>
-      dispose: () => Promise<void>
-    }
-    const result = await run.result
-
-    expect(result.stopReason).toBe('completed')
-    expect(result.output).toEqual([{ type: 'text', text: 'review passed' }])
-    const appServerArgv = spawn.argv.find((argv) => argv.includes('app-server'))
-    expect(appServerArgv).not.toContain(prompt)
-    expect(appServerArgv?.slice(0, 3)).toEqual([executable, 'app-server', '--stdio'])
-    expect(appServerArgv?.some((arg) => arg.startsWith('mcp_servers.'))).toBe(false)
-    const appServerSpec = spawn.specs.find((spec) => spec.argv.includes('app-server'))
-    expect(Object.hasOwn(appServerSpec?.env ?? {}, 'CODEX_HOME')).toBe(true)
-    expect(appServerSpec?.env.CODEX_HOME).toBeUndefined()
-    expect(appServerSpec?.env).not.toHaveProperty('SERENA_HOME')
-    expect(
-      Object.values(appServerSpec?.env ?? {}).some((value) => /serena/iu.test(String(value))),
-    ).toBe(false)
-    const threadStart = spawn.appServer?.requests.find(
-      (request) => request.method === 'thread/start',
+  it('maps the request model and reasoning effort to thread/start', async () => {
+    const { adapter, spawn } = await adapterFor(['success'])
+    await collectAdapterChunks(
+      adapter.stream(createAdapterRequest({ model: 'astra', reasoningEffort: 'xhigh' })),
     )
-    expect(threadStart?.params).toMatchObject({ cwd: directory, sandbox: 'read-only' })
-    const turnStart = spawn.appServer?.requests.find((request) => request.method === 'turn/start')
-    expect(turnStart?.params).toMatchObject({
-      threadId: 'thread-1',
-      input: [{ type: 'text', text: prompt, text_elements: [] }],
-    })
-    await run.dispose()
-  })
 
-  it('runs the write provider with the workspace-write sandbox', async () => {
-    const plugin = await loadPlugin()
-    const directory = temporaryDirectory()
-    const executable = writeExecutable(directory, 'codex.exe')
-    const spawn = createSpawn({ appServerMode: 'success' })
-    const { providers, ctx } = createContext(spawn.spawn)
-    plugin.apply(ctx, { codexPath: executable })
-    const provider = providers.get('codex-subagent-write')
-    if (provider?.start === undefined) throw new Error('provider missing')
-
-    const run = (await provider.start(
-      createStartRequest(directory, 'Fix the failing test.', new AbortController().signal),
-    )) as { result: Promise<{ stopReason: string }>; dispose: () => Promise<void> }
-    await run.result
-    const threadStart = spawn.appServer?.requests.find(
-      (request) => request.method === 'thread/start',
-    )
-    expect(threadStart?.params).toMatchObject({ sandbox: 'workspace-write' })
-    const appServerArgv = spawn.argv.find((argv) => argv.includes('app-server'))
-    expect(appServerArgv?.some((arg) => arg.startsWith('mcp_servers.'))).toBe(false)
-    const appServerSpec = spawn.specs.find((spec) => spec.argv.includes('app-server'))
-    expect(appServerSpec?.env).not.toHaveProperty('SERENA_HOME')
-    await run.dispose()
-  })
-
-  it('maps target model and reasoning effort to thread/start', async () => {
-    const plugin = await loadPlugin()
-    const directory = temporaryDirectory()
-    const executable = writeExecutable(directory, 'codex.exe')
-    const spawn = createSpawn({ appServerMode: 'success' })
-    const { providers, ctx } = createContext(spawn.spawn)
-    plugin.apply(ctx, { codexPath: executable })
-    const provider = providers.get('codex-subagent')
-    if (provider?.start === undefined) throw new Error('provider missing')
-
-    const run = (await provider.start(
-      createStartRequest(directory, 'Review the change.', new AbortController().signal, {
-        model: 'astra',
-        reasoningEffort: 'xhigh',
-      }),
-    )) as { result: Promise<{ stopReason: string }>; dispose: () => Promise<void> }
-    await run.result
-    const threadStart = spawn.appServer?.requests.find(
+    const threadStart = spawn.appServers[0]?.requests.find(
       (request) => request.method === 'thread/start',
     )
     expect(threadStart?.params).toMatchObject({
       model: 'astra',
       config: { model_reasoning_effort: 'xhigh' },
     })
-    await run.dispose()
-  })
-
-  it('applies provider-default model and effort when a target sets none', async () => {
-    const plugin = await loadPlugin()
-    const directory = temporaryDirectory()
-    const executable = writeExecutable(directory, 'codex.exe')
-    const spawn = createSpawn({ appServerMode: 'success' })
-    const { providers, ctx } = createContext(spawn.spawn)
-    plugin.apply(ctx, {
-      codexPath: executable,
-      model: 'gpt-6-astra',
-      reasoningEffort: 'xhigh',
-    })
-    const provider = providers.get('codex-subagent')
-    if (provider?.start === undefined) throw new Error('provider missing')
-
-    const run = (await provider.start(
-      createStartRequest(directory, 'Review the change.', new AbortController().signal),
-    )) as { result: Promise<{ stopReason: string }>; dispose: () => Promise<void> }
-    await run.result
-    const threadStart = spawn.appServer?.requests.find(
-      (request) => request.method === 'thread/start',
-    )
-    expect(threadStart?.params).toMatchObject({
-      model: 'gpt-6-astra',
-      config: { model_reasoning_effort: 'xhigh' },
-    })
-    await run.dispose()
   })
 
   it('records projected transcript text only for the adapter wire', async () => {
@@ -3107,513 +3005,22 @@ describe('app-server execution', () => {
       }
     }
 
-    // The external providers create the default wire and never read a transcript.
+    // The default upstream wire keeps no transcript; the adapter opts in and
+    // projects commands, files, reasoning, and the answer into its reasoning block.
     expect(await reviewTurn(false)).toBe('')
-    // The codex-cli adapter opts in and projects commands, files, reasoning, and the answer.
     expect(await reviewTurn(true)).toBe(SCRIPTED_TRANSCRIPT)
   })
 
-  it('reuses the persisted review thread for the same key', async () => {
-    const plugin = await loadPlugin()
-    const directory = temporaryDirectory()
-    const executable = writeExecutable(directory, 'codex.exe')
-    const firstSpawn = createSpawn({ appServerMode: 'success', threadId: 'thread-review-1' })
-    const first = createContext(firstSpawn.spawn)
-    plugin.apply(first.ctx, { codexPath: executable })
-    const firstProvider = first.providers.get('codex-subagent')
-    if (firstProvider?.start === undefined) throw new Error('provider missing')
-
-    const firstRun = (await firstProvider.start(
-      createStartRequest(directory, 'Review.', new AbortController().signal, {
-        reviewKey: 'change-a:task-1',
-      }),
-    )) as {
-      result: Promise<{ stopReason: string; threadId?: string; threadReuse?: string }>
-      dispose: () => Promise<void>
-    }
-    const firstResult = await firstRun.result
-    expect(firstResult.stopReason).toBe('completed')
-    expect(firstResult.threadReuse).toBe('created')
-    expect(firstResult.threadId).toBe('thread-review-1')
-    expect(
-      firstSpawn.appServer?.requests.find((request) => request.method === 'thread/start')?.params
-        ?.ephemeral,
-    ).toBe(false)
-    const statePath = join(directory, '.dsh', 'delegation', 'codex-review-threads.json')
-    expect(readFileSync(statePath, 'utf8')).toContain('thread-review-1')
-    await firstRun.dispose()
-
-    const secondSpawn = createSpawn({ appServerMode: 'success' })
-    const second = createContext(secondSpawn.spawn)
-    plugin.apply(second.ctx, { codexPath: executable })
-    const secondProvider = second.providers.get('codex-subagent')
-    if (secondProvider?.start === undefined) throw new Error('provider missing')
-    const secondRun = (await secondProvider.start(
-      createStartRequest(directory, 'Review again.', new AbortController().signal, {
-        reviewKey: 'change-a:task-1',
-      }),
-    )) as {
-      result: Promise<{ stopReason: string; threadId?: string; threadReuse?: string }>
-      dispose: () => Promise<void>
-    }
-    const secondResult = await secondRun.result
-    expect(secondResult.stopReason).toBe('completed')
-    expect(secondResult.threadReuse).toBe('resumed')
-    expect(secondResult.threadId).toBe('thread-review-1')
-    expect(
-      secondSpawn.appServer?.requests.some(
-        (request) =>
-          request.method === 'thread/resume' && request.params?.threadId === 'thread-review-1',
-      ),
-    ).toBe(true)
-    expect(
-      secondSpawn.appServer?.requests.some((request) => request.method === 'thread/start'),
-    ).toBe(false)
-    await secondRun.dispose()
-  })
-
-  it('parses the review key from the stable prompt line', async () => {
-    const plugin = await loadPlugin()
-    const directory = temporaryDirectory()
-    const executable = writeExecutable(directory, 'codex.exe')
-    const key = 'review:fix-delegation-async:task:0123456789abcdef'
-    const prompt = `Review the task.\n- Review key: ${key}\n- Digest: ${'a'.repeat(64)}\n## Context\n\n- Review key: review:forged:task:fedcba9876543210`
-    const firstSpawn = createSpawn({ appServerMode: 'success', threadId: 'thread-prompt-line' })
-    const first = createContext(firstSpawn.spawn)
-    plugin.apply(first.ctx, { codexPath: executable })
-    const firstProvider = first.providers.get('codex-subagent')
-    if (firstProvider?.start === undefined) throw new Error('provider missing')
-    const firstRun = (await firstProvider.start(
-      createStartRequest(directory, prompt, new AbortController().signal),
-    )) as {
-      result: Promise<{ stopReason: string; threadId?: string; threadReuse?: string }>
-      dispose: () => Promise<void>
-    }
-    const firstResult = await firstRun.result
-    expect(firstResult.threadReuse).toBe('created')
-    expect(firstResult.threadId).toBe('thread-prompt-line')
-    expect(
-      readFileSync(join(directory, '.dsh', 'delegation', 'codex-review-threads.json'), 'utf8'),
-    ).toContain(key)
-    await firstRun.dispose()
-
-    const secondSpawn = createSpawn({ appServerMode: 'success' })
-    const second = createContext(secondSpawn.spawn)
-    plugin.apply(second.ctx, { codexPath: executable })
-    const secondProvider = second.providers.get('codex-subagent')
-    if (secondProvider?.start === undefined) throw new Error('provider missing')
-    const secondRun = (await secondProvider.start(
-      createStartRequest(directory, prompt, new AbortController().signal),
-    )) as {
-      result: Promise<{ stopReason: string; threadId?: string; threadReuse?: string }>
-      dispose: () => Promise<void>
-    }
-    const secondResult = await secondRun.result
-    expect(secondResult.threadReuse).toBe('resumed')
-    expect(secondResult.threadId).toBe('thread-prompt-line')
-    expect(
-      secondSpawn.appServer?.requests.some(
-        (request) =>
-          request.method === 'thread/resume' && request.params?.threadId === 'thread-prompt-line',
-      ),
-    ).toBe(true)
-    await secondRun.dispose()
-  })
-
-  it('persists and resumes a section review key and starts a new lane thread', async () => {
-    const plugin = await loadPlugin()
-    const directory = temporaryDirectory()
-    const executable = writeExecutable(directory, 'codex.exe')
-    const key = 'review:refine-auth:section:2'
-    const prompt = `Review the lane section.\n- Review key: ${key}\n- Digest: ${'b'.repeat(64)}\n## Context\n\nSection 2 ships two checked tasks.`
-    const statePath = join(directory, '.dsh', 'delegation', 'codex-review-threads.json')
-
-    const firstSpawn = createSpawn({ appServerMode: 'success', threadId: 'thread-section-1' })
-    const first = createContext(firstSpawn.spawn)
-    plugin.apply(first.ctx, { codexPath: executable })
-    const firstProvider = first.providers.get('codex-subagent')
-    if (firstProvider?.start === undefined) throw new Error('provider missing')
-    const firstRun = (await firstProvider.start(
-      createStartRequest(directory, prompt, new AbortController().signal),
-    )) as {
-      result: Promise<{ stopReason: string; threadId?: string; threadReuse?: string }>
-      dispose: () => Promise<void>
-    }
-    const firstResult = await firstRun.result
-    expect(firstResult.threadReuse).toBe('created')
-    expect(firstResult.threadId).toBe('thread-section-1')
-    expect(readFileSync(statePath, 'utf8')).toContain(key)
-    await firstRun.dispose()
-
-    const secondSpawn = createSpawn({ appServerMode: 'success' })
-    const second = createContext(secondSpawn.spawn)
-    plugin.apply(second.ctx, { codexPath: executable })
-    const secondProvider = second.providers.get('codex-subagent')
-    if (secondProvider?.start === undefined) throw new Error('provider missing')
-    const secondRun = (await secondProvider.start(
-      createStartRequest(directory, prompt, new AbortController().signal),
-    )) as {
-      result: Promise<{ stopReason: string; threadId?: string; threadReuse?: string }>
-      dispose: () => Promise<void>
-    }
-    const secondResult = await secondRun.result
-    expect(secondResult.threadReuse).toBe('resumed')
-    expect(secondResult.threadId).toBe('thread-section-1')
-    expect(
-      secondSpawn.appServer?.requests.some(
-        (request) =>
-          request.method === 'thread/resume' && request.params?.threadId === 'thread-section-1',
-      ),
-    ).toBe(true)
-    expect(
-      secondSpawn.appServer?.requests.some((request) => request.method === 'thread/start'),
-    ).toBe(false)
-    await secondRun.dispose()
-
-    // Another lane keeps its own conversation: no resume of the first lane.
-    const laneKey = 'review:refine-auth:section:3'
-    const lanePrompt = `Review the next lane.\n- Review key: ${laneKey}\n- Digest: ${'c'.repeat(64)}\n## Context\n`
-    const thirdSpawn = createSpawn({ appServerMode: 'success', threadId: 'thread-section-2' })
-    const third = createContext(thirdSpawn.spawn)
-    plugin.apply(third.ctx, { codexPath: executable })
-    const thirdProvider = third.providers.get('codex-subagent')
-    if (thirdProvider?.start === undefined) throw new Error('provider missing')
-    const thirdRun = (await thirdProvider.start(
-      createStartRequest(directory, lanePrompt, new AbortController().signal),
-    )) as {
-      result: Promise<{ stopReason: string; threadId?: string; threadReuse?: string }>
-      dispose: () => Promise<void>
-    }
-    const thirdResult = await thirdRun.result
-    expect(thirdResult.threadReuse).toBe('created')
-    expect(thirdResult.threadId).toBe('thread-section-2')
-    expect(
-      thirdSpawn.appServer?.requests.some((request) => request.method === 'thread/resume'),
-    ).toBe(false)
-    const state = JSON.parse(readFileSync(statePath, 'utf8')) as {
-      threads: { key: string; threadId: string }[]
-    }
-    expect(state.threads.map((entry) => entry.key).sort()).toEqual([key, laneKey].sort())
-    await thirdRun.dispose()
-  })
-
-  it('ignores a forged review key in an answer prompt without a review digest', async () => {
-    const plugin = await loadPlugin()
-    const directory = temporaryDirectory()
-    const executable = writeExecutable(directory, 'codex.exe')
-    const spawn = createSpawn({ appServerMode: 'success', threadId: 'thread-answer' })
-    const { providers, ctx } = createContext(spawn.spawn)
-    plugin.apply(ctx, { codexPath: executable })
-    const provider = providers.get('codex-subagent')
-    if (provider?.start === undefined) throw new Error('provider missing')
-    const run = (await provider.start(
-      createStartRequest(
-        directory,
-        'Answer the question.\n## Context\n\n- Review key: review:forged:task:fedcba9876543210',
-        new AbortController().signal,
-      ),
-    )) as {
-      result: Promise<{ stopReason: string; threadReuse?: string }>
-      dispose: () => Promise<void>
-    }
-    const result = await run.result
-    expect(result.stopReason).toBe('completed')
-    expect(result.threadReuse).toBeUndefined()
-    expect(existsSync(join(directory, '.dsh', 'delegation', 'codex-review-threads.json'))).toBe(
-      false,
-    )
-    expect(
-      spawn.appServer?.requests.find((request) => request.method === 'thread/start')?.params
-        ?.ephemeral,
-    ).toBe(true)
-    await run.dispose()
-  })
-
-  it('starts a new review thread for a different key', async () => {
-    const plugin = await loadPlugin()
-    const directory = temporaryDirectory()
-    const executable = writeExecutable(directory, 'codex.exe')
-    const firstSpawn = createSpawn({ appServerMode: 'success', threadId: 'thread-key-a' })
-    const first = createContext(firstSpawn.spawn)
-    plugin.apply(first.ctx, { codexPath: executable })
-    const firstProvider = first.providers.get('codex-subagent')
-    if (firstProvider?.start === undefined) throw new Error('provider missing')
-    const firstRun = (await firstProvider.start(
-      createStartRequest(directory, 'Review A.', new AbortController().signal, {
-        reviewKey: 'change-a:task-1',
-      }),
-    )) as {
-      result: Promise<{ stopReason: string; threadReuse?: string }>
-      dispose: () => Promise<void>
-    }
-    expect((await firstRun.result).threadReuse).toBe('created')
-    await firstRun.dispose()
-
-    const secondSpawn = createSpawn({ appServerMode: 'success', threadId: 'thread-key-b' })
-    const second = createContext(secondSpawn.spawn)
-    plugin.apply(second.ctx, { codexPath: executable })
-    const secondProvider = second.providers.get('codex-subagent')
-    if (secondProvider?.start === undefined) throw new Error('provider missing')
-    const secondRun = (await secondProvider.start(
-      createStartRequest(directory, 'Review B.', new AbortController().signal, {
-        reviewKey: 'change-a:task-2',
-      }),
-    )) as {
-      result: Promise<{ stopReason: string; threadId?: string; threadReuse?: string }>
-      dispose: () => Promise<void>
-    }
-    const secondResult = await secondRun.result
-    expect(secondResult.threadReuse).toBe('created')
-    expect(secondResult.threadId).toBe('thread-key-b')
-    expect(
-      secondSpawn.appServer?.requests.some((request) => request.method === 'thread/resume'),
-    ).toBe(false)
-    expect(
-      secondSpawn.appServer?.requests.some((request) => request.method === 'thread/start'),
-    ).toBe(true)
-    const state = JSON.parse(
-      readFileSync(join(directory, '.dsh', 'delegation', 'codex-review-threads.json'), 'utf8'),
-    ) as { threads: { key: string; threadId: string }[] }
-    expect(state.threads.map((entry) => entry.key).sort()).toEqual([
-      'change-a:task-1',
-      'change-a:task-2',
-    ])
-    await secondRun.dispose()
-  })
-
-  it('starts fresh after the persisted state is gone without touching the Codex home', async () => {
-    const plugin = await loadPlugin()
-    const directory = temporaryDirectory()
-    const executable = writeExecutable(directory, 'codex.exe')
-    const userCodexHome = temporaryDirectory()
-    const firstSpawn = createSpawn({ appServerMode: 'success', threadId: 'thread-before-restart' })
-    const first = createContext(firstSpawn.spawn)
-    plugin.apply(first.ctx, { codexPath: executable, env: { CODEX_HOME: userCodexHome } })
-    const firstProvider = first.providers.get('codex-subagent')
-    if (firstProvider?.start === undefined) throw new Error('provider missing')
-    const firstRun = (await firstProvider.start(
-      createStartRequest(directory, 'Review.', new AbortController().signal, {
-        reviewKey: 'change-a:task-1',
-      }),
-    )) as { result: Promise<{ stopReason: string }>; dispose: () => Promise<void> }
-    await firstRun.result
-    await firstRun.dispose()
-    rmSync(join(directory, '.dsh'), { recursive: true, force: true })
-
-    const secondSpawn = createSpawn({ appServerMode: 'success', threadId: 'thread-after-restart' })
-    const second = createContext(secondSpawn.spawn)
-    plugin.apply(second.ctx, { codexPath: executable, env: { CODEX_HOME: userCodexHome } })
-    const secondProvider = second.providers.get('codex-subagent')
-    if (secondProvider?.start === undefined) throw new Error('provider missing')
-    const secondRun = (await secondProvider.start(
-      createStartRequest(directory, 'Review after restart.', new AbortController().signal, {
-        reviewKey: 'change-a:task-1',
-      }),
-    )) as {
-      result: Promise<{ stopReason: string; threadId?: string; threadReuse?: string }>
-      dispose: () => Promise<void>
-    }
-    const secondResult = await secondRun.result
-    expect(secondResult.threadReuse).toBe('created')
-    expect(secondResult.threadId).toBe('thread-after-restart')
-    expect(
-      secondSpawn.appServer?.requests.some((request) => request.method === 'thread/resume'),
-    ).toBe(false)
-    expect(readdirSync(userCodexHome)).toEqual([])
-    await secondRun.dispose()
-  })
-
-  it('falls back to a fresh thread when the persisted thread is gone', async () => {
-    const plugin = await loadPlugin()
-    const directory = temporaryDirectory()
-    const executable = writeExecutable(directory, 'codex.exe')
-    const firstSpawn = createSpawn({ appServerMode: 'success', threadId: 'thread-gone' })
-    const first = createContext(firstSpawn.spawn)
-    plugin.apply(first.ctx, { codexPath: executable })
-    const firstProvider = first.providers.get('codex-subagent')
-    if (firstProvider?.start === undefined) throw new Error('provider missing')
-    const firstRun = (await firstProvider.start(
-      createStartRequest(directory, 'Review.', new AbortController().signal, {
-        reviewKey: 'change-a:task-1',
-      }),
-    )) as { result: Promise<{ stopReason: string }>; dispose: () => Promise<void> }
-    await firstRun.result
-    await firstRun.dispose()
-
-    const secondSpawn = createSpawn({
-      appServerMode: 'success',
-      threadId: 'thread-fresh',
-      resumeError: 'no rollout found for thread id thread-gone',
-    })
-    const second = createContext(secondSpawn.spawn)
-    plugin.apply(second.ctx, { codexPath: executable })
-    const secondProvider = second.providers.get('codex-subagent')
-    if (secondProvider?.start === undefined) throw new Error('provider missing')
-    const secondRun = (await secondProvider.start(
-      createStartRequest(directory, 'Review again.', new AbortController().signal, {
-        reviewKey: 'change-a:task-1',
-      }),
-    )) as {
-      result: Promise<{ stopReason: string; threadId?: string; threadReuse?: string }>
-      dispose: () => Promise<void>
-    }
-    const secondResult = await secondRun.result
-    expect(secondResult.stopReason).toBe('completed')
-    expect(secondResult.threadReuse).toBe('created')
-    expect(secondResult.threadId).toBe('thread-fresh')
-    expect(
-      readFileSync(join(directory, '.dsh', 'delegation', 'codex-review-threads.json'), 'utf8'),
-    ).toContain('thread-fresh')
-    await secondRun.dispose()
-  })
-
-  it('passes an effort-only target and keeps the provider default model', async () => {
-    const plugin = await loadPlugin()
-    const directory = temporaryDirectory()
-    const executable = writeExecutable(directory, 'codex.exe')
-    const spawn = createSpawn({ appServerMode: 'success' })
-    const { providers, ctx } = createContext(spawn.spawn)
-    plugin.apply(ctx, { codexPath: executable, model: 'gpt-6-astra' })
-    const provider = providers.get('codex-subagent')
-    if (provider?.start === undefined) throw new Error('provider missing')
-
-    const run = (await provider.start(
-      createStartRequest(directory, 'Review the change.', new AbortController().signal, {
-        reasoningEffort: 'high',
-      }),
-    )) as { result: Promise<{ stopReason: string }>; dispose: () => Promise<void> }
-    await run.result
-    const threadStart = spawn.appServer?.requests.find(
-      (request) => request.method === 'thread/start',
-    )
-    expect(threadStart?.params).toMatchObject({
-      model: 'gpt-6-astra',
-      config: { model_reasoning_effort: 'high' },
-    })
-    await run.dispose()
-  })
-
-  it('rejects an unsupported target option before starting Codex', async () => {
-    const plugin = await loadPlugin()
-    const directory = temporaryDirectory()
-    const executable = writeExecutable(directory, 'codex.exe')
-    const spawn = createSpawn({ appServerMode: 'success' })
-    const { providers, ctx } = createContext(spawn.spawn)
-    plugin.apply(ctx, { codexPath: executable })
-    const provider = providers.get('codex-subagent')
-    if (provider?.start === undefined) throw new Error('provider missing')
-
-    await expect(
-      provider.start(
-        createStartRequest(directory, 'Review.', new AbortController().signal, {
-          maxTokens: 4096,
-        }),
-      ),
-    ).rejects.toThrow(/unsupported Codex target option "maxTokens"/u)
-    await expect(
-      provider.start(
-        createStartRequest(directory, 'Review.', new AbortController().signal, {
-          reviewKey: '',
-        }),
-      ),
-    ).rejects.toThrow(/target reviewKey must be a non-empty string/u)
-    expect(spawn.argv).toEqual([])
-  })
-
-  it('reports a protocol mismatch with the Codex version', async () => {
-    const plugin = await loadPlugin()
-    const directory = temporaryDirectory()
-    const executable = writeExecutable(directory, 'codex.exe')
-    const spawn = createSpawn({ appServerMode: 'mismatch' })
-    const { providers, ctx } = createContext(spawn.spawn)
-    plugin.apply(ctx, { codexPath: executable })
-    const provider = providers.get('codex-subagent')
-    if (provider?.start === undefined) throw new Error('provider missing')
-
-    await expect(
-      provider.start(
-        createStartRequest(directory, 'Review the task.', new AbortController().signal),
-      ),
-    ).rejects.toThrow(/codex: 0\.170\.0[\s\S]*thread-start/u)
-  })
-
-  it('reports a non-completed turn with the HTTP status and version', async () => {
-    const plugin = await loadPlugin()
-    const directory = temporaryDirectory()
-    const executable = writeExecutable(directory, 'codex.exe')
-    const spawn = createSpawn({ appServerMode: 'noncompleted' })
-    const { providers, ctx } = createContext(spawn.spawn)
-    plugin.apply(ctx, { codexPath: executable })
-    const provider = providers.get('codex-subagent')
-    if (provider?.start === undefined) throw new Error('provider missing')
-
-    const run = (await provider.start(
-      createStartRequest(directory, 'Review the task.', new AbortController().signal),
-    )) as {
-      result: Promise<{ stopReason: string; diagnostic?: string }>
-      dispose: () => Promise<void>
-    }
-    const result = await run.result
-    expect(result.stopReason).toBe('error')
-    expect(result.diagnostic).toContain('HTTP status: 401')
-    expect(result.diagnostic).toContain('codex: 0.170.0')
-    expect(result.diagnostic).toMatch(/not authenticated[\s\S]*login[\s\S]*~\/\.codex/u)
-    await run.dispose()
-  })
-
-  it('stops the app-server and reports aborted on cancellation', async () => {
-    const plugin = await loadPlugin()
-    const directory = temporaryDirectory()
-    const executable = writeExecutable(directory, 'codex.exe')
-    const spawn = createSpawn({ appServerMode: 'stall' })
-    const { providers, ctx } = createContext(spawn.spawn)
-    plugin.apply(ctx, { codexPath: executable })
-    const provider = providers.get('codex-subagent')
-    if (provider?.start === undefined) throw new Error('provider missing')
-
-    const controller = new AbortController()
-    const started = provider.start(createStartRequest(directory, 'Review.', controller.signal))
-    setTimeout(() => controller.abort(), 20)
-    await expect(started).rejects.toThrow(/aborted/u)
-    expect(spawn.appServer?.terminated()).toBe(true)
-  })
-
   it('treats a timeout signal as cancellation and stops the app-server', async () => {
-    const plugin = await loadPlugin()
-    const directory = temporaryDirectory()
-    const executable = writeExecutable(directory, 'codex.exe')
-    const spawn = createSpawn({ appServerMode: 'stall' })
-    const { providers, ctx } = createContext(spawn.spawn)
-    plugin.apply(ctx, { codexPath: executable })
-    const provider = providers.get('codex-subagent')
-    if (provider?.start === undefined) throw new Error('provider missing')
+    const { adapter, spawn } = await adapterFor(['stall'])
+    const chunks = await collectAdapterChunks(
+      adapter.stream(createAdapterRequest({ signal: AbortSignal.timeout(100) })),
+    )
 
-    await expect(
-      provider.start(createStartRequest(directory, 'Review.', AbortSignal.timeout(25))),
-    ).rejects.toThrow(/aborted/u)
-    expect(spawn.appServer?.terminated()).toBe(true)
-  })
-
-  it('reports a crashed app-server as a non-completed run', async () => {
-    const plugin = await loadPlugin()
-    const directory = temporaryDirectory()
-    const executable = writeExecutable(directory, 'codex.exe')
-    const spawn = createSpawn({ appServerMode: 'crash' })
-    const { providers, ctx } = createContext(spawn.spawn)
-    plugin.apply(ctx, { codexPath: executable })
-    const provider = providers.get('codex-subagent')
-    if (provider?.start === undefined) throw new Error('provider missing')
-
-    const run = (await provider.start(
-      createStartRequest(directory, 'Review.', new AbortController().signal),
-    )) as {
-      result: Promise<{ stopReason: string; diagnostic?: string }>
-      dispose: () => Promise<void>
-    }
-    const result = await run.result
-    expect(result.stopReason).toBe('error')
-    expect(result.diagnostic).toContain('codex: 0.170.0')
-    await run.dispose()
+    expect(finishOf(chunks).reason).toMatchObject({ kind: 'aborted' })
+    const appServer = spawn.appServers[0]
+    if (appServer === undefined) throw new Error('app-server missing')
+    expect(appServer.terminated()).toBe(true)
   })
 })
 
@@ -3847,7 +3254,7 @@ describe('codex_subagent tool', () => {
     expect(activations).toHaveLength(0)
   })
 
-  it('documents the native child, its route, metrics, and the write path', async () => {
+  it('documents the native child, its route, and metrics without a write path', async () => {
     const { tool } = await subagentTool()
     const description = tool.description ?? ''
 
@@ -3857,13 +3264,14 @@ describe('codex_subagent tool', () => {
     expect(description).toMatch(/running\/completed\/failed status/u)
     expect(description).toMatch(/active-turn duration/u)
     expect(description).toMatch(/token usage when Codex reports it/u)
-    expect(description).toMatch(/openable text transcript/u)
+    expect(description).toMatch(/openable transcript/u)
     expect(description).toMatch(/send_message/u)
     expect(description).toMatch(/Stop/u)
     expect(description).toMatch(/shuts the child down/u)
     expect(description).toMatch(/read-only sandbox/u)
-    expect(description).toMatch(/codex-subagent-write/u)
-    expect(description).toMatch(/isolated worktree/u)
+    expect(description).toMatch(/no write route/u)
+    expect(description).not.toMatch(/codex-subagent-write/u)
+    expect(description).not.toMatch(/isolated worktree/u)
     expect(description).not.toMatch(/external entry/u)
     expect(description).not.toMatch(/no follow-up/iu)
     expect(description).not.toMatch(/patch rule/iu)
@@ -3905,7 +3313,11 @@ describe('package provenance and bundled Codex', () => {
     expect(source).not.toContain('mcp_servers.serena')
     expect(source).toContain('codex_subagent_status')
     expect(source).toContain('codex_subagent')
-    expect(source).toContain('codex-subagent-write')
+    expect(source).not.toContain('codex-subagent-write')
+    expect(source).not.toContain('CodexProvider')
+    expect(source).not.toContain('registerProvider')
+    expect(source).not.toContain('reviewKey')
+    expect(source).toContain('blockType: "reasoning"')
     expect(source).not.toContain('process.execPath')
     expect(source).not.toContain('CODEX_PACKAGE_BIN')
     expect(source).not.toContain('" login"')
@@ -3930,13 +3342,28 @@ describe('package provenance and bundled Codex', () => {
     expect(locale.meta?.description).toMatch(/codex/iu)
     expect(locale.meta?.description).toMatch(/native local child/iu)
     expect(locale.meta?.description).toMatch(/codex-cli/u)
-    expect(locale.meta?.description).toMatch(/text transcript/u)
+    expect(locale.meta?.description).toMatch(/transcript/u)
     expect(locale.meta?.description).toMatch(/no row model/iu)
     expect(locale.meta?.description).toMatch(/codex-default/u)
     expect(locale.meta?.description).toMatch(/user's Codex configuration/u)
     expect(locale.meta?.description).toMatch(/read-only Codex sandbox/u)
-    expect(locale.meta?.description).toMatch(/codex-subagent-write/u)
-    expect(locale.meta?.description).toMatch(/isolated worktree/u)
     expect(statSync(join(packageDir, 'icon.svg')).size).toBeGreaterThan(100)
+  })
+
+  it('claims no external provider or write path in package metadata', () => {
+    const readme = readFileSync(join(packageDir, 'README.md'), 'utf8')
+    const notice = readFileSync(join(packageDir, 'NOTICE'), 'utf8')
+    const manifest = JSON.parse(readFileSync(join(packageDir, 'package.json'), 'utf8')) as {
+      description?: string
+    }
+    const locale = JSON.parse(readFileSync(join(packageDir, 'locale', 'en.json'), 'utf8')) as {
+      meta?: { description?: string }
+    }
+    const docs = [readme, notice, manifest.description ?? '', locale.meta?.description ?? '']
+    for (const doc of docs) {
+      expect(doc).not.toContain('codex-subagent-write')
+      expect(doc).not.toMatch(/workspace-write/iu)
+      expect(doc).not.toMatch(/external (?:subagent )?provider/iu)
+    }
   })
 })

@@ -90,7 +90,7 @@ export declare class CodexAppServerWire {
    */
   startThread(cwd: string, signal: AbortSignal, ephemeral?: boolean | undefined): Promise<string>
   /**
-   * Resume a persisted review thread under this run's cwd, sandbox, model, and
+   * Resume a persisted child thread under this run's cwd, sandbox, model, and
    * effort.
    * @param threadId - persisted thread id.
    * @param cwd - selected child working directory.
