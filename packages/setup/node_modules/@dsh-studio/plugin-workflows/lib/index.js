@@ -4869,7 +4869,9 @@ export function apply(ctx, config = {}) {
                 // A failed attempt keeps its class visible while the unit is still due;
                 // a successful settlement must never inherit an old retry class.
                 const retryClass = stored?.failureClass ?? live.failureClass;
-                const failureClass = !settled && step.failureClass === undefined ? retryClass : undefined;
+                // A resume reopens a failed step with zero attempts: its cleared
+                // failure class must not be restored by this stale lifecycle write.
+                const failureClass = !settled && attempts !== 0 && step.failureClass === undefined ? retryClass : undefined;
                 // A settlement write built from an earlier snapshot must not drop the
                 // fallback cause the live step already carries.
                 const fallbackReason = stored?.fallbackReason !== undefined && step.fallbackReason === undefined

@@ -2394,6 +2394,8 @@ describe('task-review runtime from a tasks.md change', () => {
       at: 1_001,
       reason: 'the tool call failed: tool call aborted',
       attempts: 3,
+      // The stale lifecycle commit must not copy this class onto the reopened step.
+      failureClass: 'timeout',
       evidence: { kind: 'tool', callId: 'owned-previous', detail: 'failed' },
     })
     run = runs.setRunStatus(run, 'failed', 1_002, 'the review dispatch failed 3 time(s)')
@@ -2410,6 +2412,7 @@ describe('task-review runtime from a tasks.md change', () => {
     const reopened = afterResume?.steps.find((entry) => entry.id === 'review')
     expect(reopened?.state).toBe('open')
     expect(reopened?.attempts).toBe(0)
+    expect(reopened?.failureClass).toBeUndefined()
     expect(reopened?.evidence).toBeUndefined()
     await host.emit('agent/turn-stopping', { agent: host.agent, turn: 1 })
     expect(host.toolExecutions.filter((entry) => entry.name === 'delegate').length).toBe(0)
