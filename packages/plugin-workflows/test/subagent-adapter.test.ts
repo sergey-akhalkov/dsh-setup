@@ -330,7 +330,7 @@ interface RoleRound {
   readonly result: Deferred<RoleRunResult>
 }
 
-function roleRuntime(options: { failSend?: string } = {}) {
+function roleRuntime(options: { failSend?: string; holdSend?: boolean } = {}) {
   let next = 0
   let disposed = 0
   const rounds: RoleRound[] = []
@@ -380,9 +380,24 @@ function roleRuntime(options: { failSend?: string } = {}) {
       _sender: unknown,
       target: unknown,
       content: Array<{ type: string; text: string }>,
+      sendOptions: { signal: AbortSignal },
     ) => {
       if (options.failSend !== undefined) throw new Error(options.failSend)
       sent.push({ target: String(target), text: content.map((block) => block.text).join('\n') })
+      if (options.holdSend === true) {
+        // A real cold resume can be aborted while it waits for the child lock.
+        await new Promise<void>((_resolve, reject) => {
+          if (sendOptions.signal.aborted) {
+            reject(new Error('aborted before acceptance'))
+            return
+          }
+          sendOptions.signal.addEventListener(
+            'abort',
+            () => reject(new Error('aborted before acceptance')),
+            { once: true },
+          )
+        })
+      }
       return 'message-1'
     },
     interrupt: (target: unknown) => {
@@ -630,6 +645,13 @@ describe('durable review roles', () => {
     })
     await second
     await other.waitForTeardown?.()
+    // Both roots keep their own durable entry for the same unit.
+    const roles = (await roleStore(fixture.workspace)).roles
+    expect(roles).toHaveLength(2)
+    expect(roles.map((role) => `${String(role.owner)}:${String(role.childId)}`).sort()).toEqual([
+      'session-1:child-1',
+      'session-2:child-2',
+    ])
   })
 
   it('starts fresh when the role store entry is missing', async () => {
@@ -655,9 +677,71 @@ describe('durable review roles', () => {
     })
     await second
     await runner.waitForTeardown?.()
+    const roles = (await roleStore(fixture.workspace)).roles
+    expect(roles).toHaveLength(1)
+    expect(roles[0]).toMatchObject({ childId: 'child-2' })
   })
 
-  it('fails the round when the stored child cannot be continued', async () => {
+  it('starts fresh when the role store entry is corrupt', async () => {
+    const fixture = await roleFixture()
+    const fake = roleRuntime()
+    const identity = roleAgent('session-1')
+    const runner = hostSubagentRunner(fake.runtime, identity.agent)
+    const started = runner.run(roleRequest(fixture))
+    await until(() => fake.rounds.length === 1)
+    fake.rounds[0]?.result.resolve({
+      stopReason: 'completed',
+      output: [{ type: 'text', text: 'v1' }],
+    })
+    await started
+    await runner.waitForTeardown?.()
+    await writeFile(
+      join(fixture.workspace, '.dsh', 'workflows', 'review-roles.json'),
+      '{not json',
+      'utf8',
+    )
+    const second = runner.run(roleRequest(fixture))
+    await until(() => fake.rounds.length === 2)
+    expect(fake.sent).toHaveLength(0)
+    expect(fake.rounds[1]?.childId).toBe('child-2')
+    fake.rounds[1]?.result.resolve({
+      stopReason: 'completed',
+      output: [{ type: 'text', text: 'v2' }],
+    })
+    await second
+    await runner.waitForTeardown?.()
+    expect((await roleStore(fixture.workspace)).roles[0]).toMatchObject({ childId: 'child-2' })
+  })
+
+  it('starts fresh when the review checkout path changes', async () => {
+    const fixture = await roleFixture()
+    const fake = roleRuntime()
+    const identity = roleAgent('session-1')
+    const runner = hostSubagentRunner(fake.runtime, identity.agent)
+    const started = runner.run(roleRequest(fixture))
+    await until(() => fake.rounds.length === 1)
+    fake.rounds[0]?.result.resolve({
+      stopReason: 'completed',
+      output: [{ type: 'text', text: 'v1' }],
+    })
+    await started
+    await runner.waitForTeardown?.()
+    const moved = join(fixture.workspace, '.dsh', 'workflows', 'snapshots', 'review-unit-2')
+    await mkdir(moved, { recursive: true })
+    const second = runner.run(roleRequest({ ...fixture, cwd: moved }))
+    await until(() => fake.rounds.length === 2)
+    expect(fake.sent).toHaveLength(0)
+    expect(fake.rounds[1]?.childId).toBe('child-2')
+    fake.rounds[1]?.result.resolve({
+      stopReason: 'completed',
+      output: [{ type: 'text', text: 'v2' }],
+    })
+    await second
+    await runner.waitForTeardown?.()
+    expect((await roleStore(fixture.workspace)).roles[0]).toMatchObject({ childId: 'child-2' })
+  })
+
+  it('starts a fresh child when the stored child cannot be continued', async () => {
     const fixture = await roleFixture()
     const fake = roleRuntime({ failSend: 'subagent "child-1" has no supported continuation state' })
     const identity = roleAgent('session-1')
@@ -671,8 +755,41 @@ describe('durable review roles', () => {
     await first
     await runner.waitForTeardown?.()
     const second = runner.run(roleRequest(fixture))
-    await expect(second).rejects.toThrow(/could not continue review-unit child child-1/u)
-    expect(fake.rounds).toHaveLength(1)
+    await until(() => fake.rounds.length === 2)
+    // The unusable child accepted no prompt; the fresh child took the round.
+    expect(fake.sent).toHaveLength(0)
+    expect(fake.rounds[1]?.childId).toBe('child-2')
+    fake.rounds[1]?.result.resolve({
+      stopReason: 'completed',
+      output: [{ type: 'text', text: 'v2' }],
+    })
+    expect(await second).toMatchObject({ childId: 'child-2', text: 'v2' })
+    await runner.waitForTeardown?.()
+    // The unusable entry is replaced by the child that actually ran.
+    expect((await roleStore(fixture.workspace)).roles[0]).toMatchObject({ childId: 'child-2' })
+  })
+
+  it('releases teardown when an abort lands before the prompt is accepted', async () => {
+    const fixture = await roleFixture()
+    const fake = roleRuntime({ holdSend: true })
+    const identity = roleAgent('session-1')
+    const runner = hostSubagentRunner(fake.runtime, identity.agent)
+    const first = runner.run(roleRequest(fixture))
+    await until(() => fake.rounds.length === 1)
+    fake.rounds[0]?.result.resolve({
+      stopReason: 'completed',
+      output: [{ type: 'text', text: 'v1' }],
+    })
+    await first
+    await runner.waitForTeardown?.()
+    const controller = new AbortController()
+    const second = runner.run(roleRequest(fixture), controller.signal)
+    await until(() => fake.sent.length === 1)
+    controller.abort()
+    // The cold resume was cancelled before acceptance: nothing can settle, so
+    // the round must fail and release its teardown hold instead of quarantining.
+    await expect(second).rejects.toThrow(/aborted before acceptance/u)
+    await expect(runner.waitForTeardown?.()).resolves.toBeUndefined()
   })
 
   it('interrupts the continued child on abort and holds teardown for its settlement', async () => {

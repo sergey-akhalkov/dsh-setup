@@ -32,7 +32,16 @@ export function hostSubagentRunner(runtime, agent) {
     let startState = 'idle';
     let startError;
     const startWaiters = [];
-    const owner = String(agent.id);
+    // The owning review unit is bound to its subagent tree root, not to a
+    // delegate that happened to invoke the review tool.
+    const owner = (() => {
+        try {
+            return String(runtime.rootOf?.(agent)?.id ?? agent.id);
+        }
+        catch {
+            return String(agent.id);
+        }
+    })();
     const settleStart = (error) => {
         startState = error === undefined ? 'started' : 'failed';
         startError = error;
@@ -151,11 +160,20 @@ export function hostSubagentRunner(runtime, agent) {
                 stored.fingerprint === role.fingerprint &&
                 stored.cwd === role.cwd &&
                 typeof runtime.sendMessage === 'function') {
-                return continueRole({
-                    ...role,
-                    childId: stored.childId,
-                    ...(stored.thread === undefined ? {} : { thread: stored.thread }),
-                }, request.prompt, controller);
+                try {
+                    return await continueRole({
+                        ...role,
+                        childId: stored.childId,
+                        ...(stored.thread === undefined ? {} : { thread: stored.thread }),
+                    }, request.prompt, request.provider, controller);
+                }
+                catch (error) {
+                    // An unusable stored child is not a live round: the spec starts a
+                    // fresh child for this unit/root and the fresh start replaces the
+                    // entry. A cancelled round is not "unusable" and fails as such.
+                    if (controller.aborted)
+                        throw error;
+                }
             }
             const options = {
                 ...(request.agentOptions ?? {}),
@@ -312,7 +330,7 @@ export function hostSubagentRunner(runtime, agent) {
         },
     };
     /** Continue one unit's durable child and translate its settlement into a result. */
-    async function continueRole(role, prompt, controller) {
+    async function continueRole(role, prompt, provider, controller) {
         const childId = role.childId;
         const target = childId;
         const before = role.thread;
@@ -320,11 +338,14 @@ export function hostSubagentRunner(runtime, agent) {
         // stored thread into it before the child resumes.
         if (before !== undefined)
             await restoreReviewRoleThread(role.cwd, before).catch(() => undefined);
+        let settled = false;
+        let off;
         const end = new Promise((resolve) => {
-            const off = agent.ctx.on('subagent/end', (info) => {
+            off = agent.ctx.on('subagent/end', (info) => {
                 if (String(info.id) !== childId)
                     return;
-                off();
+                off?.();
+                settled = true;
                 resolve(info);
             });
         });
@@ -342,7 +363,8 @@ export function hostSubagentRunner(runtime, agent) {
         };
         // The round's teardown is the settlement itself; an abort interrupts the
         // child and waits for that settlement so the checkout is never released
-        // under a running reviewer.
+        // under a running reviewer. Only an accepted prompt can settle, so a
+        // pre-acceptance failure never holds the item.
         const item = {
             dispose: async () => {
                 stop();
@@ -354,13 +376,15 @@ export function hostSubagentRunner(runtime, agent) {
             stop();
         else
             controller.addEventListener('abort', stop, { once: true });
+        let accepted = false;
         try {
             await runtime.sendMessage(agent, target, [{ type: 'text', text: prompt }], {
                 signal: controller,
             });
+            accepted = true;
             settleStart();
-            const settled = await end;
-            const text = textOf(settled.lastAssistantMessage);
+            const ended = await end;
+            const text = textOf(ended.lastAssistantMessage);
             // The settled turn already wrote its provider thread into the checkout.
             const after = await readReviewRoleThread(role.cwd, childId).catch(() => undefined);
             await preserveReviewRoleThread(role.workspace, role.key, childId, role.cwd).catch(() => undefined);
@@ -376,25 +400,32 @@ export function hostSubagentRunner(runtime, agent) {
                 };
             return {
                 childId,
-                completed: settled.stopReason === 'completed',
+                completed: ended.stopReason === 'completed',
                 ...(text === '' ? {} : { text }),
                 ...(thread === undefined ? {} : thread),
             };
         }
         catch (error) {
+            // A pre-acceptance failure is an unusable stored child: the caller starts
+            // a fresh one. A failure after acceptance is a live round failure.
+            if (!accepted)
+                throw error;
             const providerMessage = error instanceof Error ? error.message : String(error);
-            const failure = new ProviderStartError(`review target "${role.key.reviewer}" (provider "spawn") could not continue review-unit child ${childId}: ${providerMessage.slice(0, 300)}; the review failed without starting a fresh child — remove .dsh/workflows/review-roles.json or repair that child, then re-run the review`, providerMessage);
+            const failure = new ProviderStartError(`review target "${role.key.reviewer}" (provider "${provider}") was interrupted while continuing review-unit child ${childId}: ${providerMessage.slice(0, 300)}; the review failed instead of starting a fresh child`, providerMessage);
             settleStart(failure);
             throw failure;
         }
         finally {
             controller.removeEventListener('abort', stop);
-            // A settled round needs no teardown wait; an aborted one is held until
-            // its settlement confirms, exactly like a disposable activation.
-            if (!interrupted) {
+            // A settled round needs no teardown wait; an accepted prompt that is
+            // still running is held until its settlement confirms. Nothing else can
+            // settle this round, so its listener is removed and no hold remains.
+            const held = accepted && interrupted && !settled;
+            if (!held) {
                 const index = pendingTeardowns.indexOf(item);
                 if (index >= 0)
                     pendingTeardowns.splice(index, 1);
+                off?.();
             }
         }
     }
