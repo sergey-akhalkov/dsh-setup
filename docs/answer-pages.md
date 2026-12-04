@@ -11,9 +11,15 @@ project is MIT licensed, copyright (c) 2026 Answer me with HTML contributors, ma
 
 ## What the plugin ships
 
-One contribution: the on-demand `answer-me-with-html` skill in the agent skill catalog. It has no
-always-on system-prompt section, no tool, and no Client half, so a session that never uses it pays only
-the catalog description.
+Two prompt contributions:
+
+- **A short always-on trigger section.** `dsh-studio:answer-page` (order 140) is a system-prompt
+  section, so a session receives it before the reply is composed without loading a skill. It decides
+  when the answer takes a page; the render flow stays in the skill.
+- **One on-demand skill.** `answer-me-with-html` in the agent skill catalog carries the upstream prompt
+  plus the DeepSeek Harness adapter note. It costs only its catalog description until invoked.
+
+The package ships no tool and no Client half, so nothing runs until the skill is invoked.
 
 The vendored files live in `packages/plugin-answer-page/assets/answer-me-with-html/` and are pinned in
 `answer-page.lock.json`:
@@ -31,15 +37,18 @@ installation; the CLI runs only when the skill is invoked.
 
 ## When a page is produced
 
-The upstream prompt invites liberal use. In this deployment the adapter note sets the policy:
+The always-on section sets the trigger before the reply is composed, and the adapter note repeats the
+same policy in the loaded skill:
 
-- produce a page proactively when the explanation is complex enough that a flow, comparison,
-  hierarchy, ranked list, or state machine carries it — without waiting to be asked — and when the
-  user asks for one or for a visual explanation;
-- produce no page for a code answer, a delegated report, a one-line fact, small talk, or a request
-  for plain text;
-- there is no always-on mode: not every answer gets a page, and a video is rendered only when the
-  user explicitly asks for one.
+- the agent checks the answer's shape; when it will explain a flow, architecture, request path,
+  comparison of three or more options, hierarchy, ranked findings, or a state machine, the agent loads
+  the skill and renders one page even when the user did not ask;
+- the answer stays text for small talk, a one-line fact, a code-change reply that is only a diff, a
+  delegated report, and a request for plain text;
+- "stop answer pages" suspends the section for the rest of the session;
+- the section is a deployment trigger with exclusions, not the upstream always-on mode: the
+  `[answer-me-with-html always-on]` reminder stays disabled, and a video is rendered only when the
+  user asks for one.
 
 The page is for a reply to the user. A delegated report returned to a parent agent stays text unless
 the delegated task explicitly asks for a page.
@@ -89,6 +98,10 @@ never replaces its vendored content at runtime. The setting is per invocation, s
   policy in the adapter note; it does not reimplement the layout engine.
 - The renderer reports the checks it performs, and fixing them can take a second render. The adapter
   caps those fixes at two and falls back to a text answer.
+- The always-on section is paid on every step and is a hard budget, not a preference: it is bounded at
+  150 estimated tokens (600 bytes), the registered text measures 592 bytes (148 estimated tokens), and
+  `packages/plugin-answer-page/test/budget.test.ts` fails above the ceiling, where one token is one
+  quarter of the UTF-8 byte count.
 
 ## Provenance and attribution
 
@@ -116,7 +129,21 @@ dsh plugin --profile desktop add "git+https://github.com/sergey-akhalkov/dsh-stu
 ```
 
 Use either the full setup or the individual plugin for this package, never both: installing both
-mounts the same row twice. Disable the row in the profile's `cordis.patch.yml` to remove the skill:
+mounts the same row twice.
+
+Keep the skill and drop only the always-on section by overriding the row in the profile's
+`cordis.patch.yml`:
+
+```yaml
+- id: dsh-studio-answer-page
+  config:
+    alwaysOn: false
+```
+
+A patch replaces the whole `config` object for the row, so restate every option the row needs; this row
+only has `alwaysOn`. Restart DeepSeek Harness after editing the profile patch.
+
+Disable the row to remove the skill and the section:
 
 ```yaml
 - id: dsh-studio-answer-page
@@ -124,7 +151,7 @@ mounts the same row twice. Disable the row in the profile's `cordis.patch.yml` t
 ```
 
 The skill name is `answer-me-with-html`. A project or user skill with the same name takes precedence
-over the packaged one. The plugin has no configuration.
+over the packaged one.
 
 ## Updates
 
