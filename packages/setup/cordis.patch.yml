@@ -335,9 +335,10 @@
       - id: answer-page
         label: Answer page
         kind: guidance
-        trigger: the answer-me-with-html skill is loaded
+        trigger: the answer-page rules are assembled or the answer-me-with-html skill is loaded
         goal: a visual answer is rendered as one self-contained page
         mounted:
+          section: dsh-studio:answer-page
           skill: answer-me-with-html
       - id: hindsight
         label: Hindsight memory
