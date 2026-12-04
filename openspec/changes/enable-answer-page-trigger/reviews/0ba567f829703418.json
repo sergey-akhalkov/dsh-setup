@@ -1,0 +1,16 @@
+{
+  "rule": "task-review",
+  "change": "enable-answer-page-trigger",
+  "scope": "task",
+  "taskId": "0ba567f829703418",
+  "digest": "fc2941a80b0d88b19ee11a7e08dc9fb5d33c55a85a43e6b9ce6d217badf7b288",
+  "worktreeDigest": "31f360e3b75095a37de4b9f197714b3039b285d22f65a7a7b3fbaab3e11b38e9",
+  "verdict": "PASS",
+  "findings": [],
+  "target": {
+    "provider": "codex-subagent",
+    "model": "gpt-6.2-astra",
+    "reasoningEffort": "xhigh"
+  },
+  "time": "2026-12-04T12:57:02.314Z"
+}

@@ -19,7 +19,7 @@ Two prompt contributions:
 - **One on-demand skill.** `answer-me-with-html` in the agent skill catalog carries the upstream prompt
   plus the DeepSeek Harness adapter note. It costs only its catalog description until invoked.
 
-The package ships no tool and no Client half, so nothing runs until the skill is invoked.
+The package ships no tool and no Client half; the bundled CLI runs only when the skill is invoked.
 
 The vendored files live in `packages/plugin-answer-page/assets/answer-me-with-html/` and are pinned in
 `answer-page.lock.json`:
@@ -49,6 +49,9 @@ same policy in the loaded skill:
 - the section is a deployment trigger with exclusions, not the upstream always-on mode: the
   `[answer-me-with-html always-on]` reminder stays disabled, and a video is rendered only when the
   user asks for one.
+
+An explicit request for a page or a visual explanation also renders a page, even when the answer does
+not match one of those shapes.
 
 The page is for a reply to the user. A delegated report returned to a parent agent stays text unless
 the delegated task explicitly asks for a page.
