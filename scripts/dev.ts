@@ -23,6 +23,7 @@ import {
   installArgs,
   linkSpec,
   managedNames,
+  mirroredInstallSpec,
   mirrorPlan,
   parseDevArgs,
   patchBaseText,
@@ -258,6 +259,28 @@ export async function runDev(options: DevRunOptions): Promise<number> {
   }
   log(cliDisplay(cli, probe.version))
 
+  const desktopDir = join(home, 'profiles', 'desktop')
+  const desktopManifestPath = join(desktopDir, 'package.json')
+  const desktopPatchPath = join(desktopDir, 'cordis.patch.yml')
+  const setupPatchPath = join(setupPackageDir, 'cordis.patch.yml')
+  const readProfileText = (path: string): string | undefined =>
+    existsSync(path) ? readFileSync(path, 'utf8') : undefined
+
+  // Check the effective patch before the profile is initialized: a refused first
+  // launch must not create the development profile or write its patch, and the
+  // seed check still has to see a legacy Desktop patch.
+  const desktopPatch = readProfileText(desktopPatchPath)
+  const refuseStaleTargets = (base: string | undefined): boolean => {
+    const stale = staleRowTargets(base, setupRowIds(readProfileText(setupPatchPath) ?? ''))
+    for (const staleTarget of stale) {
+      log(
+        `the ${DEV_PROFILE} patch still targets the stale row "${staleTarget.id}"; retarget it to "${staleTarget.retarget}" or remove it from the profile patch`,
+      )
+    }
+    return stale.length > 0
+  }
+  if (refuseStaleTargets(patchBaseText(readProfileText(paths.patchPath), desktopPatch))) return 1
+
   const manifestExists = existsSync(paths.manifestPath)
   if (!manifestExists || parsed.refresh) {
     if (manifestExists) log(`replacing the ${DEV_PROFILE} profile from the shipped template`)
@@ -296,9 +319,6 @@ export async function runDev(options: DevRunOptions): Promise<number> {
 
   // Mirror the desktop profile's selection so the web host mounts the same
   // bundles. The desktop profile is read only; it is never written here.
-  const desktopDir = join(home, 'profiles', 'desktop')
-  const desktopManifestPath = join(desktopDir, 'package.json')
-  const desktopPatchPath = join(desktopDir, 'cordis.patch.yml')
   const desktop = existsSync(desktopManifestPath)
     ? readJson<{
         dependencies?: Record<string, string>
@@ -323,7 +343,11 @@ export async function runDev(options: DevRunOptions): Promise<number> {
     writeFileSync(paths.manifestPath, `${JSON.stringify(current, null, 2)}\n`, 'utf8')
     for (const entry of mirror.installs) {
       if (current.dependencies?.[entry.name] === entry.spec) continue
-      const added = runCommand(cliSpawnLine(cli, installArgs(DEV_PROFILE, entry.spec)), cwd, env)
+      const added = runCommand(
+        cliSpawnLine(cli, installArgs(DEV_PROFILE, mirroredInstallSpec(entry.name, entry.spec))),
+        cwd,
+        env,
+      )
       if (added.status !== 0) {
         log(`cannot install ${entry.name}: ${detail(added)}`)
         return 1
@@ -331,28 +355,12 @@ export async function runDev(options: DevRunOptions): Promise<number> {
     }
   }
 
-  const existingPatch = existsSync(paths.patchPath)
-    ? readFileSync(paths.patchPath, 'utf8')
-    : undefined
-  const desktopPatch = existsSync(desktopPatchPath)
-    ? readFileSync(desktopPatchPath, 'utf8')
-    : undefined
+  const existingPatch = readProfileText(paths.patchPath)
   // Only a development profile with no entries of its own is seeded from the
   // Desktop patch; a later start keeps the entries the running page wrote here.
   const patchBase = patchBaseText(existingPatch, desktopPatch)
-  const setupPatchPath = join(setupPackageDir, 'cordis.patch.yml')
-  const stale = staleRowTargets(
-    patchBase,
-    setupRowIds(existsSync(setupPatchPath) ? readFileSync(setupPatchPath, 'utf8') : ''),
-  )
-  if (stale.length > 0) {
-    for (const target of stale) {
-      log(
-        `the ${DEV_PROFILE} patch still targets the stale row "${target.id}"; retarget it to "${target.retarget}" or remove it from the profile patch`,
-      )
-    }
-    return 1
-  }
+  // A refresh may have replaced the patch after the pre-init check.
+  if (refuseStaleTargets(patchBase)) return 1
   const patch =
     parsed.mode === 'plugin'
       ? patchText(patchBase, 'plugin', { libDir: target.libDir ?? join(home, 'lib') })

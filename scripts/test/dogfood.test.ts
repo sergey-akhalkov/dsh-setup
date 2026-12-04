@@ -66,6 +66,14 @@ describe('patchRowIds', () => {
   it('ignores a line that only looks like a row target', () => {
     expect(patchRowIds('  - id: ui-theme\n- insert:\n    - id: nested\n')).toEqual([])
   })
+
+  it('reads a top-level target with an inline comment, flow style, or a reordered id', () => {
+    expect(patchRowIds('- id: commented # keep memory off\n  disabled: true\n')).toEqual([
+      'commented',
+    ])
+    expect(patchRowIds('[{ id: flow, disabled: true }]')).toEqual(['flow'])
+    expect(patchRowIds('- disabled: true\n  id: reordered\n')).toEqual(['reordered'])
+  })
 })
 
 describe('dumpEntryBlock', () => {
@@ -255,6 +263,15 @@ describe('patchExplicitDisabled', () => {
     const patch =
       '- id: dsh-setup-adapter\n  config:\n    serverName: nuphus-mcp\n- id: dsh-setup-other\n  disabled: false\n'
     expect([...patchExplicitDisabled(patch)]).toEqual(['dsh-setup-other'])
+  })
+
+  it('finds an explicit disabled set on a commented id or before the id', () => {
+    expect([
+      ...patchExplicitDisabled('- id: commented # keep memory off\n  disabled: true\n'),
+    ]).toEqual(['commented'])
+    expect([...patchExplicitDisabled('- disabled: false\n  id: reordered\n')]).toEqual([
+      'reordered',
+    ])
   })
 })
 

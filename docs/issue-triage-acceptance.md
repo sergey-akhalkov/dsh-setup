@@ -163,20 +163,30 @@ and the closed state on #16 suppressed a second close.
 The same write-path fixture now carries a pre-rename comment on #17,
 `<!-- dsh-setup:change=ignored-artifacts --> Tracked in ignored-artifacts (legacy marker from before
 the rename).`, and the gh stub serves it back through `issue view 17 --json number,comments`
-(`packages/plugin-issue-triage/test/gh-stub.test.ts`, "serves a legacy-marker comment on the
-write-path scenario for the rerun"). The write-back rule reads both spellings, so a rerun over that
-comment posts no second triage comment: the recorded marker check matched the legacy spelling; zero
-mutating calls were made.
+(`packages/plugin-issue-triage/test/gh-stub.test.ts`, "runs the write-back rerun over the legacy
+marker with no mutating call"). That test replays the skill's write-back step for the rerun: it reads
+the issue's comments, applies the both-spellings marker rule, and posts the triage comment only when
+the marker is absent. The recorded stub invocation log is exactly the one read:
+
+```text
+{"args":["issue","view","17","--json","number,comments"],"exit":0}
+```
+
+The fixture's comment count stays at two and the stub state file is never written, so the rerun posts
+no second triage comment. The both-spellings rule itself is prose in the skill and is pinned by
+`packages/plugin-issue-triage/test/skill-content.test.ts`; this test records the stub's read-only
+behavior for that rule.
 
 ## Verification
 
-- `pnpm exec vitest run packages/plugin-issue-triage/test` — 28 tests in 3 files pass: the skill
+- `pnpm exec vitest run packages/plugin-issue-triage/test` — 30 tests in 3 files pass: the skill
   content pins every section, the verdict vocabulary, the evidence rule, the supported complete
   inventory, the closes, the cap, the drafts path, the promotion call, the subagent brief, the four
   templates, the report columns, and the worked example's placeholders; the provider test pins the
   catalog candidate, the frontmatter description, the adapter note, no import-time registration, and
   the generated enabled row; the stub test pins PATH precedence, the exit code, the recorded
-  arguments, the `--limit` cap, the `--paginate` refusal, and the persisted comment.
+  arguments, the `--limit` cap, the `--paginate` refusal, the persisted comment, and the legacy-marker
+  rerun's one read with zero mutating calls.
 - `pnpm validate:composition` — exit 0 against DSH 0.2.2-rc.2, including the new `issue-triage` steps:
   the setup composes the row enabled with no configuration, and a profile patch with `disabled: true`
   composes it disabled. That is the real loader's decision that keeps the skill out of the catalog,

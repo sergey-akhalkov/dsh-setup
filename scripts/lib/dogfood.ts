@@ -14,7 +14,7 @@
  * messages unit-testable without a Harness install.
  */
 
-import { parse } from 'yaml'
+import { parse, parseDocument } from 'yaml'
 
 /** The setup bundle name appended last by the installer. */
 export const SETUP_BUNDLE = '@dsh-studio/setup'
@@ -92,23 +92,38 @@ function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 }
 
+/** Top-level patch entries as plain objects; unreadable YAML contributes nothing. */
+function patchEntries(patchText: string): Array<Record<string, unknown>> {
+  let contents: unknown
+  try {
+    const document = parseDocument(patchText)
+    if (document.errors.length > 0) return []
+    contents = document.toJS()
+  } catch {
+    return []
+  }
+  if (!Array.isArray(contents)) return []
+  return contents.filter(
+    (entry): entry is Record<string, unknown> =>
+      typeof entry === 'object' && entry !== null && !Array.isArray(entry),
+  )
+}
+
 /**
  * Top-level row ids a patch file documents.
  *
- * The patch format is a top-level YAML array; a row target starts at column 0
- * with `- id:`. Nested `id:` keys (for example model entries inside a row's
- * config) are indented and deliberately ignored.
+ * The patch format is a top-level YAML array, so the text is parsed: an inline
+ * comment, a flow-style entry, or an id after another key cannot hide a row.
+ * Nested `id:` keys (for example model entries inside a row's config) are
+ * deliberately ignored.
  */
 export function patchRowIds(patchText: string): string[] {
   const ids: string[] = []
   const seen = new Set<string>()
-  for (const line of patchText.split(/\r?\n/)) {
-    const match = /^-[ \t]+id:[ \t]*(?:'((?:[^']|'')+)'|"([^"]+)"|([^\s#'"]+))[ \t]*$/.exec(line)
-    if (match === null) continue
-    const id = (match[1]?.replaceAll("''", "'") ?? match[2] ?? match[3] ?? '').trim()
-    if (id === '' || seen.has(id)) continue
-    seen.add(id)
-    ids.push(id)
+  for (const entry of patchEntries(patchText)) {
+    if (typeof entry.id !== 'string' || entry.id === '' || seen.has(entry.id)) continue
+    seen.add(entry.id)
+    ids.push(entry.id)
   }
   return ids
 }
@@ -116,14 +131,9 @@ export function patchRowIds(patchText: string): string[] {
 /** Row ids whose owner patch entry sets the row-level `disabled` flag explicitly. */
 export function patchExplicitDisabled(patchText: string): Set<string> {
   const ids = new Set<string>()
-  let current: string | undefined
-  for (const line of patchText.split(/\r?\n/)) {
-    const match = /^-[ \t]+id:[ \t]*(?:'((?:[^']|'')+)'|"([^"]+)"|([^\s#'"]+))[ \t]*$/.exec(line)
-    if (match !== null) {
-      current = (match[1]?.replaceAll("''", "'") ?? match[2] ?? match[3] ?? '').trim()
-      continue
-    }
-    if (current !== undefined && /^ {2}disabled:/.test(line)) ids.add(current)
+  for (const entry of patchEntries(patchText)) {
+    if (typeof entry.id !== 'string' || !Object.hasOwn(entry, 'disabled')) continue
+    ids.add(entry.id)
   }
   return ids
 }

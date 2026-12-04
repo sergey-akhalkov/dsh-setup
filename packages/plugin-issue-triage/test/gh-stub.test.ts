@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process'
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { delimiter, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -119,5 +119,33 @@ describe.skipIf(!onWindows)('gh stub fixture', () => {
     expect(
       bodies.some((body) => body.includes('<!-- dsh-setup:change=ignored-artifacts -->')),
     ).toBe(true)
+  })
+
+  it('runs the write-back rerun over the legacy marker with no mutating call', () => {
+    const options: RunOptions = {
+      log: 'legacy-rerun.log',
+      state: 'legacy-rerun-state.json',
+      issues: writePathIssues,
+    }
+    const marker = /<!-- (?:dsh-studio|dsh-setup):change=/u
+    // The skill's write-back step: read the issue, skip the comment when either
+    // marker spelling is already there, and post it only when it is absent.
+    const writeBack = (): void => {
+      const view = gh('issue view 17 --json number,comments', options)
+      const { comments } = JSON.parse(view.stdout) as { comments: { body: string }[] }
+      if (comments.some((comment) => marker.test(comment.body))) return
+      gh(
+        'issue comment 17 --body <!-- dsh-studio:change=ignored-artifacts --> Tracked in ignored-artifacts.',
+        options,
+      )
+    }
+    writeBack()
+    // One read, no comment or close, and the fixture's two comments are unchanged.
+    expect(invocations(options.log)).toEqual([
+      { args: ['issue', 'view', '17', '--json', 'number,comments'], exit: 0 },
+    ])
+    expect(existsSync(join(scratch, options.state ?? ''))).toBe(false)
+    const view = gh('issue view 17 --json number,comments', options)
+    expect((JSON.parse(view.stdout) as { comments: unknown[] }).comments).toHaveLength(2)
   })
 })

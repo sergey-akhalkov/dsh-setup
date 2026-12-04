@@ -502,6 +502,17 @@ export function installArgs(profile: string, spec: string): string[] {
   return ['plugin', '--profile', profile, 'add', spec]
 }
 
+/**
+ * The `plugin add` argument a mirrored desktop dependency needs. A registry
+ * version or range has to name its package, or the CLI resolves `^1.2.3` as a
+ * package name; a protocol or relative-path spec is already complete.
+ */
+export function mirroredInstallSpec(name: string, spec: string): string {
+  // shortcut: a bare GitHub "owner/repo" shorthand is treated as a registry
+  // spec; add the `github:` prefix when a profile starts using that shorthand.
+  return /^(?:[A-Za-z][A-Za-z0-9+.-]*:|[./\\])/u.test(spec) ? spec : `${name}@${spec}`
+}
+
 /** Arguments that remove a managed dependency and its selection. */
 export function removeArgs(profile: string, name: string): string[] {
   return ['plugin', '--profile', profile, 'remove', name]

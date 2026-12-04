@@ -264,50 +264,57 @@ describe('close-issues apply', () => {
     expect(issues[9]?.state).toBe('OPEN')
   })
 
-  it('retries a closeout whose legacy-marker comment posted and whose close failed', () => {
-    const plan = planFromChanges([
-      {
-        name: 'demo',
-        date: '2026-11-24',
-        changePath: 'openspec/changes/archive/2026-11-24-demo',
-        fixes: [7],
-      },
-    ])
-    const issue: FakeIssue = {
-      state: 'OPEN',
-      labels: [],
-      comments: [],
-      url: 'https://github.com/o/r/issues/7',
-    }
-    let failClose = true
-    const calls: string[][] = []
-    const command: Command = (name, args) => {
-      calls.push([name, ...args])
-      if (args[1] === 'view') return ok(JSON.stringify(issue))
-      if (args[1] === 'comment') {
-        issue.comments.push({ body: String(args[4]) })
-        return ok('')
+  it.each([
+    ['current', 'dsh-studio'],
+    ['legacy', 'dsh-setup'],
+  ])(
+    'retries a closeout whose %s-marker comment posted and whose close failed',
+    (_label, scope) => {
+      const plan = planFromChanges([
+        {
+          name: 'demo',
+          date: '2026-11-24',
+          changePath: 'openspec/changes/archive/2026-11-24-demo',
+          fixes: [7],
+        },
+      ])
+      const issue: FakeIssue = {
+        state: 'OPEN',
+        labels: [],
+        comments: [],
+        url: 'https://github.com/o/r/issues/7',
       }
-      if (args[1] === 'close') {
-        if (failClose) {
-          failClose = false
-          return { status: 1, stdout: '', stderr: 'gh: network error' }
+      let failClose = true
+      const calls: string[][] = []
+      const command: Command = (name, args) => {
+        calls.push([name, ...args])
+        if (args[1] === 'view') return ok(JSON.stringify(issue))
+        if (args[1] === 'comment') {
+          issue.comments.push({ body: String(args[4]) })
+          return ok('')
         }
-        issue.state = 'CLOSED'
+        if (args[1] === 'close') {
+          if (failClose) {
+            failClose = false
+            return { status: 1, stdout: '', stderr: 'gh: network error' }
+          }
+          issue.state = 'CLOSED'
+          return ok('')
+        }
         return ok('')
       }
-      return ok('')
-    }
-    const comments = () => calls.filter((call) => call[2] === 'comment')
-    expect(() => applyPlan(plan, 'v2.0.0', command, () => undefined)).toThrow(
-      /closing issue 7 failed/,
-    )
-    expect(comments()).toHaveLength(1)
-    // The failed run persisted the new marker; a legacy-marker comment from an
-    // older tool must be recognized the same way so a retry never duplicates.
-    issue.comments = [{ body: '<!-- dsh-setup:closed-by=v2.0.0 -->' }]
-    applyPlan(plan, 'v2.0.0', command, () => undefined)
-    expect(comments()).toHaveLength(1)
-    expect(issue.state).toBe('CLOSED')
-  })
+      const comments = () => calls.filter((call) => call[2] === 'comment')
+      expect(() => applyPlan(plan, 'v2.0.0', command, () => undefined)).toThrow(
+        /closing issue 7 failed/,
+      )
+      expect(comments()).toHaveLength(1)
+      // The failed run persisted its comment; an older tool may have written the
+      // legacy spelling. Either marker suppresses the retry comment.
+      issue.comments = [{ body: `<!-- ${scope}:closed-by=v2.0.0 -->` }]
+      applyPlan(plan, 'v2.0.0', command, () => undefined)
+      expect(comments()).toHaveLength(1)
+      expect(issue.comments).toHaveLength(1)
+      expect(issue.state).toBe('CLOSED')
+    },
+  )
 })
