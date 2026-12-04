@@ -62,7 +62,10 @@ interface Harness {
   readonly component?: (props: { sessionId?: string }) => unknown
   readonly cleanup: () => void
   readonly listenerCount: () => number
+  readonly mount: (sessionId: string) => void
+  readonly lastTree: () => unknown
   readonly publish: (rows: Record<string, readonly JobRow[]>) => void
+  readonly publishUnrelated: () => void
 }
 
 function renderHarness(rows: Record<string, readonly JobRow[]>, withJobs = true): Harness {
@@ -75,15 +78,22 @@ function renderHarness(rows: Record<string, readonly JobRow[]>, withJobs = true)
   let options: RegisteredOptions | undefined
   let component: ((props: { sessionId?: string }) => unknown) | undefined
   let currentRows = rows
-  const listeners: Array<() => void> = []
+  let currentSession: string | undefined
+  let lastTree: unknown
+  let storeListener: (() => void) | undefined
+  const rerender = (): void => {
+    lastTree = renderElement(component?.({ sessionId: currentSession }))
+  }
 
   const jobs = withJobs
     ? {
         state: {
           getSnapshot: () => ({ rows: currentRows }),
           subscribe: (listener: () => void) => {
-            listeners.push(listener)
-            return () => {}
+            storeListener = listener
+            return () => {
+              if (storeListener === listener) storeListener = undefined
+            }
           },
         },
         watchRows: (sessionId: string) => {
@@ -148,8 +158,14 @@ function renderHarness(rows: Record<string, readonly JobRow[]>, withJobs = true)
           subscribe: (listener: () => void) => () => void,
           getSnapshot: () => unknown,
         ) => {
-          subscribe(() => {})
-          return getSnapshot()
+          let latest = getSnapshot()
+          subscribe(() => {
+            const next = getSnapshot()
+            if (Object.is(next, latest)) return
+            latest = next
+            rerender()
+          })
+          return latest
         },
       }
     }
@@ -174,10 +190,21 @@ function renderHarness(rows: Record<string, readonly JobRow[]>, withJobs = true)
     cleanup: () => {
       for (const cleanup of cleanups) cleanup()
     },
-    listenerCount: () => listeners.length,
+    listenerCount: () => (storeListener === undefined ? 0 : 1),
+    mount: (sessionId) => {
+      currentSession = sessionId
+      rerender()
+    },
+    lastTree: () => lastTree,
     publish: (nextRows) => {
       currentRows = nextRows
-      for (const listener of listeners) listener()
+      storeListener?.()
+    },
+    publishUnrelated: () => {
+      // A different snapshot object with the same row arrays: the selector for
+      // this row must keep its identity, so the mark does not rerender.
+      currentRows = { ...currentRows }
+      storeListener?.()
     },
   }
 }
@@ -262,12 +289,20 @@ describe('live-jobs Client half', () => {
 
   it('drops the mark when the last live job settles on the same mounted row', () => {
     const harness = renderHarness({ 'session-a': [{ owner: 'session-a', status: 'running' }] })
-    const first = renderElement(harness.component?.({ sessionId: 'session-a' })) as RenderedElement
+    harness.mount('session-a')
+    const first = harness.lastTree() as RenderedElement
     expect(first.props['aria-label']).toBe('1 background job running')
     expect(harness.listenerCount()).toBe(1)
     harness.publish({ 'session-a': [{ owner: 'session-a', status: 'completed' }] })
-    const second = renderElement(harness.component?.({ sessionId: 'session-a' }))
-    expect(second).toBeNull()
+    expect(harness.lastTree()).toBeNull()
+  })
+
+  it('does not re-render the row for an unrelated snapshot frame', () => {
+    const harness = renderHarness({ 'session-a': [{ owner: 'session-a', status: 'running' }] })
+    harness.mount('session-a')
+    const before = harness.lastTree()
+    harness.publishUnrelated()
+    expect(harness.lastTree()).toBe(before)
   })
 
   it('watches only the rendered session and releases the watch on unmount', () => {
