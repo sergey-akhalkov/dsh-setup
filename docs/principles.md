@@ -28,9 +28,10 @@ one prompt section and one skill provider over the Markdown files that ship insi
 | This working contract (with footer)  | 6,300 bytes | ~1.6k tokens        |
 | **Both, active (this page)**         |             | **~2.3k tokens**    |
 
-The setup also ships the [RTK token workflow](rtk.md) routing rule and the [Serena code
-guidance](serena.md) trigger, which add about 0.2k tokens each per step; with both active the combined
-cost is about 2.7k. The table above counts only the two contributions this page owns.
+The setup also ships the [RTK token workflow](rtk.md) routing rule, the [Serena code
+guidance](serena.md) trigger, and the [answer-page](answer-pages.md) trigger, which add about 0.2k,
+0.2k, and 0.15k tokens per step; with all active the combined cost is about 2.85k. The table above
+counts only the two contributions this page owns.
 
 The contract is a hard budget, not a preference: `packages/plugin-working-principles/test/budget.test.ts`
 fails when the registered section (contract plus its footer) exceeds 1,575 estimated tokens, where a

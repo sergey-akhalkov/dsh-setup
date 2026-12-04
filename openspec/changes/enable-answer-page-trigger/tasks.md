@@ -28,32 +28,32 @@ setup tree, and the docs; the lead owns every group and no independent lane exis
 
 ## 2. Documentation and market metadata (owns `docs/plugins.md`, `docs/answer-pages.md`, `README.md`, `packages/plugin-answer-page/locale/en.json`)
 
-- [ ] 2.1 Update the Answer pages section of `docs/plugins.md`: one skill plus one short always-on
+- [x] 2.1 Update the Answer pages section of `docs/plugins.md`: one skill plus one short always-on
       section, the `alwaysOn` switch, and the 150 estimated-token budget; remove the "ships no
       always-on section"/"no configuration" claims only from that section. Verify no stale claim
       remains there and the surrounding plugin descriptions are untouched.
-- [ ] 2.2 Update `docs/answer-pages.md`: "What the plugin ships" (two contributions), "When a page is
+- [x] 2.2 Update `docs/answer-pages.md`: "What the plugin ships" (two contributions), "When a page is
       produced" (section trigger, exclusions, suspension), "Where the page goes" (`.tmp/answers/`),
       "Install, remove, and override" (`alwaysOn: false` versus disabling the row), and "Limits" (the
       budget). Verify every relative link resolves and the file's `No per-step cost`/on-demand-only
       wording is gone.
-- [ ] 2.3 Update the `@dsh-studio/plugin-answer-page` row in `README.md` and
+- [x] 2.3 Update the `@dsh-studio/plugin-answer-page` row in `README.md` and
       `packages/plugin-answer-page/locale/en.json`: the proactive trigger section, the new exclusion,
       and the budget, keeping the upstream attribution. Verify the JSON parses with `node -e` and the
       attribution fields (project, author, version, license, source link) are intact.
-- [ ] 2.4 Run `pnpm exec biome check --write` on the touched Markdown/JSON files and `pnpm lint`;
+- [x] 2.4 Run `pnpm exec biome check --write` on the touched Markdown/JSON files and `pnpm lint`;
       verify no stale "No always-on mode", "pure code answers", "no always-on section", or "No
       per-step cost" remains in the answer-page sections.
 
 ## 3. Setup metadata and generated artifacts (owns `packages/setup/defaults.yml`, `packages/setup/cordis.patch.yml`, `packages/setup/node_modules/@dsh-studio/plugin-answer-page/**`, `packages/plugin-answer-page/lib/**`)
 
-- [ ] 3.1 Add `mounted.section: "dsh-studio:answer-page"` to the `answer-page` row of
+- [x] 3.1 Add `mounted.section: "dsh-studio:answer-page"` to the `answer-page` row of
       `packages/setup/defaults.yml` and update its trigger text; verify the row stays a single
       `kind: guidance` row with no config object.
-- [ ] 3.2 Run `pnpm build` and `pnpm gen`; commit the rebuilt `packages/plugin-answer-page/lib/**` and
+- [x] 3.2 Run `pnpm build` and `pnpm gen`; commit the rebuilt `packages/plugin-answer-page/lib/**` and
       the regenerated setup patch and vendored package; verify `pnpm build && git diff --exit-code` and
       `pnpm gen:check` both exit 0.
-- [ ] 3.3 Inspect the generated vendored `lib/index.js` and `locale/en.json` for the section text and
+- [x] 3.3 Inspect the generated vendored `lib/index.js` and `locale/en.json` for the section text and
       the new description, and the setup patch row for the section mount; verify the package's tracked
       file list and the setup tree have no drift.
 

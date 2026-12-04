@@ -188,8 +188,8 @@ local reproduction: [docs/contributing.md](docs/contributing.md#ci-gate-what-blo
 - **Never put absolute machine paths, credentials, sessions, or private keys in tracked files**
   (including docs); `validate:repo` rejects them. It skips `openspec/`, `market/`, `node_modules`,
   `.tmp`, `.dsh`, `coverage/`, but scans the vendored `packages/setup/node_modules`.
-- **A file the owner must open never goes in `.tmp/`**: scripts use it as scratch. Write it to
-  `.dsh/design/` and name the full path in the reply.
+- **Owner-open files stay out of `.tmp/`** — except ephemeral answer pages under `.tmp/answers/`;
+  other deliverables go to `.dsh/design/`, full path named.
 - **LF everywhere.** `.gitattributes` forces `eol=lf` because `gen:check` compares bytes.
 - **Markdown is Biome-checked and formatted**; run `pnpm exec biome check --write <touched-files>` after editing docs.
 - **NodeNext + strict TypeScript**: scripts import with `.ts` extensions; emitted packages do not get

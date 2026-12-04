@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Answer pages",
-    "description": "Proactive answer-page skill from answer-me-with-html 0.5.10 by QingYunA (MIT, https://github.com/QingYunA/answer-me-with-html): writes a compact Markdown draft and renders one self-contained HTML page inside the workspace for a complex explanation, without waiting to be asked; no always-on section"
+    "description": "Always-on answer-page trigger section plus the answer-me-with-html 0.5.10 skill by QingYunA (MIT, https://github.com/QingYunA/answer-me-with-html): the section asks for one self-contained HTML page when an explanation is a flow, architecture, comparison of three or more options, hierarchy, ranked findings, or state machine, even when the user did not ask, while small talk, a one-line fact, a code-change reply that is only a diff, a delegated report, and a plain-text request stay text. Bounded at 150 estimated tokens (592 bytes measured); alwaysOn: false keeps the skill and drops the section"
   }
 }
