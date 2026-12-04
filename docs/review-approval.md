@@ -39,7 +39,7 @@ that produces and evaluates the records is described in
   "worktreeDigest": "<worktree digest at review time>",
   "verdict": "PASS",
   "findings": [],
-  "target": { "provider": "codex-subagent" },
+  "target": { "provider": "spawn" },
   "time": "2026-10-29T08:55:43.317Z"
 }
 ```
@@ -50,6 +50,14 @@ publishes no `PASS`. The local `.dsh` record stays the turn-gate state; the comm
 approval that travels with the change into `archive/` and that a fresh clone can audit without local
 state. `reviews/` is excluded from the change artifact digest and the reviewed change-artifact
 inputs, so an approval written later never stales the whole-spec review it was produced under.
+
+`target.provider` is the configured reviewer's provider. Every new review record names `"spawn"`:
+the shipped Codex reviewer runs a native local child on `spawn` with the internal `codex-cli` route,
+so there is no external Codex executor to name. The repository marker keeps `codex-subagent` in its
+accepted list, so historical `PASS` records committed before the single-path change stay valid, and
+no record is rewritten. A profile override that still names `codex-subagent` or
+`codex-subagent-write` must switch to `spawn` with `agentOptions.provider: codex-cli` or the review
+fails at run time naming the target and provider.
 
 A task review that runs in a worktree writes the record into that worktree's change; merging the
 branch carries the approval into the main workspace. A `PASS` that exists only under `.dsh` is not
@@ -174,7 +182,9 @@ pnpm reviews:check --all
 - Records are process integrity, not anti-forgery: a model with filesystem access can write a
   record-shaped file, exactly as it can write a `.dsh` record. The reviewer binding and the audits
   check that the record is well formed, identifies its change and task, and names the configured
-  reviewer; a hand-written `codex-subagent` `PASS` still passes. Signed records or CI attestation are
-  a different threat model and are out of scope; branch protection and CI are the remote boundary.
+  reviewer; a hand-written `spawn` `PASS` still passes, and the marker also accepts the historical
+  `codex-subagent` name for records committed before the single Codex path. Signed records or CI
+  attestation are a different threat model and are out of scope; branch protection and CI are the
+  remote boundary.
 - The archive gate is live only after the setup release is installed in the workspace; before that,
   `pnpm reviews:check` and the hooks are the enforcement.

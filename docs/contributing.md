@@ -359,7 +359,10 @@ pre-execute archive gate refuses `openspec archive` and `mv`/`Move-Item`/`git mv
 `openspec/changes/<change>` into `changes/archive/` before the command runs, lists every missing
 task and the exact `workflows` review calls, and leaves the change active. It fails closed on an
 unreadable `tasks.md`/record or an invalid marker rule and applies to subagents too. Without the
-marker, or with `archiveGate: false`, nothing changes.
+marker, or with `archiveGate: false`, nothing changes. The marker pins the reviewer identity: new
+records name `target.provider: "spawn"` (the shipped Codex reviewer's provider, running the internal
+`codex-cli` route), and the accepted list keeps the historical `codex-subagent` name so PASS records
+committed before the single-path change stay valid; no history is rewritten.
 
 Before archiving run `pnpm reviews:check --change <name>`; before a release run
 `pnpm reviews:check --all` (it reports the v0.12.0 exception and the pre-cutoff baseline). A local

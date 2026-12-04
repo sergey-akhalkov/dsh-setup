@@ -163,8 +163,10 @@ installer selects them; the setup bundle does not duplicate their rows or add th
 - **Change requests & worktrees** — `@deepseek-ai/dsh-experimental-forge-bundle`
 - **Conversation-following titles** — `@deepseek-ai/dsh-experimental-session-titles-bundle`
 
-Codex subagents come from the setup bundle's `@dsh-studio/plugin-codex-subagent`; the stock
-`@deepseek-ai/dsh-subagent-codex` bundle is not selected by the installer.
+Codex subagents come from the setup bundle's `@dsh-studio/plugin-codex-subagent`: the visible
+`codex_subagent` tool and the shipped `codex` workflow reviewer both start a native local child on the
+package's internal `codex-cli` route, and the package registers no external subagent provider. The
+stock `@deepseek-ai/dsh-subagent-codex` bundle is not selected by the installer.
 
 The list is the single source in [`dsh.json`](../dsh.json) (`installBundles`); the standalone installer
 contains its own copy, and repository validation fails if the two disagree.
@@ -504,6 +506,12 @@ they load as no-ops:
 - `dsh-setup-delegation-rules` was removed without a replacement plugin. Move its intent to the
   workflows `reviewers` map and the shipped review definitions in
   [workflows.md](workflows.md#migration-and-rollback); the composed profile ignores the old entry.
+
+A reviewer override is not retargeted either: an entry that still names the removed
+`codex-subagent` or `codex-subagent-write` provider must become `provider: spawn` with
+`agentOptions: { provider: codex-cli }`, or be removed so the shipped default applies. The review
+otherwise fails at run time naming the target and the provider. Historical review approvals that
+name `codex-subagent` stay valid.
 
 ### Re-add the market source and install
 

@@ -791,10 +791,13 @@ threat model. Completed intake and adoption write authenticated receipts under
 and `verify` keep their `goal-continuity` and `verification-gate` source references. The three review
 definitions run on the `review` executor, and the OpenSpec plugin contributes `change-intake`
 (active, see [OpenSpec workflow contribution](#openspec-workflow-contribution)).
-The review executor resolves a reviewer from the workflows row's `reviewers` map, starts the provider
-with the configured model and effort, accepts one fenced JSON verdict that echoes the prepared digest,
-and writes the local record and the portable task approval under `.dsh/workflows/records/` and
-`openspec/changes/<change>/reviews/` (see [workflows](workflows.md#review-executor)). No refusal
+The review executor resolves a reviewer from the workflows row's `reviewers` map, starts its provider
+with the configured model, effort, and `agentOptions`, accepts one fenced JSON verdict that echoes the
+prepared digest, and writes the local record and the portable task approval under
+`.dsh/workflows/records/` and `openspec/changes/<change>/reviews/` (see
+[workflows](workflows.md#review-executor)). The shipped `codex` reviewer is `spawn` with the internal
+`codex-cli` route, so each review round runs a native reviewer child: one review unit keeps and
+continues that child across rounds, and different units run in parallel with their own children. No refusal
 budget ever releases a close for a due review: it delivers at most `maxBlocks` review refusals per
 turn, then lets the turn end with the run and completion still open and the archive still blocked,
 while an unrelated obligation still applies its own rule. The engine also
@@ -813,10 +816,11 @@ lines, and no section when none). The engine is inert without its host services.
 includes `checkpointApplicability` (`minToolCalls` default 4, `requireWrite` default true) for the
 `retro` definition — the operator must mirror the installed `goal-continuity` checkpoint settings
 because one plugin row cannot read another's config — plus `reviewers` (the shipped `codex`
-model/effort), `reviewQueue` (admission retry and the off switch; `concurrency`, `maxQueued`, and
-`waitTimeoutMs` are retired and ignored), and `timeouts.review` (plugin default 600000 ms; the setup default row
+provider, route, model, effort, and `flash` fallback), `reviewQueue` (admission retry and the off
+switch; `concurrency`, `maxQueued`, and `waitTimeoutMs` are retired and ignored), and
+`timeouts.review` (plugin default 600000 ms; the setup default row
 raises it to 1800000 ms). Reviews are admitted immediately and due lane reviews start in parallel;
-the provider's active-child limit is the only remaining bound. The setup default row is `- id: dsh-studio-workflows`. The full definition schema, evidence contract, gates, and
+a provider's active-child limit, where it has one, is the only remaining bound. The setup default row is `- id: dsh-studio-workflows`. The full definition schema, evidence contract, gates, and
 intake/adoption flow are documented in [workflows](workflows.md).
 
 ### Editor and Workflow design page
