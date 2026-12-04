@@ -302,6 +302,26 @@ describe('legacyBundles', () => {
       }),
     ).toEqual([])
   })
+
+  it('detects a mixed profile whose only legacy copy is optional', () => {
+    expect(
+      legacyBundles({
+        dependencies: { '@dsh-studio/setup': 'stub' },
+        optionalDependencies: { '@dsh-setup/setup': 'stub' },
+        dsh: { profile: { bundles: ['@dsh-studio/setup'] } },
+      }),
+    ).toEqual(['@dsh-setup/setup'])
+  })
+
+  it('detects a mixed profile whose only legacy copy is a development dependency', () => {
+    expect(
+      legacyBundles({
+        dependencies: { '@dsh-studio/setup': 'stub' },
+        devDependencies: { '@dsh-setup/plugin-ponytail': 'stub' },
+        dsh: { profile: { bundles: ['@dsh-studio/setup'] } },
+      }),
+    ).toEqual(['@dsh-setup/plugin-ponytail'])
+  })
 })
 
 describe('retainedArchivePaths', () => {

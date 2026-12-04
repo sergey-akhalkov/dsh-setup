@@ -392,17 +392,30 @@ Harness for every profile-writing step and run the installer from an external Po
    dsh plugin --profile migration-rehearsal remove @dsh-setup/plugin-<name>
    ```
 
-   Repeat the second command for every legacy plugin the refusal named. When rehearsing the full
-   setup, also remove any already-selected standalone `@dsh-studio/plugin-*` counterpart:
-   `dsh plugin --profile migration-rehearsal remove @dsh-studio/plugin-<name>`. For the full setup, run
+   Repeat the second command for every legacy plugin the refusal named. The full setup and
+   standalone `@dsh-studio/plugin-*` bundles must not be combined, so remove what the chosen
+   replacement would duplicate. For the full setup, remove any already-selected standalone
+   `@dsh-studio/plugin-*` counterpart. For a standalone choice, remove any selected
+   `@dsh-studio/setup` first, because the full setup already mounts the same rows:
+
+   ```powershell
+   dsh plugin --profile migration-rehearsal remove @dsh-studio/setup
+   dsh plugin --profile migration-rehearsal remove @dsh-studio/plugin-<name>
+   ```
+
+   For the full setup, run
    `& $installer -DshHome $rehearsal -Profile migration-rehearsal -NoHindsight -NoDesktopShortcut -NoStopApp -NoRestart`.
    For a standalone choice, add only the matching `@dsh-studio/plugin-*` bundles to that profile
    instead, for example
    `dsh plugin --profile migration-rehearsal add "git+https://github.com/sergey-akhalkov/dsh-studio.git#<commit>&path:/packages/plugin-<name>"`
-   (the market path works the same way); the installer always installs the full setup. Then run
-   `dsh --profile migration-rehearsal --dump-config` and check the rehearsal result against it before
-   switching back. Restore `DSH_HOME` to its previous value (or `Remove-Item Env:DSH_HOME` if it was
-   unset) when moving to the live profile.
+   (the market path works the same way); the installer always installs the full setup.
+
+   Use `dsh --profile migration-rehearsal --dump-config` only to confirm the four renamed
+   observability `mounted.section` values and each retargeted override's effective value; the dump is
+   not a readiness check. To check readiness, boot the rehearsal profile in the web host
+   (`dsh --profile migration-rehearsal web` with `DSH_HOME` still pointing at `$rehearsal`), open its
+   Observability view, and quit the host when done. Restore `DSH_HOME` to its previous value (or
+   `Remove-Item Env:DSH_HOME` if it was unset) when moving to the live profile.
    `pnpm dogfood` is not this rehearsal: against a copied legacy Desktop profile it refuses before
    composing or installing, names the bundles, leaves the copied and live files unchanged, and points
    to this copy-only rehearsal.
@@ -417,18 +430,23 @@ Harness for every profile-writing step and run the installer from an external Po
    ```
 
    Repeat for every bundle the refusal named — a standalone legacy plugin is refused even when no
-   legacy setup is installed. If you plan to install the full new setup and `dsh.profile.bundles`
-   already selects a standalone `@dsh-studio/plugin-*`, remove that too; the full setup mounts the same
-   rows:
+   legacy setup is installed. Then remove what the chosen replacement would duplicate. If you plan to
+   install the full new setup and `dsh.profile.bundles` already selects a standalone
+   `@dsh-studio/plugin-*`, remove that too; the full setup mounts the same rows. If you choose
+   standalone plugins instead, remove any selected `@dsh-studio/setup` first, because the full setup
+   mounts the same rows:
 
    ```powershell
+   dsh plugin --profile desktop remove @dsh-studio/setup
    dsh plugin --profile desktop remove @dsh-studio/plugin-<name>
    ```
 
 5. **Choose one replacement.** Install either the full `@dsh-studio/setup` or, for each standalone
    legacy plugin you want to keep on its own, the matching `@dsh-studio/plugin-*` bundle. Never install
    both for the same plugin: the full setup already mounts every plugin row, and a second standalone
-   selection duplicates it. A Discover/market installation and a direct `dsh plugin add` bypass the
+   selection duplicates it. Before installing standalone plugins, remove a selected full setup as
+   step 4 describes; before installing the full setup, remove selected standalone
+   `@dsh-studio/plugin-*` bundles. A Discover/market installation and a direct `dsh plugin add` bypass the
    installer and its legacy guard, so remove every legacy bundle before installing anything; otherwise
    nothing stops the profile from carrying both identities.
 
@@ -516,13 +534,19 @@ The renamed **dsh-studio** market lists the current setup and plugin entries. Th
 With the app closed again (the installer may have restarted it), verify the migrated live profile from
 the app: start DeepSeek Harness, check that each retargeted override shows its expected effective value
 on the affected plugin's page or setting, and open **Observability** to confirm every copied section
-reports `mounted`. In `profiles/desktop/package.json`, confirm no `@dsh-setup/` dependency or selection
+that the owner config leaves enabled reports `mounted`; a section the owner deliberately disabled is
+expected not to. In `profiles/desktop/package.json`, confirm no `@dsh-setup/` dependency or selection
 remains.
 
-The rehearsal dump from step 3 is where the composed tree is proven: exactly one `dsh-studio-*` row
-set, no `dsh-setup-*` rows, every retargeted override at its expected effective value, and every
-copied observability section reporting mounted. The installer separately verifies the setup selection,
-order, version, and patch preservation.
+The rehearsal dump from step 3 is not a general readiness check: use it only for the four renamed
+configured `mounted.section` values and each retargeted override's effective value, and require exactly
+one active `dsh-studio-*` row set. Do not require zero `dsh-setup-*` rows: an owner-inserted row such as
+a `dsh-setup-nuphus-static` static adapter keeps its own spelling and is legitimate. Check instead that
+every legacy bundle and row the migration replaced is gone or replaced by its current counterpart,
+retired ids remain no-ops, and each MCP server has exactly one active adapter. Check runtime readiness
+in the running rehearsal profile's Observability view: only enabled sections report `mounted`, so a
+section the owner deliberately disabled is expected not to. The installer separately verifies the setup
+selection, order, version, and patch preservation.
 
 After the new setup is installed, later releases follow the ordinary [Update](#update) path; the
 one-time migration above is not repeated.

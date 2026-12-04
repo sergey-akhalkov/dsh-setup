@@ -51,9 +51,9 @@ selects the release tag fallback.
 
 .PARAMETER SetupSpec
 An explicit setup source: a directory, a Git spec, a packed archive (a local
-.tgz/.tar.gz or an archive URL), or a registry spec such as name@version. The
-source is verified before the profile changes; it overrides the index and local
-checkout.
+.tgz/.tar.gz or an archive URL), or a registry spec such as name@version or
+name@tag. The source is verified before the profile changes; it overrides the
+index and local checkout.
 
 .PARAMETER NoStopApp
 Abort instead of closing a running DeepSeek Harness. Only relevant for the
@@ -452,8 +452,11 @@ function Get-InstallerRerunCommand {
 # leaves the migration to the documented owner procedure.
 function Get-LegacySetupBundles($Manifest) {
   $names = @()
-  if (Test-HasProperty $Manifest 'dependencies') {
-    foreach ($property in $Manifest.dependencies.PSObject.Properties) {
+  # A legacy copy hides in any dependency field, not only `dependencies`:
+  # optional and development dependencies still make it a 1.x identity.
+  foreach ($field in @('dependencies', 'optionalDependencies', 'devDependencies')) {
+    if (-not (Test-HasProperty $Manifest $field)) { continue }
+    foreach ($property in $Manifest.$field.PSObject.Properties) {
       if ($property.Name -eq '@dsh-setup/setup' -or $property.Name -like '@dsh-setup/plugin-*') {
         $names += [string]$property.Name
       }
@@ -479,7 +482,7 @@ function Assert-SetupManifest($Manifest, [string]$SourceLabel, [string]$Expected
   if (-not (Test-HasProperty $Manifest 'name')) {
     throw "Refusing the setup source '$SourceLabel': its package manifest has no package name; expected '$SetupPackage'."
   }
-  if ([string]$Manifest.name -ne $SetupPackage) {
+  if ([string]$Manifest.name -cne $SetupPackage) {
     throw "Refusing the setup source '$SourceLabel': its package manifest declares '$([string]$Manifest.name)' instead of '$SetupPackage'."
   }
   if (-not (Test-HasProperty $Manifest 'version') -or -not [string]$Manifest.version) {
@@ -555,6 +558,20 @@ function Get-SetupArchiveBytes([string]$Location, [string]$SourceLabel) {
   return , [System.IO.File]::ReadAllBytes((Resolve-Path -LiteralPath $Location).Path)
 }
 
+# An HTTP source is classified by its response, not its URL suffix: a bare URL
+# can serve an extensionless tarball or be a Git repository. A non-gzip response
+# (or a failed probe, such as a private Git URL) falls through to the Git path.
+function Get-PackedSetupBytes([string]$Location) {
+  try {
+    $bytes = Get-SetupArchiveBytes $Location "archive '$Location'"
+  } catch {
+    return $null
+  }
+  # .tgz and .tar.gz are both gzip streams.
+  if ($bytes.Length -ge 2 -and $bytes[0] -eq 0x1f -and $bytes[1] -eq 0x8b) { return , $bytes }
+  return $null
+}
+
 # Retain one immutable file per content digest; two builds of one version each
 # keep their own file so every saved lockfile stays resolvable.
 function Save-SetupArchive([byte[]]$Bytes, [string]$Version, [string]$Digest, [string]$ProfileDirectory) {
@@ -578,9 +595,14 @@ function Resolve-PackedSetupArchive(
   [string]$SourceLabel,
   [string]$ExpectedVersion,
   [string]$ProfileDirectory,
-  [bool]$Retain
+  [bool]$Retain,
+  [byte[]]$Bytes = $null
 ) {
-  $bytes = Get-SetupArchiveBytes $Location $SourceLabel
+  if ($null -ne $Bytes) {
+    $bytes = $Bytes
+  } else {
+    $bytes = Get-SetupArchiveBytes $Location $SourceLabel
+  }
   $digest = Get-SetupBytesDigest $bytes
   $version = Read-SetupArchive $bytes $SourceLabel $ExpectedVersion
   $fileName = "setup-$version-$digest.tgz"
@@ -617,15 +639,24 @@ function Resolve-GitSetupSource([string]$ReferenceSpec, [string]$SourceLabel, [s
   $reference = 'HEAD'
   $path = ''
   if ($fragment) {
-    $parts = @($fragment -split '&')
-    if ($parts.Count -gt 0 -and $parts[0]) { $reference = [string]$parts[0] }
-    foreach ($part in $parts) {
+    $referenceSet = $false
+    foreach ($part in @($fragment -split '&')) {
+      if (-not $part) { continue }
       $pathMatch = [regex]::Match([string]$part, '^path:(.+)$')
-      if ($pathMatch.Success) { $path = $pathMatch.Groups[1].Value.TrimStart('/') }
+      if ($pathMatch.Success) {
+        # `path:` is a subdirectory option, never the Git ref: `#path:/packages/setup`
+        # alone resolves HEAD in the repository root.
+        $path = $pathMatch.Groups[1].Value.TrimStart('/')
+      } elseif (-not $referenceSet) {
+        $reference = [string]$part
+        $referenceSet = $true
+      }
     }
   }
   $url = $base
   if ($url -match '^github:') { $url = 'https://github.com/' + $url.Substring(7) }
+  elseif ($url -match '^gitlab:') { $url = 'https://gitlab.com/' + $url.Substring(7) }
+  elseif ($url -match '^bitbucket:') { $url = 'https://bitbucket.org/' + $url.Substring(10) }
   elseif ($url -match '^git@([^:]+):(.+)$') { $url = "ssh://git@$($Matches[1])/$($Matches[2])" }
   if ($url -match '^https?://' -and -not $url.EndsWith('.git')) { $url = "$url.git" }
 
@@ -699,7 +730,7 @@ function Resolve-RegistrySetupSpec(
     throw "Refusing the -SetupSpec value '$Spec': pass a directory, a Git spec, a packed .tgz archive or URL, or a registry name@version."
   }
   $name = [string]$match.Groups['name'].Value
-  if ($name -ne $SetupPackage) {
+  if ($name -cne $SetupPackage) {
     throw "Refusing the setup registry spec '$Spec': expected '$SetupPackage'."
   }
   $version = ''
@@ -713,7 +744,15 @@ function Resolve-RegistrySetupSpec(
   } catch {
     throw "Refusing the setup registry spec '$Spec': cannot read ${metadataUrl}: $($_.Exception.Message)"
   }
-  if (-not $version -and (Test-HasProperty $metadata 'dist-tags')) {
+  # A supplied tag is a name, not a published version: resolve it through
+  # dist-tags before comparing an explicit version pin or looking up the tarball.
+  if ($version) {
+    if (Test-HasProperty $metadata 'dist-tags') {
+      foreach ($tag in $metadata.'dist-tags'.PSObject.Properties) {
+        if ($tag.Name -ceq $version) { $version = [string]$tag.Value; break }
+      }
+    }
+  } elseif (Test-HasProperty $metadata 'dist-tags') {
     $version = [string]$metadata.'dist-tags'.latest
   }
   if (-not $version) {
@@ -763,6 +802,12 @@ function Resolve-ExplicitSetupSpec([string]$Spec, [string]$ProfileDirectory, [bo
   if ($Spec -match '\.(tgz|tar\.gz)(\?|$)') {
     return (Resolve-PackedSetupArchive $Spec "archive '$Spec'" $SetupVersion $ProfileDirectory $Retain)
   }
+  if ($Spec -match '^https?://') {
+    $downloaded = Get-PackedSetupBytes $Spec
+    if ($null -ne $downloaded) {
+      return (Resolve-PackedSetupArchive $Spec "archive '$Spec'" $SetupVersion $ProfileDirectory $Retain $downloaded)
+    }
+  }
   if ($Spec -match '^(git\+|github:|gitlab:|bitbucket:|git@|ssh://|file://)') {
     return (Resolve-GitSetupSource $Spec "explicit spec '$Spec'" $SetupVersion)
   }
@@ -797,7 +842,7 @@ function Resolve-SetupSource([string]$ProfileDirectory, [bool]$Retain) {
   }
 
   if ($null -ne $index) {
-    $entry = @($index.plugins) | Where-Object { $_.name -eq $SetupPackage } | Select-Object -First 1
+    $entry = @($index.plugins) | Where-Object { $_.name -ceq $SetupPackage } | Select-Object -First 1
     if ($null -ne $entry) {
       $versions = @($entry.versions)
       if ($SetupVersion) {
@@ -2601,7 +2646,7 @@ try {
     $problems += "the installed setup package was not found under the profile's node_modules"
   } else {
     $installedVersion = [string]$installedSetup.version
-    if ([string]$installedSetup.name -ne $SetupPackage) {
+    if ([string]$installedSetup.name -cne $SetupPackage) {
       $problems += "the installed package is '$([string]$installedSetup.name)', not $SetupPackage"
     }
     if ($installedVersion -cne $SetupVersion) {

@@ -37,6 +37,8 @@ export const DOGFOOD_PROFILE = 'owner-copy'
 /** Minimal shape of a profile manifest the checks need. */
 export interface DogfoodProfileManifest {
   dependencies?: Record<string, string>
+  optionalDependencies?: Record<string, string>
+  devDependencies?: Record<string, string>
   dsh?: { profile?: { bundles?: string[] } }
 }
 
@@ -52,11 +54,19 @@ function isLegacyBundle(name: string): boolean {
 /**
  * Legacy first-party bundles the manifest still depends on or selects. Any one
  * of them makes the profile a 1.x identity the installer refuses to migrate.
+ * Every dependency field counts: a legacy copy can hide in
+ * `optionalDependencies` or `devDependencies` just as well as `dependencies`.
  */
 export function legacyBundles(manifest: DogfoodProfileManifest): string[] {
   const names = new Set<string>()
-  for (const name of Object.keys(manifest.dependencies ?? {})) {
-    if (isLegacyBundle(name)) names.add(name)
+  for (const field of [
+    manifest.dependencies,
+    manifest.optionalDependencies,
+    manifest.devDependencies,
+  ]) {
+    for (const name of Object.keys(field ?? {})) {
+      if (isLegacyBundle(name)) names.add(name)
+    }
   }
   for (const name of readBundles(manifest)) {
     if (isLegacyBundle(name)) names.add(name)
