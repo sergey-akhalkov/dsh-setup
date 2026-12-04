@@ -9,7 +9,7 @@ import {
 } from 'node:fs'
 import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { parse } from 'yaml'
 import { artifactSnapshot, changedArtifacts, runDev, runHindsightSetup } from '../dev.ts'
@@ -30,6 +30,7 @@ import {
   parseDevArgs,
   patchBaseText,
   patchText,
+  profileRelativeSpec,
   recompositionTrigger,
   reconcilePlan,
   removeArgs,
@@ -186,6 +187,34 @@ describe('mirroredInstallSpec', () => {
     expect(mirroredInstallSpec('packed-plugin', 'file:./vendor/plugin.tgz')).toBe(
       'file:./vendor/plugin.tgz',
     )
+  })
+})
+
+describe('profileRelativeSpec', () => {
+  const PROFILE = '/harness/profiles/desktop'
+  it('resolves a relative file or link target against the source profile', () => {
+    expect(profileRelativeSpec('file:./vendor/plugin.tgz', PROFILE)).toBe(
+      'file:/harness/profiles/desktop/vendor/plugin.tgz',
+    )
+    expect(profileRelativeSpec('link:../shared/plugin', PROFILE)).toBe(
+      'link:/harness/profiles/shared/plugin',
+    )
+    expect(profileRelativeSpec('file:vendor/plugin.tgz', PROFILE)).toBe(
+      'file:/harness/profiles/desktop/vendor/plugin.tgz',
+    )
+  })
+
+  it('keeps absolute and non-path specs as they are', () => {
+    expect(profileRelativeSpec('file:/var/lib/plugin.tgz', PROFILE)).toBe(
+      'file:/var/lib/plugin.tgz',
+    )
+    expect(profileRelativeSpec('link:/repo/packages/plugin-alpha', PROFILE)).toBe(
+      'link:/repo/packages/plugin-alpha',
+    )
+    expect(profileRelativeSpec('github:example/huashu#937', PROFILE)).toBe(
+      'github:example/huashu#937',
+    )
+    expect(profileRelativeSpec('1.2.3', PROFILE)).toBe('1.2.3')
   })
 })
 
@@ -785,6 +814,10 @@ const FAKE_CLI = [
   '  m.dsh.profile = m.dsh.profile || {}',
   '  m.dsh.profile.bundles = m.dsh.profile.bundles || []',
   "  if (action === 'add') {",
+  "    if ((spec.startsWith('file:') || spec.startsWith('link:')) && !existsSync(spec.slice(5))) {",
+  "      console.error('missing source: ' + spec)",
+  '      process.exit(1)',
+  '    }',
   "    if (!spec.startsWith('link:')) {",
   "      const log = join(process.env.FAKE_STATE_DIR, 'installs.txt')",
   "      const existing = existsSync(log) ? readFileSync(log, 'utf8') : ''",
@@ -1093,6 +1126,49 @@ describe('runDev (fake CLI, no Harness installation)', () => {
       await teardown(harness, running)
     }
   }, 30_000)
+
+  it('resolves a desktop-relative file source against the desktop profile', async () => {
+    const harness = createHarness()
+    const port = await freePort()
+    harness.env.FAKE_PORT = String(port)
+    // The archive exists only inside the Desktop profile, so a spec resolved
+    // against the repository would fail the fake CLI before the host starts.
+    const desktopDir = join(harness.home, 'profiles', 'desktop')
+    const desktopManifestPath = join(desktopDir, 'package.json')
+    const archive = join(desktopDir, 'vendor', 'plugin.tgz')
+    mkdirSync(dirname(archive), { recursive: true })
+    writeFileSync(archive, 'archive\n', 'utf8')
+    const desktopManifest = JSON.parse(readFileSync(desktopManifestPath, 'utf8')) as {
+      dependencies: Record<string, string>
+    }
+    desktopManifest.dependencies['packed-plugin'] = 'file:./vendor/plugin.tgz'
+    writeFileSync(desktopManifestPath, `${JSON.stringify(desktopManifest, null, 2)}\n`, 'utf8')
+    const entry: ActiveRun = { controller: new AbortController() }
+    const running: ActiveRun[] = [entry]
+    try {
+      entry.run = runDev({
+        argv: [],
+        env: harness.env,
+        cwd: harness.root,
+        home: harness.home,
+        packages: harness.packages,
+        hindsight: false,
+        setupPackageDir: harness.setupPackageDir,
+        runtimeVersion: '0.0.0',
+        genCommand: harness.genCommand,
+        watcherCommand: harness.watcherCommand,
+        log: (line) => harness.logs.push(line),
+        signal: entry.controller?.signal,
+      })
+      await waitFor(() => harness.logs.includes(`development page: http://127.0.0.1:${port}/`))
+      const installs = readFileSync(join(harness.stateDir, 'installs.txt'), 'utf8')
+      expect(installs.split('\n')).toContain(`file:${archive.replaceAll('\\', '/')}`)
+      entry.controller?.abort()
+      expect(await entry.run).toBe(130)
+    } finally {
+      await teardown(harness, running)
+    }
+  }, 40_000)
 
   it('switches a reused profile to setup mode without duplicating selections', async () => {
     const harness = createHarness()

@@ -190,7 +190,9 @@ jobs:
   # The GitHub Release names the tag and its generated notes. It is created last, so a
   # failed gate or deployment publishes no Release; a rerun leaves an existing Release
   # and its notes untouched. Only v2.0.0 carries the tracked migration note, because its
-  # identity rename retires the old install URL; the note is read from the tagged commit.
+  # identity rename retires the old install URL; the note is read from the tagged commit,
+  # appended to the API-generated notes, and created in one call so a retry cannot leave
+  # the Release without it.
   release:
     needs: publish
     runs-on: ubuntu-latest
@@ -209,10 +211,9 @@ jobs:
           if gh release view "$TAG" > /dev/null 2>&1; then
             echo "the Release for $TAG already exists; leaving it unchanged"
           elif [ "$TAG" = "v2.0.0" ]; then
-            gh release create "$TAG" --generate-notes --verify-tag
-            gh release view "$TAG" --json body --jq .body > "$RUNNER_TEMP/generated-notes.md"
+            gh api repos/$GH_REPO/releases/generate-notes -f tag_name=$TAG --jq .body > "$RUNNER_TEMP/generated-notes.md"
             cat "$RUNNER_TEMP/generated-notes.md" docs/release-notes/v2.0.0.md > "$RUNNER_TEMP/release-body.md"
-            gh release edit "$TAG" --notes-file "$RUNNER_TEMP/release-body.md"
+            gh release create "$TAG" --notes-file "$RUNNER_TEMP/release-body.md" --verify-tag
           else
             gh release create "$TAG" --generate-notes --verify-tag
           fi

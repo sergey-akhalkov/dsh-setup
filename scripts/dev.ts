@@ -28,6 +28,7 @@ import {
   parseDevArgs,
   patchBaseText,
   patchText,
+  profileRelativeSpec,
   recompositionTrigger,
   reconcilePlan,
   removeArgs,
@@ -342,12 +343,10 @@ export async function runDev(options: DevRunOptions): Promise<number> {
     current.dsh.profile.bundles = mirror.bundles
     writeFileSync(paths.manifestPath, `${JSON.stringify(current, null, 2)}\n`, 'utf8')
     for (const entry of mirror.installs) {
+      const spec = mirroredInstallSpec(entry.name, profileRelativeSpec(entry.spec, desktopDir))
       if (current.dependencies?.[entry.name] === entry.spec) continue
-      const added = runCommand(
-        cliSpawnLine(cli, installArgs(DEV_PROFILE, mirroredInstallSpec(entry.name, entry.spec))),
-        cwd,
-        env,
-      )
+      if (current.dependencies?.[entry.name] === spec) continue
+      const added = runCommand(cliSpawnLine(cli, installArgs(DEV_PROFILE, spec)), cwd, env)
       if (added.status !== 0) {
         log(`cannot install ${entry.name}: ${detail(added)}`)
         return 1

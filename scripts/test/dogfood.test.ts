@@ -16,6 +16,7 @@ import {
   checkOwnerRowsPreserved,
   checkSetupDefaults,
   checkSetupRows,
+  copyRetainedArchives,
   dumpEntryBlock,
   legacyBundles,
   patchExplicitDisabled,
@@ -325,17 +326,27 @@ describe('legacyBundles', () => {
 })
 
 describe('retainedArchivePaths', () => {
-  it('returns profile-local retained archives as relative paths', () => {
+  it('returns every profile-local retained archive once, from any dependency field', () => {
     expect(
       retainedArchivePaths({
         dependencies: {
           '@dsh-studio/setup': 'file:.dsh-studio-archives/setup-2.0.0-abc123.tgz',
           other: 'file:./.dsh-studio-archives/other-1.0.0-def456.tar.gz',
         },
+        devDependencies: {
+          tool: 'file:./.dsh-studio-archives/tool-1.0.0-ghi789.tgz',
+        },
+        optionalDependencies: {
+          optional: 'file:./.dsh-studio-archives/optional-1.0.0-jkl012.tgz',
+          // The same archive may be named by more than one field.
+          duplicate: 'file:./.dsh-studio-archives/setup-2.0.0-abc123.tgz',
+        },
       }),
     ).toEqual([
       '.dsh-studio-archives/setup-2.0.0-abc123.tgz',
       '.dsh-studio-archives/other-1.0.0-def456.tar.gz',
+      '.dsh-studio-archives/tool-1.0.0-ghi789.tgz',
+      '.dsh-studio-archives/optional-1.0.0-jkl012.tgz',
     ])
   })
 
@@ -348,8 +359,53 @@ describe('retainedArchivePaths', () => {
           plain: 'file:./vendor/setup.tgz',
           registry: '2.0.0',
         },
+        optionalDependencies: { absoluteOptional: 'file:/var/lib/setup.tgz' },
       }),
     ).toEqual([])
+  })
+})
+
+describe('copyRetainedArchives', () => {
+  it('copies each referenced archive once into the profile copy', () => {
+    const owner = mkdtempSync(join(tmpdir(), 'dogfood-owner-'))
+    const copy = mkdtempSync(join(tmpdir(), 'dogfood-copy-'))
+    try {
+      mkdirSync(join(owner, '.dsh-studio-archives'), { recursive: true })
+      writeFileSync(join(owner, '.dsh-studio-archives', 'setup.tgz'), 'setup')
+      writeFileSync(join(owner, '.dsh-studio-archives', 'tool.tgz'), 'tool')
+      const copied = copyRetainedArchives(
+        {
+          dependencies: { setup: 'file:.dsh-studio-archives/setup.tgz' },
+          devDependencies: { setupAgain: 'file:./.dsh-studio-archives/setup.tgz' },
+          optionalDependencies: { tool: 'file:./.dsh-studio-archives/tool.tgz' },
+        },
+        owner,
+        copy,
+      )
+      expect(copied).toEqual(['.dsh-studio-archives/setup.tgz', '.dsh-studio-archives/tool.tgz'])
+      expect(readFileSync(join(copy, '.dsh-studio-archives', 'setup.tgz'), 'utf8')).toBe('setup')
+      expect(readFileSync(join(copy, '.dsh-studio-archives', 'tool.tgz'), 'utf8')).toBe('tool')
+    } finally {
+      rmSync(owner, { recursive: true, force: true })
+      rmSync(copy, { recursive: true, force: true })
+    }
+  })
+
+  it('refuses a referenced archive that is missing from the owner profile', () => {
+    const owner = mkdtempSync(join(tmpdir(), 'dogfood-owner-'))
+    const copy = mkdtempSync(join(tmpdir(), 'dogfood-copy-'))
+    try {
+      expect(() =>
+        copyRetainedArchives(
+          { optionalDependencies: { setup: 'file:./.dsh-studio-archives/setup.tgz' } },
+          owner,
+          copy,
+        ),
+      ).toThrow(/retained archive .* referenced by the profile is missing/u)
+    } finally {
+      rmSync(owner, { recursive: true, force: true })
+      rmSync(copy, { recursive: true, force: true })
+    }
   })
 })
 

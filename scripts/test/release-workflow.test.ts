@@ -49,10 +49,11 @@ describe('release workflow closeout', () => {
     expect(step?.env?.GH_REPO).toBe('${{ github.repository }}')
   })
 
-  it('appends the tracked migration note after the generated notes in the v2.0.0 Release body', () => {
+  it('creates the v2.0.0 Release once with the generated notes and the tracked migration note', () => {
     // The note lives in the tagged commit, so the release job must check it out before `gh`
-    // reads it. GitHub prepends a supplied body, so the job creates the Release with the
-    // generated notes first and then edits the body to generated-notes followed by the note.
+    // reads it. The notes are generated through the API, the tracked note is appended, and
+    // the Release is created once with the combined body: a create-then-edit would leave a
+    // retried Release without its migration note.
     const checkout = document.jobs?.release?.steps?.find(
       (entry) => entry.uses === 'actions/checkout@v4',
     )
@@ -61,20 +62,30 @@ describe('release workflow closeout', () => {
     const lines = (step?.run ?? '').split('\n').map((line) => line.trim())
     const guard = lines.indexOf('if gh release view "$TAG" > /dev/null 2>&1; then')
     const branch = lines.indexOf('elif [ "$TAG" = "v2.0.0" ]; then')
-    const create = lines.indexOf('gh release create "$TAG" --generate-notes --verify-tag')
-    const view = lines.findIndex((line) =>
-      line.startsWith('gh release view "$TAG" --json body --jq .body >'),
+    const otherwise = lines.indexOf('else', branch)
+    const generate = lines.findIndex((line) =>
+      line.startsWith(
+        'gh api repos/$GH_REPO/releases/generate-notes -f tag_name=$TAG --jq .body >',
+      ),
     )
     const combine = lines.findIndex((line) =>
       line.startsWith('cat "$RUNNER_TEMP/generated-notes.md" docs/release-notes/v2.0.0.md'),
     )
-    const edit = lines.findIndex((line) => line.startsWith('gh release edit "$TAG" --notes-file'))
+    const create = lines.findIndex((line) =>
+      line.startsWith('gh release create "$TAG" --notes-file "$RUNNER_TEMP/release-body.md"'),
+    )
     expect(branch).toBeGreaterThan(guard)
-    expect(create).toBeGreaterThan(branch)
-    expect(view).toBeGreaterThan(create)
+    expect(generate).toBeGreaterThan(branch)
     // The generated notes are the first input of the combined body, so they open the Release.
-    expect(combine).toBeGreaterThan(view)
-    expect(edit).toBeGreaterThan(combine)
+    expect(combine).toBeGreaterThan(generate)
+    expect(create).toBeGreaterThan(combine)
+    expect(otherwise).toBeGreaterThan(create)
+    // One create in the v2.0.0 branch, and no later edit can be skipped on a retry.
+    expect(
+      lines.slice(branch, otherwise).filter((line) => line.startsWith('gh release create')),
+    ).toHaveLength(1)
+    expect(lines.some((line) => line.startsWith('gh release edit'))).toBe(false)
+    expect(lines[create]).not.toContain('--generate-notes')
     const note = readFileSync(join(root, 'docs', 'release-notes', 'v2.0.0.md'), 'utf8')
     expect(note).toContain('# dsh-studio 2.0.0')
     expect(note).toContain('@dsh-setup/setup')

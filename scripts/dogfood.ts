@@ -11,7 +11,7 @@ import {
   writeFileSync,
 } from 'node:fs'
 import { homedir } from 'node:os'
-import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
+import { join, relative, resolve } from 'node:path'
 import { parse } from 'yaml'
 import { resolveDshCli } from './lib/cli.ts'
 import {
@@ -19,15 +19,16 @@ import {
   checkOwnerRowsPreserved,
   checkSetupDefaults,
   checkSetupRows,
+  copyRetainedArchives,
   DOGFOOD_PROFILE,
   type DogfoodProfileManifest,
+  isInside,
   legacyBundles,
   PROFILE_COPY_FILES,
   patchExplicitDisabled,
   patchRowIds,
   RETIRED_ADAPTER_ROWS,
   readBundles,
-  retainedArchivePaths,
   SETUP_BUNDLE,
 } from './lib/dogfood.ts'
 import { parseDefaults } from './lib/generate.ts'
@@ -136,13 +137,6 @@ function hashFile(path: string): string | undefined {
     : undefined
 }
 
-function isInside(parent: string, candidate: string): boolean {
-  const path = relative(resolve(parent), resolve(candidate))
-  if (path === '') return true
-  // On Windows a relative path across drives is absolute, never a child path.
-  return !isAbsolute(path) && path !== '..' && !path.startsWith(`..${sep}`) && !path.startsWith(sep)
-}
-
 function setupRowIds(): string[] {
   const document: unknown = parse(readFileSync(join(setupDir, 'cordis.patch.yml'), 'utf8'))
   if (!Array.isArray(document))
@@ -243,21 +237,10 @@ function main(): number {
     )
   }
 
-  // A packed installation records a profile-relative retained archive; copy it
-  // to the same path before the baseline composition so a cold package store
-  // can resolve the copied manifest.
-  for (const relativePath of retainedArchivePaths(ownerManifest)) {
-    const source = resolve(ownerDir, relativePath)
-    if (!isInside(ownerDir, source)) {
-      throw new Error(`the retained archive ${relativePath} points outside the owner profile`)
-    }
-    if (!existsSync(source)) {
-      throw new Error(`the retained archive ${relativePath} referenced by the profile is missing`)
-    }
-    const target = join(profileDir, relativePath)
-    mkdirSync(dirname(target), { recursive: true })
-    copyFileSync(source, target)
-  }
+  // A packed installation records a profile-relative retained archive; copy each
+  // to the same path before the baseline composition so a cold package store can
+  // resolve the copied manifest.
+  copyRetainedArchives(ownerManifest, ownerDir, profileDir)
 
   const env: NodeJS.ProcessEnv = {
     ...process.env,

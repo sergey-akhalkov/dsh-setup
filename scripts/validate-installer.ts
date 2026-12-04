@@ -14,6 +14,7 @@ import {
 import { tmpdir } from 'node:os'
 import { dirname, join, relative } from 'node:path'
 import { pathToFileURL } from 'node:url'
+import { copyRetainedArchives } from './lib/dogfood.ts'
 import { availableBundles, gitBundleSelection, probeNpmBundle } from './lib/install-bundles.ts'
 import { readDshVersions, readJson, rootDir, setupDir } from './lib/workspace.ts'
 
@@ -93,6 +94,8 @@ interface FixtureRoutes {
   archives?: Record<string, string>
   /** Decoded request path -> packument; `__BASE__` becomes the bound origin. */
   registry?: Record<string, unknown>
+  /** URL prefix -> bare repository directory, served as dumb-HTTP files. */
+  git?: Record<string, string>
 }
 
 /**
@@ -126,6 +129,20 @@ function serveFixtures(
     '  }',
     "  if (path === '/index.json' && routes.index !== undefined) {",
     '    json(routes.index)',
+    '    return',
+    '  }',
+    '  const gitRoute = Object.entries(routes.git ?? {}).find(function (entry) {',
+    '    return path === entry[0] || path.startsWith(entry[0] + "/")',
+    '  })',
+    '  if (gitRoute !== undefined) {',
+    '    const target = require("node:path").join(gitRoute[1], path.slice(gitRoute[0].length + 1))',
+    '    if (fs.existsSync(target) && fs.statSync(target).isFile()) {',
+    "      response.writeHead(200, { 'content-type': 'application/octet-stream' })",
+    '      response.end(fs.readFileSync(target))',
+    '    } else {',
+    "      response.writeHead(404, { 'content-type': 'text/plain' })",
+    "      response.end('not found')",
+    '    }',
     '    return',
     '  }',
     '  const archive = routes.archives?.[path]',
@@ -1977,6 +1994,64 @@ function main(): number {
       }
     })
 
+    // An explicit HTTP(S) repository URL is cloned verbatim. Appending `.git`
+    // would break a Git endpoint that answers only at its suffixless path.
+    step('an explicit HTTP(S) Git URL is cloned without an appended .git suffix', () => {
+      const repository = initFixtureRepo()
+      const fixture = makeCaseProfile('installer-git-http-', 'ci', {
+        dependencies: {},
+        dsh: { profile: { bundles: [] } },
+      })
+      const bare = join(fixture.caseHome, 'suffixless')
+      const server = serveFixtures(fixture.caseHome, {
+        index: { plugins: [] },
+        git: { '/suffixless': bare },
+      })
+      try {
+        const commit = commitSetupManifest(repository, {
+          name: '@dsh-studio/setup',
+          version: '2.0.0',
+        })
+        // Dumb HTTP serves the bare repository's files; git only has to read
+        // `info/refs` and its loose objects, so no smart-HTTP backend is needed.
+        runGit(repository.directory, ['clone', '--quiet', '--bare', repository.directory, bare])
+        runGit(bare, ['update-server-info'])
+        const url = `${server.base}/suffixless`
+        const result = runInstaller(
+          fixture.caseHome,
+          'ci',
+          fixture.stub,
+          [
+            '-SetupSpec',
+            `${url}#${commit}`,
+            '-NoStopApp',
+            '-NoRestart',
+            '-NoDesktopShortcut',
+            '-NoHindsight',
+          ],
+          { STUB_INSTALLED_VERSION: '2.0.0' },
+        )
+        if (result.status !== 0) throw fail(result)
+        const installed = readJson<ProfileManifest>(join(fixture.caseProfile, 'package.json'))
+        const spec = installed.dependencies?.['@dsh-studio/setup'] ?? ''
+        for (const fragment of [`git+${url}#${commit}`, '&path:/packages/setup']) {
+          if (!spec.includes(fragment)) {
+            throw new Error(`the installed spec lacks "${fragment}": ${spec}`)
+          }
+        }
+        if (spec.includes(`${url}.git`)) {
+          throw new Error(`the installed spec appended a .git suffix: ${spec}`)
+        }
+        if (!result.stdout.includes(`git+${url}#${commit}`)) {
+          throw new Error(`the plan lacks the suffixless URL\n${result.stdout.trim()}`)
+        }
+      } finally {
+        server.stop()
+        cleanup(fixture.caseHome)
+        rmSync(repository.directory, { recursive: true, force: true })
+      }
+    })
+
     // A packed source is retained as one content-addressed file per digest and
     // installed from that retained copy; the registry route serves a packument
     // whose tarball is the same fixture bytes.
@@ -2160,6 +2235,82 @@ function main(): number {
         archiveA.cleanup()
         archiveB.cleanup()
         archiveC.cleanup()
+      }
+    })
+
+    // A migrated packed installation records its retained archive relative to
+    // the profile, and a copied profile may name it from another dependency
+    // field. The dogfood copy must carry every archive before the baseline
+    // composition installs the copy from a fresh package store.
+    step('a dogfood copy of a packed installation installs with a fresh store', () => {
+      const setup = packSetupArchive({ version: '2.0.0', marker: 'dogfood' })
+      const tool = packSetupArchive({
+        name: '@dsh-studio/plugin-dogfood-tool',
+        version: '1.0.0',
+        marker: 'tool',
+      })
+      const ownerDir = mkdtempSync(join(tmpRoot, 'installer-dogfood-owner-'))
+      const copyHome = mkdtempSync(join(tmpRoot, 'installer-dogfood-copy-'))
+      const freshStore = mkdtempSync(join(tmpdir(), 'installer-store-dogfood-'))
+      try {
+        const archives = join(ownerDir, '.dsh-studio-archives')
+        mkdirSync(archives, { recursive: true })
+        copyFileSync(setup.archive, join(archives, 'setup-2.0.0-dogfood.tgz'))
+        copyFileSync(tool.archive, join(archives, 'tool-1.0.0-dogfood.tgz'))
+        const ownerManifest = {
+          name: 'dsh-profile-desktop',
+          private: true,
+          dependencies: {
+            '@dsh-studio/setup': 'file:.dsh-studio-archives/setup-2.0.0-dogfood.tgz',
+          },
+          devDependencies: {
+            '@dsh-studio/plugin-dogfood-tool': 'file:./.dsh-studio-archives/tool-1.0.0-dogfood.tgz',
+          },
+          dsh: { profile: { bundles: [] } },
+        }
+        writeFileSync(join(ownerDir, 'package.json'), `${JSON.stringify(ownerManifest, null, 2)}\n`)
+        const lockfile = shell(
+          'pnpm',
+          ['install', '--lockfile-only', '--ignore-scripts'],
+          env,
+          300_000,
+          ownerDir,
+        )
+        if (lockfile.status !== 0) throw fail(lockfile)
+
+        const copyProfile = join(copyHome, 'profiles', 'owner-copy')
+        mkdirSync(copyProfile, { recursive: true })
+        for (const name of ['package.json', 'pnpm-lock.yaml']) {
+          copyFileSync(join(ownerDir, name), join(copyProfile, name))
+        }
+        const copied = copyRetainedArchives(ownerManifest, ownerDir, copyProfile)
+        if (copied.length !== 2) {
+          throw new Error(
+            `the dogfood copy carried ${String(copied.length)} archives: ${copied.join(', ')}`,
+          )
+        }
+        // The install reads only the copied files with an empty store, so a
+        // missing archive fails here instead of at the baseline composition.
+        const install = shell(
+          'pnpm',
+          ['install', '--frozen-lockfile', '--ignore-scripts', '--store-dir', freshStore],
+          env,
+          300_000,
+          copyProfile,
+        )
+        if (install.status !== 0) throw fail(install)
+        const installed = readJson<{ version?: string }>(
+          join(copyProfile, 'node_modules', '@dsh-studio', 'setup', 'package.json'),
+        )
+        if (installed.version !== '2.0.0') {
+          throw new Error(`the copied setup installs ${String(installed.version)}, expected 2.0.0`)
+        }
+      } finally {
+        cleanup(ownerDir)
+        cleanup(copyHome)
+        rmSync(freshStore, { recursive: true, force: true })
+        setup.cleanup()
+        tool.cleanup()
       }
     })
 

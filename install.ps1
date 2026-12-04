@@ -654,11 +654,15 @@ function Resolve-GitSetupSource([string]$ReferenceSpec, [string]$SourceLabel, [s
     }
   }
   $url = $base
-  if ($url -match '^github:') { $url = 'https://github.com/' + $url.Substring(7) }
-  elseif ($url -match '^gitlab:') { $url = 'https://gitlab.com/' + $url.Substring(7) }
-  elseif ($url -match '^bitbucket:') { $url = 'https://bitbucket.org/' + $url.Substring(10) }
+  $shorthand = $false
+  if ($url -match '^github:') { $url = 'https://github.com/' + $url.Substring(7); $shorthand = $true }
+  elseif ($url -match '^gitlab:') { $url = 'https://gitlab.com/' + $url.Substring(7); $shorthand = $true }
+  elseif ($url -match '^bitbucket:') { $url = 'https://bitbucket.org/' + $url.Substring(10); $shorthand = $true }
   elseif ($url -match '^git@([^:]+):(.+)$') { $url = "ssh://git@$($Matches[1])/$($Matches[2])" }
-  if ($url -match '^https?://' -and -not $url.EndsWith('.git')) { $url = "$url.git" }
+  # An explicit HTTP(S) clone URL is used verbatim: some Git endpoints answer
+  # only at their suffixless path. Only a shorthand expansion gets the host's
+  # canonical `.git` suffix.
+  if ($shorthand -and -not $url.EndsWith('.git')) { $url = "$url.git" }
 
   $staging = New-SetupStagingDirectory
   try {

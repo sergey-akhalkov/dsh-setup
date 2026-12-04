@@ -1,5 +1,5 @@
 /**
- * Pure helpers for the owner-profile dogfood check.
+ * Decisions and copy steps for the owner-profile dogfood check.
  *
  * The dogfood command installs the setup into a throwaway copy of the running
  * machine's Desktop profile, then proves three things from the composed
@@ -9,11 +9,13 @@
  * 2. every row the owner patched still resolves to the same effective config;
  * 3. the setup's defaults apply wherever the owner patch does not override them.
  *
- * Nothing here reads or writes the live profile; the caller owns snapshotting
- * and all process work. Keeping the comparisons pure makes the exact failure
- * messages unit-testable without a Harness install.
+ * Nothing here reads or writes the live profile; the caller owns snapshotting,
+ * the throwaway home, and all process work. The comparisons stay pure so the
+ * exact failure messages are unit-testable without a Harness install.
  */
 
+import { copyFileSync, existsSync, mkdirSync } from 'node:fs'
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { parse, parseDocument } from 'yaml'
 
 /** The setup bundle name appended last by the installer. */
@@ -77,15 +79,57 @@ export function legacyBundles(manifest: DogfoodProfileManifest): string[] {
 /**
  * Profile-local retained archives the manifest references, as relative paths.
  * The installer writes exactly `.dsh-studio-archives/<name>.tgz` inside the
- * profile, so the dogfood copy can reproduce the same path.
+ * profile, so the dogfood copy can reproduce the same path. Every dependency
+ * field counts, and one archive named by two fields is copied once.
  */
 export function retainedArchivePaths(manifest: DogfoodProfileManifest): string[] {
   const paths = new Set<string>()
-  for (const spec of Object.values(manifest.dependencies ?? {})) {
-    const match = /^file:(?:\.\/)?(\.dsh-studio-archives\/[^/\\]+\.(?:tgz|tar\.gz))$/.exec(spec)
-    if (match?.[1] !== undefined) paths.add(match[1])
+  for (const field of [
+    manifest.dependencies,
+    manifest.devDependencies,
+    manifest.optionalDependencies,
+  ]) {
+    for (const spec of Object.values(field ?? {})) {
+      const match = /^file:(?:\.\/)?(\.dsh-studio-archives\/[^/\\]+\.(?:tgz|tar\.gz))$/.exec(spec)
+      if (match?.[1] !== undefined) paths.add(match[1])
+    }
   }
   return [...paths]
+}
+
+/** Whether a path stays inside a directory; across Windows drives it does not. */
+export function isInside(parent: string, candidate: string): boolean {
+  const path = relative(resolve(parent), resolve(candidate))
+  if (path === '') return true
+  return !isAbsolute(path) && path !== '..' && !path.startsWith(`..${sep}`) && !path.startsWith(sep)
+}
+
+/**
+ * Copy every profile-local retained archive the manifest references into the
+ * throwaway profile at the same relative path, before the baseline composition.
+ * The spec is profile-relative, so without the copy a fresh package store cannot
+ * resolve the manifest.
+ */
+export function copyRetainedArchives(
+  manifest: DogfoodProfileManifest,
+  ownerDir: string,
+  profileDir: string,
+): string[] {
+  const copied: string[] = []
+  for (const relativePath of retainedArchivePaths(manifest)) {
+    const source = resolve(ownerDir, relativePath)
+    if (!isInside(ownerDir, source)) {
+      throw new Error(`the retained archive ${relativePath} points outside the owner profile`)
+    }
+    if (!existsSync(source)) {
+      throw new Error(`the retained archive ${relativePath} referenced by the profile is missing`)
+    }
+    const target = join(profileDir, relativePath)
+    mkdirSync(dirname(target), { recursive: true })
+    copyFileSync(source, target)
+    copied.push(relativePath)
+  }
+  return copied
 }
 
 /** Host directories the owner profile copy needs to install and compose like the real one. */

@@ -1,5 +1,5 @@
 import { homedir } from 'node:os'
-import { join } from 'node:path'
+import { isAbsolute, join } from 'node:path'
 import { type Document, isMap, isSeq, parse, parseDocument, type YAMLMap } from 'yaml'
 import type { CliResolution } from './cli.ts'
 import { patchRowIds } from './dogfood.ts'
@@ -184,6 +184,19 @@ export function findPlugin(plugins: readonly DevPlugin[], requested: string): De
 /** The pnpm spec that links a checkout instead of copying it. */
 export function linkSpec(dir: string): string {
   return `link:${dir.replaceAll('\\', '/')}`
+}
+
+/**
+ * A profile-relative `file:` or `link:` source names a path inside the profile
+ * that recorded it, not the command's working directory. Resolve it against
+ * that profile, so a mirrored archive or checkout exists for the new profile.
+ */
+export function profileRelativeSpec(spec: string, profileDir: string): string {
+  const match = /^(file|link):(.*)$/u.exec(spec)
+  if (match === null) return spec
+  const target = match[2] ?? ''
+  if (target === '' || isAbsolute(target)) return spec
+  return `${match[1]}:${join(profileDir, target).replaceAll('\\', '/')}`
 }
 
 /** The Harness home the environment selects. */
