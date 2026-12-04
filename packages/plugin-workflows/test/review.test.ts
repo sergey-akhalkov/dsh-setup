@@ -1482,6 +1482,66 @@ describe('parseReviewVerdict', () => {
     })
   })
 
+  it('resolves the shipped spawn reviewer with the internal codex-cli route', async () => {
+    const root = await workspace()
+    roots.push(root)
+    const map = resolveReviewers({
+      codex: {
+        provider: 'spawn',
+        agentOptions: { provider: 'codex-cli' },
+        model: 'gpt-6.2-astra',
+        reasoningEffort: 'xhigh',
+        fallback: 'flash',
+      },
+      flash: { provider: 'spawn', model: 'deepseek-flash', reasoningEffort: 'max' },
+    })
+    const resolved = resolveReviewer(map, 'codex')
+    expect(resolved.ok).toBe(true)
+    if (!resolved.ok) return
+    expect(resolved.reviewer).toMatchObject({
+      provider: 'spawn',
+      model: 'gpt-6.2-astra',
+      reasoningEffort: 'xhigh',
+      agentOptions: { provider: 'codex-cli' },
+      fallback: 'flash',
+    })
+    const received: Array<Parameters<SubagentRunner['run']>[0]> = []
+    const result = await invoke(
+      root,
+      {
+        run: async (request) => {
+          received.push(request)
+          return { childId: 'child-1', completed: true, text: PASS_TEXT }
+        },
+      },
+      { reviewer: resolved.reviewer },
+    )
+    expect(result.error).toBeUndefined()
+    expect(received[0]).toMatchObject({
+      provider: 'spawn',
+      model: 'gpt-6.2-astra',
+      reasoningEffort: 'xhigh',
+      agentOptions: { provider: 'codex-cli' },
+    })
+  })
+
+  it('passes the stable review unit key to the runner as its role identity', async () => {
+    const root = await workspace()
+    roots.push(root)
+    const received: Array<Parameters<SubagentRunner['run']>[0]> = []
+    const result = await invoke(root, {
+      run: async (request) => {
+        received.push(request)
+        return { childId: 'child-1', completed: true, text: PASS_TEXT }
+      },
+    })
+    expect(result.error).toBeUndefined()
+    expect(received[0]?.role).toEqual({
+      workspace: root,
+      unit: `review:auth:task:${TASK_ID}`,
+    })
+  })
+
   it('accepts one fenced block and normalizes an unknown class', () => {
     const text = fenced({
       digest: DIGEST,

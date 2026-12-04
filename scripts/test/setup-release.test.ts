@@ -44,9 +44,11 @@ describe('setup release composition', () => {
     const workflows = await configFor('dsh-studio-workflows')
     expect(workflows.reviewers).toMatchObject({
       codex: {
-        provider: 'codex-subagent',
+        provider: 'spawn',
+        agentOptions: { provider: 'codex-cli' },
         model: 'gpt-6.2-astra',
         reasoningEffort: 'xhigh',
+        fallback: 'flash',
       },
     })
     const shipped = loadShippedDefinitions()

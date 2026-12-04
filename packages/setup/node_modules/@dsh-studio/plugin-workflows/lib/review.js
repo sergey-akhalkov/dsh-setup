@@ -1962,6 +1962,21 @@ async function executeAttempt(input, record, prompt, priorIds, controller, stopp
         ...(input.task === undefined ? {} : { task: input.task }),
         phase: record.phase,
     });
+    // The stable unit key names the durable review role child. It is computed
+    // from the same inputs the snapshot path and the prompt already bind, so a
+    // later round of this unit continues the same child and no other unit does.
+    const role = input.step.review === undefined
+        ? undefined
+        : {
+            workspace: input.context.workspace,
+            unit: reviewUnitKey({
+                change: input.change,
+                scope: input.step.review.scope,
+                ...(input.step.review.phase === undefined ? {} : { phase: input.step.review.phase }),
+                ...(input.task === undefined ? {} : { task: { id: input.task.id } }),
+                ...(input.prepared.section === undefined ? {} : { section: input.prepared.section }),
+            }),
+        };
     try {
         child = await Promise.race([
             input.runner.run({
@@ -1979,6 +1994,7 @@ async function executeAttempt(input, record, prompt, priorIds, controller, stopp
                 ...(input.reviewer.agentOptions === undefined
                     ? {}
                     : { agentOptions: input.reviewer.agentOptions }),
+                ...(role === undefined ? {} : { role }),
             }, controller.signal),
             stopped,
         ]);

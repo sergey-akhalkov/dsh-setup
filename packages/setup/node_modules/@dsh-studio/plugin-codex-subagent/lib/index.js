@@ -2,32 +2,32 @@
 * MIT fork of `@deepseek-ai/dsh-subagent-codex` 0.2.1-rc.3 (Copyright (c)
 * 2026 DeepSeek) for `@dsh-studio/plugin-codex-subagent`. Local patch: resolve
 * Codex from `codexPath`, then the pinned bundled `@openai/codex` platform
-* binary, then `codex` on `PATH`, validate it with `codex --version`, map the
-* target model/reasoning effort onto the app-server, spawn Windows shims through
-* ComSpec, register read-only and workspace-write providers, expose
+* binary, then `codex` on `PATH`, validate it with `codex --version`, spawn
+* Windows shims through ComSpec, project the readable turn transcript as a
+* reasoning block and the selected final answer as the text block, expose
 * `codex_subagent_status` plus the visible `codex_subagent` tool, and register
-* the hidden internal `codex-cli` LLM adapter. The app-server protocol adapter,
-* lifecycle, cancellation, and teardown code are retained from upstream. See
-* NOTICE and README.md in this package.
+* the hidden internal `codex-cli` LLM adapter. The plugin registers no subagent
+* provider: Codex work runs only as a native local child. The app-server
+* protocol adapter, lifecycle, cancellation, and teardown code are retained
+* from upstream. See NOTICE and README.md in this package.
 */
 import { LlmAdapter, resolveRetryPolicy } from "@deepseek-ai/dsh-llm";
 import z from "@deepseek-ai/schemastery";
 import { MAX_TIMER_DELAY_MS } from "@deepseek-ai/dsh-timeout";
-import { NO_START_CAPABILITIES, assertPositiveFinite, assertUsableCwd, settleRunResult, subprocessRunHandle } from "@deepseek-ai/dsh-subagent";
+import { assertPositiveFinite, assertUsableCwd } from "@deepseek-ai/dsh-subagent";
 import { defineTool } from "@deepseek-ai/dsh-tools";
 import { randomUUID } from "node:crypto";
 import { accessSync, constants as fsConstants, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, extname, isAbsolute, join } from "node:path";
-import { brandString } from "@deepseek-ai/dsh-brand";
 import { JsonRpcLineTransport } from "@deepseek-ai/dsh-sdk-protocol";
 //#region lib/types/resolve.js
 /**
 * Bundled/installed Codex discovery, version validation, login guidance, and
 * Windows command-line handling. This region is the fork's local patch: upstream
-* resolved only its own `@openai/codex` wrapper and had no login or
-* target-option mapping.
+* resolved only its own `@openai/codex` wrapper and had no login guidance or
+* Windows shim handling.
 *
 * The resolved executable path is trusted local configuration, never model
 * input. It is always its own argv entry; the delegation prompt never touches a
@@ -43,84 +43,6 @@ const CODEX_ERROR_PREFIX = "subagent-codex: ";
 const BUNDLED_CODEX_PACKAGE = "@openai/codex";
 /** Fixed Codex home display; the child deliberately keeps the user's real `~/.codex`. */
 const CODEX_HOME_DISPLAY = "~/.codex";
-/** Local scratch file mapping review keys to Codex thread ids. */
-const REVIEW_THREAD_STATE_FILE = "codex-review-threads.json";
-/**
-* Local scratch path for review thread ids, inside the delegation state.
-* @param cwd - review working directory.
-* @returns the state file path.
-*/
-function reviewThreadStatePath(cwd) {
-	return join(cwd, ".dsh", "delegation", REVIEW_THREAD_STATE_FILE);
-}
-/**
-* Read valid review-thread entries. A missing, corrupt, or foreign file is
-* treated as empty so a review starts a fresh thread instead of failing.
-* @param cwd - review working directory.
-* @returns the valid entries.
-*/
-function readReviewThreads(cwd) {
-	try {
-		const parsed = JSON.parse(readFileSync(reviewThreadStatePath(cwd), "utf8"));
-		if (parsed === null || typeof parsed !== "object" || !Array.isArray(parsed.threads)) return [];
-		return parsed.threads.filter((entry) => entry !== null && typeof entry === "object" && typeof entry.key === "string" && entry.key.length > 0 && typeof entry.threadId === "string" && entry.threadId.length > 0 && typeof entry.cwd === "string" && typeof entry.sandbox === "string");
-	} catch {
-		return [];
-	}
-}
-/**
-* Find a reusable thread for one review key, confined to the same cwd and
-* sandbox. A mismatched entry is ignored so a key cannot cross confinement.
-* @param cwd - review working directory.
-* @param reviewKey - change + task/phase key supplied by the engine.
-* @param sandbox - fixed provider sandbox.
-* @returns the persisted thread id, when reusable.
-*/
-function findReviewThread(cwd, reviewKey, sandbox) {
-	const entry = readReviewThreads(cwd).find((candidate) => candidate.key === reviewKey);
-	return entry === void 0 || entry.cwd !== cwd || entry.sandbox !== sandbox ? void 0 : entry.threadId;
-}
-let reviewThreadStateTail = Promise.resolve();
-/**
-* Persist one review key's thread id under the delegation state. Writes are
-* serialized and merged with concurrent keys; failure is best-effort and never
-* fails the review.
-* @param cwd - review working directory.
-* @param reviewKey - change + task/phase key supplied by the engine.
-* @param threadId - started thread id.
-* @param sandbox - fixed provider sandbox.
-* @returns a promise settling after the write attempt.
-*/
-function rememberReviewThread(cwd, reviewKey, threadId, sandbox) {
-	const write = reviewThreadStateTail.then(() => {
-		const threads = readReviewThreads(cwd).filter((entry) => entry.key !== reviewKey);
-		threads.push({
-			key: reviewKey,
-			threadId,
-			cwd,
-			sandbox
-		});
-		const path = reviewThreadStatePath(cwd);
-		mkdirSync(dirname(path), { recursive: true });
-		const temporary = `${path}.${process.pid}.${randomUUID()}.tmp`;
-		try {
-			writeFileSync(temporary, `${JSON.stringify({
-				version: 1,
-				threads
-			}, null, 2)}\n`, {
-				encoding: "utf8",
-				mode: 384
-			});
-			renameSync(temporary, path);
-		} finally {
-			try {
-				rmSync(temporary, { force: true });
-			} catch {}
-		}
-	});
-	reviewThreadStateTail = write.catch(() => {});
-	return write.catch(() => {});
-}
 /** Official `@openai/codex` platform package names by Rust target triple. */
 const PLATFORM_PACKAGE_BY_TARGET = {
 	"x86_64-unknown-linux-musl": "@openai/codex-linux-x64",
@@ -944,8 +866,8 @@ var CodexAppServerWire = class {
 		await this.guarded(this.transport.flush(), signal);
 	}
 	/**
-	* Create a thread for the run and retain its identity. A review thread is
-	* persistent so its id can be resumed by a later review of the same key.
+	* Create a persistent thread for the run and retain its identity so a
+	* follow-up can resume it.
 	* @param cwd - selected child working directory.
 	* @param signal - unpublished-start cancellation.
 	* @param ephemeral - whether the thread is private to this run.
@@ -966,7 +888,7 @@ var CodexAppServerWire = class {
 		return id;
 	}
 	/**
-	* Resume a persisted review thread under this run's cwd, sandbox, model, and
+	* Resume a persisted child thread under this run's cwd, sandbox, model, and
 	* effort. The resumed thread keeps the fixed sandbox of this child.
 	* @param threadId - persisted thread id.
 	* @param cwd - selected child working directory.
@@ -1408,10 +1330,10 @@ var CodexAppServerWire = class {
 //#endregion
 //#region lib/types/run.js
 /**
-* One-shot Codex child lifecycle: spawn the real app-server through the
-* subprocess seam, publish only after initialization and ephemeral thread
-* creation, flatten post-publication failures, and dispose to whole-range
-* quiescence.
+* Retained Codex run facts and teardown: the failure/diagnostic vocabulary and
+* the whole-range subprocess disposal the hidden `codex-cli` adapter uses. The
+* upstream one-shot provider run is removed with the external provider
+* instances.
 *
 * @module @deepseek-ai/dsh-subagent-codex/run
 */
@@ -1425,7 +1347,7 @@ const CODEX_PERMISSION_MODES = [
 ];
 /** Safe default for unattended Codex runs. */
 const DEFAULT_CODEX_PERMISSION_MODE = "never";
-/** Sandbox fixed per provider instance; never requested per run. */
+/** Sandbox modes the wire accepts; the visible child fixes `read-only`. */
 const CODEX_SANDBOX_MODES = [
 	"read-only",
 	"workspace-write"
@@ -1450,66 +1372,9 @@ var CodexRunFailure = class extends Error {
 		this.name = "CodexRunFailure";
 	}
 };
-/**
-* Hide an unpublished Host failure behind fixed safe startup facts.
-* @param cause Original Host failure retained for internal diagnostics.
-* @param codexVersion - installed CLI version included in the diagnostic.
-* @returns A startup failure whose message contains only fixed safe facts.
-*/
-function codexStartupFailure(cause, codexVersion) {
-	return new CodexRunFailure({
-		stage: "initialize",
-		category: "unknown",
-		codexVersion
-	}, cause);
-}
 function thrown(value) {
 	/* v8 ignore next -- typed subprocess/wire failures reject with Error. */
 	return value instanceof Error ? value : new Error(String(value));
-}
-/**
-* Validate and preserve the one-shot task before crossing the process boundary.
-* @param prompt - task content accepted from the shared subagent service.
-* @returns the exact non-empty text block sequence.
-*/
-function textTask(prompt) {
-	if (prompt.length === 0) throw new Error("subagent-codex: the one-shot task must contain only text blocks");
-	const texts = [];
-	for (const block of prompt) {
-		if (block.type !== "text") throw new Error("subagent-codex: the one-shot task must contain only text blocks");
-		texts.push(block.text);
-	}
-	if (texts.every((text) => text.trim().length === 0)) throw new Error("subagent-codex: the one-shot task must not be empty");
-	return texts;
-}
-/**
-* Extract the delegation engine's stable review key from the prompt. The engine
-* emits one line `- Review key: review:<change>:task:<taskId>` (or `whole:<phase>`)
-* plus a digest line in every review prompt; the prompt is the contract because
-* the start request shape is unchanged. Model-supplied `## Context` /
-* `## Objective` sections are ignored, and a prompt without the review digest is
-* not treated as a review, so a forged key line cannot hijack an answer/patch
-* conversation. Multiple different keys or digests in the review preamble are
-* rejected rather than guessing which conversation to resume.
-* @param prompt - task content accepted from the shared subagent service.
-* @returns the review key, or undefined when the prompt is not a review.
-*/
-function reviewKeyFromPrompt(prompt) {
-	const text = prompt.map((block) => block !== null && typeof block === "object" && typeof block.text === "string" ? block.text : "").join("\n");
-	const preamble = text.split(/^## (?:Context|Objective)\s*$/mu)[0] ?? text;
-	const keys = [];
-	const digests = [];
-	for (const line of preamble.split(/\r?\n/u)) {
-		const key = /^- Review key: (review:[^\r\n]+?)\s*$/u.exec(line)?.[1];
-		if (key !== void 0) keys.push(key);
-		const digest = /^- Digest: ([0-9a-f]{64})\s*$/u.exec(line)?.[1];
-		if (digest !== void 0) digests.push(digest);
-	}
-	const uniqueKeys = [...new Set(keys)];
-	if (uniqueKeys.length > 1) throw new Error(`${CODEX_ERROR_PREFIX}prompt contains conflicting review keys`);
-	if (uniqueKeys.length === 0 || digests.length === 0) return void 0;
-	if (new Set(digests).size > 1) throw new Error(`${CODEX_ERROR_PREFIX}prompt contains conflicting review digests`);
-	return uniqueKeys[0];
 }
 /**
 * Close the private wire, terminate the managed range, and wait for the
@@ -1540,253 +1405,18 @@ async function disposeCodexChild(wire, child, codexVersion) {
 	}
 	await child.done.catch(() => {});
 }
-/**
-* Start the real `codex app-server --stdio` child and publish its one-shot run.
-* @param request - resolved shared subagent request.
-* @param spec - Workspace, environment, process service, and diagnostic policy.
-* @returns the published run after initialization and ephemeral thread creation.
-*/
-async function startCodexRun(request, spec) {
-	const texts = textTask(request.prompt);
-	if (request.signal.aborted) throw new Error("subagent-codex: request was aborted before app-server startup");
-	let child;
-	let shimCleanup = () => {};
-	try {
-		const appServerArgs = codexAppServerArgs();
-		const plan = codexSpawnPlan(spec.codexPath, appServerArgs);
-		shimCleanup = plan.cleanup;
-		child = spec.spawn({
-			argv: plan.argv,
-			cwd: spec.cwd,
-			stdio: {
-				stdin: "pipe",
-				stdout: "pipe",
-				stderr: "pipe"
-			},
-			graceMs: spec.disposeGraceMs,
-			env: {
-				...spec.env,
-				...plan.env,
-				CODEX_HOME: void 0
-			}
-		});
-	} catch (error) {
-		shimCleanup();
-		throw new CodexRunFailure({
-			stage: "initialize",
-			category: "unknown",
-			codexVersion: spec.codexVersion
-		}, thrown(error));
-	}
-	const wire = new CodexAppServerWire(child.stdout, child.stdin, spec.permissionMode, spec.model, spec.sandbox, spec.reasoningEffort);
-	const stderrFailure = Promise.withResolvers();
-	stderrFailure.promise.catch(() => {});
-	const onStderr = () => {};
-	const onStderrError = (error) => {
-		stderrFailure.reject(new CodexRunFailure({
-			stage: "process",
-			category: "transport",
-			codexVersion: spec.codexVersion
-		}, thrown(error)));
-	};
-	child.stderr?.on("data", onStderr);
-	child.stderr?.on("error", onStderrError);
-	const disposeProcess = async () => {
-		try {
-			await disposeCodexChild(wire, child, spec.codexVersion);
-			await new Promise((resolve) => {
-				setImmediate(resolve);
-			});
-		} finally {
-			child.stderr?.off("data", onStderr);
-			// Keep the error listener: a queued stream error after disposal would
-			// otherwise be unhandled and crash the host process.
-			shimCleanup();
-		}
-	};
-	let processFailureFacts;
-	const processFailure = child.done.then((outcome) => {
-		processFailureFacts = {
-			stage: "process",
-			category: "process",
-			outcome,
-			codexVersion: spec.codexVersion
-		};
-		throw new CodexRunFailure(processFailureFacts);
-	}, (error) => {
-		processFailureFacts = {
-			stage: "process",
-			category: "unknown",
-			codexVersion: spec.codexVersion
-		};
-		throw new CodexRunFailure(processFailureFacts, thrown(error));
-	});
-	processFailure.catch(() => {});
-	const runAbort = new AbortController();
-	const requestCancel = () => {
-		if (runAbort.signal.aborted) return;
-		runAbort.abort(/* @__PURE__ */ new Error("subagent-codex: run cancelled locally"));
-		wire.interrupt();
-	};
-	const onAbort = () => {
-		requestCancel();
-	};
-	request.signal.addEventListener("abort", onAbort, { once: true });
-	const reviewKey = spec.reviewKey;
-	let threadId;
-	let threadReuse;
-	let startupStage = "initialize";
-	try {
-		wire.start();
-		await Promise.race([wire.initialize(request.signal), processFailure]);
-		startupStage = "thread-start";
-		if (reviewKey === void 0) threadId = await Promise.race([wire.startThread(spec.cwd, request.signal), processFailure]);
-		else {
-			const savedThreadId = findReviewThread(spec.cwd, reviewKey, spec.sandbox);
-			let resumed = false;
-			if (savedThreadId !== void 0) try {
-				threadId = await Promise.race([wire.resumeThread(savedThreadId, spec.cwd, request.signal), processFailure]);
-				resumed = true;
-			} catch (error) {
-				if (error instanceof CodexRunFailure || request.signal.aborted || runAbort.signal.aborted) throw error;
-				// A missing or unusable persisted thread falls back to a fresh one.
-			}
-			if (!resumed) {
-				threadId = await Promise.race([wire.startThread(spec.cwd, request.signal, false), processFailure]);
-				await rememberReviewThread(spec.cwd, reviewKey, threadId, spec.sandbox);
-			}
-			threadReuse = resumed ? "resumed" : "created";
-		}
-	} catch (error) {
-		request.signal.removeEventListener("abort", onAbort);
-		const cancelledBeforeCleanup = runAbort.signal.aborted;
-		if (!(error instanceof CodexRunFailure) && !cancelledBeforeCleanup) await new Promise((resolve) => {
-			setImmediate(resolve);
-		});
-		const failure = new CodexRunFailure({
-			stage: startupStage,
-			category: "unknown",
-			outcome: error instanceof CodexRunFailure ? error.facts.outcome : processFailureFacts?.outcome,
-			codexVersion: spec.codexVersion
-		}, thrown(error));
-		try {
-			await disposeProcess();
-		} catch (disposeError) {
-			const cleanupFailure = thrown(disposeError);
-			throw new AggregateError([failure, cleanupFailure], `${failure.message}; ${cleanupFailure.message}`);
-		}
-		if (cancelledBeforeCleanup) throw new Error("subagent-codex: request was aborted before run publication");
-		try {
-			request.signal.throwIfAborted();
-		} catch {
-			throw new Error("subagent-codex: request was aborted before run publication");
-		}
-		throw failure;
-	}
-	const reviewMeta = reviewKey === void 0 ? {} : {
-		threadId,
-		threadReuse
-	};
-	const collectOutput = () => wire.collectOutput();
-	let diagnostic;
-	const recordFailureDiagnostic = (facts) => {
-		const failure = failureDiagnostic({
-			...facts,
-			codexVersion: spec.codexVersion
-		});
-		const login = facts.httpStatus === 401 ? codexLoginHint(spec.codexPath) : void 0;
-		const permission = wire.collectDiagnostic();
-		diagnostic = [
-			failure,
-			...login === void 0 ? [] : [login],
-			...permission === void 0 ? [] : [permission]
-		].join("\n");
-		return diagnostic;
-	};
-	const withProcessOutcome = (facts) => {
-		const outcome = processFailureFacts?.outcome;
-		return {
-			...facts,
-			...outcome === void 0 ? {} : { outcome },
-			codexVersion: spec.codexVersion
-		};
-	};
-	const publishedProcessFailure = processFailure.catch(async (error) => {
-		await new Promise((resolve) => {
-			setImmediate(resolve);
-		});
-		throw error;
-	});
-	const result = settleRunResult({
-		attempt: async () => {
-			try {
-				const terminal = await Promise.race([wire.runTurn(texts, runAbort.signal), publishedProcessFailure, stderrFailure.promise]);
-				if (terminal.stopReason === "completed") return {
-					...terminal,
-					...reviewMeta
-				};
-				await new Promise((resolve) => {
-					setImmediate(resolve);
-				});
-				const facts = withProcessOutcome(wire.collectFailure());
-				return {
-					...terminal,
-					diagnostic: recordFailureDiagnostic(facts),
-					...reviewMeta
-				};
-			} catch (error) {
-				await new Promise((resolve) => {
-					setImmediate(resolve);
-				});
-				const endedBeforeTerminal = wire.endedBeforeTerminal();
-				if (endedBeforeTerminal && processFailureFacts === void 0 && !runAbort.signal.aborted) try {
-					if (await child.waitForExit(AbortSignal.timeout(Math.ceil(spec.disposeGraceMs)))) await child.done;
-				} catch {}
-				const facts = error instanceof CodexRunFailure ? error.facts : endedBeforeTerminal && processFailureFacts !== void 0 ? processFailureFacts : withProcessOutcome(wire.collectFailure());
-				recordFailureDiagnostic(facts);
-				throw error instanceof CodexRunFailure ? error : new CodexRunFailure(withProcessOutcome(facts), thrown(error));
-			}
-		},
-		collectOutput,
-		collectDiagnostic: () => diagnostic,
-		cancelled: () => runAbort.signal.aborted,
-		onError: spec.onError,
-		signal: request.signal,
-		onAbort
-	});
-	return subprocessRunHandle({
-		id: brandString(randomUUID()),
-		result,
-		signal: request.signal,
-		onAbort,
-		requestCancel,
-		teardown: disposeProcess
-	});
-}
 //#endregion
 //#region lib/types/index.js
 /**
-* Forked Codex subagent plugin. Registers the bundled/installed-CLI read-only
-* `codex-subagent` and workspace-write `codex-subagent-write` providers plus
-* the `codex_subagent_status` tool. The official `codex` provider may coexist
-* because the fork never uses that registry name.
+* Forked Codex subagent plugin. Registers the hidden `codex-cli` LLM adapter
+* that backs the visible native child, plus the `codex_subagent_status` and
+* `codex_subagent` tools. It registers no subagent provider, so every Codex run
+* is a native local child; the official `codex` provider may coexist.
 *
 * @module @dsh-studio/plugin-codex-subagent
 */
 const name = "@dsh-studio/plugin-codex-subagent";
 const inject = ["llm", "sessions", "subagents", "subprocess", "tools", "workingDirectory"];
-/** Read-only provider instance for review/answer rules. */
-const READ_ONLY_PROVIDER_NAME = "codex-subagent";
-/** Workspace-write provider instance for isolated patch rules. */
-const WRITE_PROVIDER_NAME = "codex-subagent-write";
-const READ_ONLY_SANDBOX = "read-only";
-const WORKSPACE_WRITE_SANDBOX = "workspace-write";
-/** Target options this provider can map to the Codex app-server. */
-const CODEX_TARGET_OPTIONS = new Set([
-	"model",
-	"reasoningEffort",
-	"reviewKey"
-]);
 const Config = z.object({
 	codexPath: z.string().min(1),
 	model: z.string().min(1),
@@ -1804,93 +1434,6 @@ function resolvePluginConfig(config = {}) {
 		disposeGraceMs: config.disposeGraceMs ?? DEFAULT_DISPOSE_GRACE_MS
 	};
 }
-/**
-* Validate the DSH start request's target options and merge them over the row
-* defaults. Codex supports `model`, `reasoningEffort`, and the review
-* conversation key; anything else is rejected before a process starts instead
-* of being silently ignored.
-* @param request - DSH subagent start request.
-* @param config - resolved row config carrying optional defaults.
-* @returns the effective model, reasoning effort, and review key.
-*/
-function codexAgentOptions(request, config) {
-	const options = request.agentOptions;
-	if (options !== void 0) for (const [key, value] of Object.entries(options)) {
-		if (value === void 0) continue;
-		if (!CODEX_TARGET_OPTIONS.has(key)) throw new Error(`${CODEX_ERROR_PREFIX}unsupported Codex target option "${key}": the Codex providers support only model, reasoningEffort, and reviewKey`);
-	}
-	const model = options?.model ?? config.model;
-	if (model !== void 0 && (typeof model !== "string" || model.length === 0)) throw new Error(`${CODEX_ERROR_PREFIX}target model must be a non-empty string`);
-	const reasoningEffort = options?.reasoningEffort ?? config.reasoningEffort;
-	if (reasoningEffort !== void 0 && (typeof reasoningEffort !== "string" || reasoningEffort.length === 0)) throw new Error(`${CODEX_ERROR_PREFIX}target reasoningEffort must be a non-empty string`);
-	const reviewKey = options?.reviewKey;
-	if (reviewKey !== void 0 && (typeof reviewKey !== "string" || reviewKey.length === 0)) throw new Error(`${CODEX_ERROR_PREFIX}target reviewKey must be a non-empty string`);
-	return {
-		...model === void 0 ? {} : { model },
-		...reasoningEffort === void 0 ? {} : { reasoningEffort },
-		...reviewKey === void 0 ? {} : { reviewKey }
-	};
-}
-var CodexProvider = class {
-	name;
-	ctx;
-	config;
-	sandbox;
-	capabilities = {
-		...NO_START_CAPABILITIES,
-		agentOptions: true
-	};
-	inheritsParentContext = false;
-	constructor(name, ctx, config, sandbox) {
-		this.name = name;
-		this.ctx = ctx;
-		this.config = config;
-		this.sandbox = sandbox;
-	}
-	async start(request) {
-		let cwd;
-		try {
-			cwd = assertUsableCwd("subagent-codex", "child cwd", request.cwd);
-		} catch (error) {
-			if (request.signal.aborted) throw new Error("subagent-codex: request was aborted before app-server startup");
-			throw codexStartupFailure(error);
-		}
-		const target = codexAgentOptions(request, this.config);
-		const promptReviewKey = reviewKeyFromPrompt(request.prompt);
-		if (target.reviewKey !== void 0 && promptReviewKey !== void 0 && target.reviewKey !== promptReviewKey) throw new Error(`${CODEX_ERROR_PREFIX}prompt review key does not match the target reviewKey`);
-		const reviewKey = target.reviewKey ?? promptReviewKey;
-		let codex;
-		try {
-			codex = await resolveCodexCli({
-				codexPath: this.config.codexPath,
-				env: this.config.env,
-				cwd,
-				graceMs: this.config.disposeGraceMs,
-				signal: request.signal,
-				spawn: (spawnSpec) => this.ctx.subprocess.spawn(spawnSpec)
-			});
-		} catch (error) {
-			if (request.signal.aborted) throw new Error("subagent-codex: request was aborted before app-server startup");
-			throw error;
-		}
-		if (request.signal.aborted) throw new Error("subagent-codex: request was aborted before app-server startup");
-		return startCodexRun(request, {
-			cwd,
-			codexPath: codex.path,
-			codexVersion: codex.version,
-			sandbox: this.sandbox,
-			...target,
-			...reviewKey === void 0 ? {} : { reviewKey },
-			permissionMode: "approve-for-me",
-			env: this.config.env,
-			disposeGraceMs: this.config.disposeGraceMs,
-			spawn: (spawnSpec) => this.ctx.subprocess.spawn(spawnSpec),
-			onError: (error, stopReason) => {
-				this.ctx.logger.warn(`subagent-codex "${this.name}": child run failed (${stopReason}): ${error.message}`);
-			}
-		});
-	}
-};
 //#region codex-cli LLM adapter
 /** Local scratch file mapping child Session ids to their Codex thread ids. */
 const VISIBLE_THREAD_STATE_FILE = "codex-visible-threads.json";
@@ -2022,7 +1565,7 @@ const CODEX_ZERO_RETRY_POLICY = resolveRetryPolicy({
 }, "codex-cli retryPolicy");
 /** Fixed permission mode for the visible child: non-interactive approvals routed to Codex auto-review. */
 const VISIBLE_CODEX_PERMISSION_MODE = "approve-for-me";
-/** Fixed sandbox for the visible child; write work stays on the external provider. */
+/** Fixed sandbox for the visible child; the plugin registers no write route. */
 const VISIBLE_CODEX_SANDBOX = "read-only";
 /**
  * Select the latest actionable user or relayed agent message's text blocks as
@@ -2094,19 +1637,19 @@ function isInvalidCredential(facts) {
 	return facts.httpStatus === 401 || facts.unauthorized === true;
 }
 /**
-* Project observed transcript text as one DSH text block.
+* Project observed transcript text as one DSH reasoning block.
 * @param text - joined transcript text, possibly empty.
 * @returns the ordered block chunks.
 */
-function* transcriptTextChunks(text) {
+function* transcriptReasoningChunks(text) {
 	if (text.length === 0) return;
 	yield {
 		type: "block-start",
 		index: 0,
-		blockType: "text"
+		blockType: "reasoning"
 	};
 	yield {
-		type: "text-delta",
+		type: "reasoning-delta",
 		index: 0,
 		text
 	};
@@ -2114,14 +1657,39 @@ function* transcriptTextChunks(text) {
 		type: "block-end",
 		index: 0,
 		block: {
+			type: "reasoning",
+			text
+		}
+	};
+}
+/**
+* Project the selected final answer as one DSH text block.
+* @param text - non-blank selected answer.
+* @returns the ordered block chunks.
+*/
+function* answerTextChunks(text) {
+	yield {
+		type: "block-start",
+		index: 1,
+		blockType: "text"
+	};
+	yield {
+		type: "text-delta",
+		index: 1,
+		text
+	};
+	yield {
+		type: "block-end",
+		index: 1,
+		block: {
 			type: "text",
 			text
 		}
 	};
 }
 /**
- * Compose the external provider's failure facts, login remedy, and unattended
- * permission diagnostic for one adapter turn.
+ * Compose the adapter turn's failure facts, login remedy, and unattended
+ * permission diagnostic.
  * @param facts - stage/category/status facts.
  * @param executable - resolved CLI path for the login remedy.
  * @param permission - unattended permission diagnostic, when observed.
@@ -2140,7 +1708,7 @@ function adapterFailureDiagnostic(facts, executable, permission) {
  * resume a persistent thread, run one turn, and settle the adapter stream.
  * @param options - assembled DSH model request.
  * @param spec - resolved CLI/config, fixed sandbox and permission mode, cwd, thread reuse, and spawn seam.
- * @returns text, usage, and terminal finish chunks.
+ * @returns the transcript reasoning block, the selected answer text block, usage, and the terminal finish.
  */
 async function* streamCodexAdapter(options, spec) {
 	const signal = options.signal;
@@ -2275,14 +1843,16 @@ async function* streamCodexAdapter(options, spec) {
 		stage = "turn";
 		const terminal = await Promise.race([wire.runTurn(texts, runAbort.signal), publishedProcessFailure, stderrFailure.promise]);
 		const usage = wire.collectUsage();
-		const text = wire.collectTranscript();
+		const transcript = wire.collectTranscript();
+		const answer = wire.requireAnswer();
 		let disposeFailure;
 		try {
 			await dispose();
 		} catch (error) {
 			disposeFailure = error;
 		}
-		yield* transcriptTextChunks(text);
+		yield* transcriptReasoningChunks(transcript);
+		yield* answerTextChunks(answer[0].text);
 		if (usage !== void 0) yield {
 			type: "usage",
 			usage
@@ -2302,14 +1872,16 @@ async function* streamCodexAdapter(options, spec) {
 		};
 	} catch (error) {
 		const usage = wire.collectUsage();
-		const text = wire.collectTranscript();
+		const transcript = wire.collectTranscript();
+		const answer = wire.collectOutput();
 		let disposeFailure;
 		try {
 			await dispose();
 		} catch (disposeError) {
 			disposeFailure = disposeError;
 		}
-		yield* transcriptTextChunks(text);
+		yield* transcriptReasoningChunks(transcript);
+		if (answer.length > 0) yield* answerTextChunks(answer[0].text);
 		if (usage !== void 0) yield {
 			type: "usage",
 			usage
@@ -2441,7 +2013,7 @@ var CodexCliLlmAdapter = class extends LlmAdapter {
 function codexStatusTool(ctx, config) {
 	return defineTool({
 		name: "codex_subagent_status",
-		description: "Report the Codex CLI used by codex-subagent and codex-subagent-write: resolved path, version, discovery source (codexPath config, bundled @openai/codex, or PATH), bundled version, Codex home, login command, and a paste-ready codexPath row snippet. Read-only; it never edits the profile or ~/.codex.",
+		description: "Report the Codex CLI used by the internal `codex-cli` route and the visible `codex_subagent` tool: resolved path, version, discovery source (codexPath config, bundled @openai/codex, or PATH), bundled version, Codex home, login command, and a paste-ready codexPath row snippet. Read-only; it never edits the profile or ~/.codex.",
 		parameters: {},
 		output: {
 			schema: {
@@ -2489,7 +2061,7 @@ function codexStatusTool(ctx, config) {
 function codexSubagentTool(ctx, config) {
 	return defineTool({
 		name: "codex_subagent",
-		description: "Start a visible Codex subagent as a native local child on the internal `codex-cli` route: the run is cataloged in this Session's subagent list as a continuable local entry with running/completed/failed status, active-turn duration, token usage when Codex reports it, and an openable text transcript of Codex's answers, commands, and file changes. The tool returns the child name immediately; the final answer arrives later as the native settlement notice that starts a new turn. Use `send_message` to steer it while running or continue its conversation after it finishes, and Stop from its catalog row shuts the child down and ends its active Codex turn. With no row model or effort it uses `codex-default`, the user's Codex configuration. Codex runs in its read-only sandbox under its own approvals and ignores the DSH prompt and tools; write work stays on the external `codex-subagent-write` provider in an isolated worktree.",
+		description: "Start a visible Codex subagent as a native local child on the internal `codex-cli` route: the run is cataloged in this Session's subagent list as a continuable local entry with running/completed/failed status, active-turn duration, token usage when Codex reports it, and an openable transcript of its commands, file changes, and final answer. The tool returns the child name immediately; the final answer arrives later as the native settlement notice that starts a new turn. Use `send_message` to steer it while running or continue its conversation after it finishes, and Stop from its catalog row shuts the child down and ends its active Codex turn. With no row model or effort it uses `codex-default`, the user's Codex configuration. Codex runs in its read-only sandbox under its own approvals and ignores the DSH prompt and tools; no write route exists.",
 		parameters: {
 			prompt: {
 				type: "string",
@@ -2547,8 +2119,8 @@ function codexSubagentTool(ctx, config) {
 	});
 }
 /**
-* Register both Codex provider instances, the hidden `codex-cli` LLM adapter,
-* the status tool, and the visible-subagent tool.
+* Register the hidden `codex-cli` LLM adapter, the status tool, and the
+* visible-subagent tool. No subagent provider is registered.
 * @param ctx - context carrying shared LLM, subagent, subprocess, and tools services.
 * @param config - optional CLI path, model, reasoning effort, child environment, and disposal grace.
 */
@@ -2556,8 +2128,6 @@ function apply(ctx, config = {}) {
 	const resolved = resolvePluginConfig(config);
 	assertPositiveFinite("subagent-codex", "disposeGraceMs", resolved.disposeGraceMs);
 	if (resolved.disposeGraceMs > MAX_TIMER_DELAY_MS) throw new Error(`subagent-codex: disposeGraceMs must be no greater than ${MAX_TIMER_DELAY_MS}`);
-	ctx.subagents.registerProvider(new CodexProvider(READ_ONLY_PROVIDER_NAME, ctx, resolved, READ_ONLY_SANDBOX));
-	ctx.subagents.registerProvider(new CodexProvider(WRITE_PROVIDER_NAME, ctx, resolved, WORKSPACE_WRITE_SANDBOX));
 	ctx.llm.registerAdapter([LLM_PROVIDER_NAME], new CodexCliLlmAdapter(ctx, resolved));
 	ctx.tools.register(codexStatusTool(ctx, resolved));
 	ctx.tools.register(codexSubagentTool(ctx, resolved));

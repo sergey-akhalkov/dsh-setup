@@ -1098,6 +1098,15 @@ export interface SubagentRunner {
         readonly unit: string
       }
       readonly agentOptions?: Readonly<Record<string, unknown>>
+      /**
+       * A review unit whose durable native reviewer child is reused across
+       * rounds. Only an in-process provider continues a stored child; a
+       * provider without continuable preparation starts per activation.
+       */
+      readonly role?: {
+        readonly workspace: string
+        readonly unit: string
+      }
     },
     signal?: AbortSignal,
   ): Promise<SubagentRunResult>

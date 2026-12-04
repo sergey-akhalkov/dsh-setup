@@ -1,6 +1,9 @@
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { SubagentRuntime } from '@deepseek-ai/dsh-subagent'
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it } from 'vitest'
 import { classifyFailure } from '../src/host/review-queue.ts'
 import { hostSubagentRunner } from '../src/host/subagent-adapter.ts'
 
@@ -293,5 +296,410 @@ describe('adapter start and teardown signals', () => {
     expect(captured.disposed).toBe(3)
     await expect(runner.waitForTeardown?.()).resolves.toBeUndefined()
     expect(captured.disposed).toBe(3)
+  })
+})
+
+/* ------------------------------------------------------------------ */
+/* Durable per-unit review roles                                       */
+/* ------------------------------------------------------------------ */
+
+interface RoleRunResult {
+  stopReason: string
+  output: Array<{ type: string; text: string }>
+}
+
+interface Deferred<T> {
+  readonly promise: Promise<T>
+  resolve(value: T): void
+  reject(error: unknown): void
+}
+
+function deferred<T>(): Deferred<T> {
+  let resolve: (value: T) => void = () => undefined
+  let reject: (error: unknown) => void = () => undefined
+  const promise = new Promise<T>((settle, fail) => {
+    resolve = settle
+    reject = fail
+  })
+  return { promise, resolve, reject }
+}
+
+interface RoleRound {
+  readonly spec: Record<string, unknown>
+  readonly childId: string
+  readonly result: Deferred<RoleRunResult>
+}
+
+function roleRuntime(options: { failSend?: string } = {}) {
+  let next = 0
+  let disposed = 0
+  const rounds: RoleRound[] = []
+  const sent: Array<{ target: string; text: string }> = []
+  const interrupts: string[] = []
+  const runtime = {
+    getProvider: () => ({
+      name: 'spawn',
+      capabilities: { agentOptions: true },
+      prepareContinuable: async () => undefined,
+    }),
+    startActivation: async (spec: Record<string, unknown>) => {
+      next += 1
+      const childId = `child-${String(next)}`
+      const result = deferred<RoleRunResult>()
+      const cwd = String(spec.cwd)
+      await mkdir(join(cwd, '.dsh', 'delegation'), { recursive: true })
+      await writeFile(
+        join(cwd, '.dsh', 'delegation', 'codex-visible-threads.json'),
+        `${JSON.stringify({
+          version: 1,
+          threads: [
+            {
+              sessionId: childId,
+              threadId: `thread-${String(next)}`,
+              cwd,
+              sandbox: 'read-only',
+              model: null,
+              effort: null,
+              timestamp: '2026-12-05T00:00:00.000Z',
+            },
+          ],
+        })}\n`,
+        'utf8',
+      )
+      rounds.push({ spec, childId, result })
+      return {
+        childId,
+        name: `agent-${String(next)}`,
+        result: result.promise,
+        dispose: async () => {
+          disposed += 1
+        },
+      }
+    },
+    sendMessage: async (
+      _sender: unknown,
+      target: unknown,
+      content: Array<{ type: string; text: string }>,
+    ) => {
+      if (options.failSend !== undefined) throw new Error(options.failSend)
+      sent.push({ target: String(target), text: content.map((block) => block.text).join('\n') })
+      return 'message-1'
+    },
+    interrupt: (target: unknown) => {
+      interrupts.push(String(target))
+    },
+  }
+  return {
+    runtime: runtime as unknown as SubagentRuntime,
+    rounds,
+    sent,
+    interrupts,
+    disposed: () => disposed,
+  }
+}
+
+function roleAgent(id: string) {
+  const listeners = new Set<(info: unknown) => void>()
+  const value = {
+    id,
+    session: { id },
+    ctx: {
+      on: (_name: string, listener: (info: unknown) => void) => {
+        listeners.add(listener)
+        return () => listeners.delete(listener)
+      },
+    },
+  }
+  return {
+    agent: value as unknown as Agent,
+    end: (info: unknown): void => {
+      for (const listener of [...listeners]) listener(info)
+    },
+  }
+}
+
+async function until(check: () => boolean): Promise<void> {
+  for (let index = 0; index < 400; index += 1) {
+    if (check()) return
+    await new Promise((resolve) => setTimeout(resolve, 5))
+  }
+  throw new Error('the test condition was not reached')
+}
+
+const roleRoots: string[] = []
+
+afterEach(async () => {
+  for (const root of roleRoots.splice(0)) await rm(root, { recursive: true, force: true })
+})
+
+async function roleFixture(): Promise<{ workspace: string; cwd: string }> {
+  const workspace = await mkdtemp(join(tmpdir(), 'workflows-role-'))
+  roleRoots.push(workspace)
+  const cwd = join(workspace, '.dsh', 'workflows', 'snapshots', 'review-unit')
+  await mkdir(cwd, { recursive: true })
+  return { workspace, cwd }
+}
+
+function roleRequest(
+  fixture: { workspace: string; cwd: string },
+  overrides: Record<string, unknown> = {},
+) {
+  return {
+    provider: 'spawn',
+    prompt: 'round prompt',
+    reviewer: 'codex',
+    label: 'delegation:task-review',
+    // A profile may resolve caller delivery; a review role child is cataloged.
+    delivery: 'caller' as const,
+    cwd: fixture.cwd,
+    role: { workspace: fixture.workspace, unit: 'review:auth:whole:spec' },
+    model: 'gpt-6.2-astra',
+    reasoningEffort: 'xhigh',
+    agentOptions: { provider: 'codex-cli' },
+    ...overrides,
+  }
+}
+
+async function roleStore(workspace: string): Promise<{ roles: Array<Record<string, unknown>> }> {
+  return JSON.parse(
+    await readFile(join(workspace, '.dsh', 'workflows', 'review-roles.json'), 'utf8'),
+  ) as { roles: Array<Record<string, unknown>> }
+}
+
+function visibleThreads(cwd: string): Promise<{ threads: Array<Record<string, unknown>> }> {
+  return readFile(join(cwd, '.dsh', 'delegation', 'codex-visible-threads.json'), 'utf8').then(
+    (text) => JSON.parse(text) as { threads: Array<Record<string, unknown>> },
+  )
+}
+
+describe('durable review roles', () => {
+  it('continues one unit child and its thread across a rebuilt checkout', async () => {
+    const fixture = await roleFixture()
+    const fake = roleRuntime()
+    const identity = roleAgent('session-1')
+    const firstRunner = hostSubagentRunner(fake.runtime, identity.agent)
+    const first = firstRunner.run(roleRequest(fixture))
+    await until(() => fake.rounds.length === 1)
+    expect(fake.rounds[0]?.spec.delivery).toBe('parent')
+    fake.rounds[0]?.result.resolve({
+      stopReason: 'completed',
+      output: [{ type: 'text', text: 'verdict one' }],
+    })
+    expect(await first).toMatchObject({
+      childId: 'child-1',
+      completed: true,
+      text: 'verdict one',
+    })
+    await firstRunner.waitForTeardown?.()
+    expect(fake.disposed()).toBe(1)
+    const stored = await roleStore(fixture.workspace)
+    expect(stored.roles).toHaveLength(1)
+    expect(stored.roles[0]).toMatchObject({
+      unit: 'review:auth:whole:spec',
+      reviewer: 'codex',
+      owner: 'session-1',
+      childId: 'child-1',
+      thread: { threadId: 'thread-1' },
+    })
+
+    // The disposable checkout is removed between rounds and rebuilt.
+    await rm(join(fixture.cwd, '.dsh'), { recursive: true, force: true })
+    // A fresh runner holds no in-memory state: the store is the only seam.
+    const secondRunner = hostSubagentRunner(fake.runtime, identity.agent)
+    const second = secondRunner.run(roleRequest(fixture, { prompt: 'round two' }))
+    await until(() => fake.sent.length === 1)
+    expect(fake.sent[0]).toMatchObject({ target: 'child-1', text: 'round two' })
+    expect((await visibleThreads(fixture.cwd)).threads[0]).toMatchObject({
+      sessionId: 'child-1',
+      threadId: 'thread-1',
+    })
+    identity.end({
+      id: 'child-1',
+      stopReason: 'completed',
+      lastAssistantMessage: [{ type: 'text', text: 'verdict two' }],
+    })
+    expect(await second).toMatchObject({
+      childId: 'child-1',
+      completed: true,
+      text: 'verdict two',
+      threadId: 'thread-1',
+      threadReuse: 'resumed',
+    })
+    expect(fake.rounds).toHaveLength(1)
+  })
+
+  it('starts a fresh child when the reviewer configuration changes', async () => {
+    const fixture = await roleFixture()
+    const fake = roleRuntime()
+    const identity = roleAgent('session-1')
+    const runner = hostSubagentRunner(fake.runtime, identity.agent)
+    const first = runner.run(roleRequest(fixture))
+    await until(() => fake.rounds.length === 1)
+    fake.rounds[0]?.result.resolve({
+      stopReason: 'completed',
+      output: [{ type: 'text', text: 'v1' }],
+    })
+    await first
+    await runner.waitForTeardown?.()
+    const second = runner.run(roleRequest(fixture, { model: 'other-model' }))
+    await until(() => fake.rounds.length === 2)
+    expect(fake.sent).toHaveLength(0)
+    expect(fake.rounds[1]?.childId).toBe('child-2')
+    fake.rounds[1]?.result.resolve({
+      stopReason: 'completed',
+      output: [{ type: 'text', text: 'v2' }],
+    })
+    await second
+    await runner.waitForTeardown?.()
+    const stored = await roleStore(fixture.workspace)
+    expect(stored.roles).toHaveLength(1)
+    expect(stored.roles[0]).toMatchObject({ childId: 'child-2' })
+  })
+
+  it('starts fresh for a different unit and runs both units in parallel', async () => {
+    const first = await roleFixture()
+    const second = await roleFixture()
+    const fake = roleRuntime()
+    const identity = roleAgent('session-1')
+    const runner = hostSubagentRunner(fake.runtime, identity.agent)
+    const unitA = runner.run(
+      roleRequest(first, { role: { workspace: first.workspace, unit: 'review:auth:task:one' } }),
+    )
+    const unitB = runner.run(
+      roleRequest(second, { role: { workspace: first.workspace, unit: 'review:auth:task:two' } }),
+    )
+    await until(() => fake.rounds.length === 2)
+    const [roundA, roundB] = fake.rounds
+    expect(roundA?.childId).toBe('child-1')
+    expect(roundB?.childId).toBe('child-2')
+    roundA?.result.resolve({ stopReason: 'completed', output: [{ type: 'text', text: 'a1' }] })
+    roundB?.result.resolve({ stopReason: 'completed', output: [{ type: 'text', text: 'b1' }] })
+    expect(await unitA).toMatchObject({ childId: 'child-1', text: 'a1' })
+    expect(await unitB).toMatchObject({ childId: 'child-2', text: 'b1' })
+    await runner.waitForTeardown?.()
+
+    // The later round of each unit continues its own child, in parallel.
+    const againA = runner.run(
+      roleRequest(first, {
+        prompt: 'a2',
+        role: { workspace: first.workspace, unit: 'review:auth:task:one' },
+      }),
+    )
+    const againB = runner.run(
+      roleRequest(second, {
+        prompt: 'b2',
+        role: { workspace: first.workspace, unit: 'review:auth:task:two' },
+      }),
+    )
+    await until(() => fake.sent.length === 2)
+    expect(fake.sent.map((entry) => entry.target).sort()).toEqual(['child-1', 'child-2'])
+    identity.end({
+      id: 'child-1',
+      stopReason: 'completed',
+      lastAssistantMessage: [{ type: 'text', text: 'a2' }],
+    })
+    identity.end({
+      id: 'child-2',
+      stopReason: 'completed',
+      lastAssistantMessage: [{ type: 'text', text: 'b2' }],
+    })
+    expect(await againA).toMatchObject({ childId: 'child-1', text: 'a2' })
+    expect(await againB).toMatchObject({ childId: 'child-2', text: 'b2' })
+  })
+
+  it('never continues another root session’s child', async () => {
+    const fixture = await roleFixture()
+    const fake = roleRuntime()
+    const first = hostSubagentRunner(fake.runtime, roleAgent('session-1').agent)
+    const started = first.run(roleRequest(fixture))
+    await until(() => fake.rounds.length === 1)
+    fake.rounds[0]?.result.resolve({
+      stopReason: 'completed',
+      output: [{ type: 'text', text: 'v1' }],
+    })
+    await started
+    await first.waitForTeardown?.()
+    const other = hostSubagentRunner(fake.runtime, roleAgent('session-2').agent)
+    const second = other.run(roleRequest(fixture))
+    await until(() => fake.rounds.length === 2)
+    expect(fake.sent).toHaveLength(0)
+    expect(fake.rounds[1]?.childId).toBe('child-2')
+    fake.rounds[1]?.result.resolve({
+      stopReason: 'completed',
+      output: [{ type: 'text', text: 'v2' }],
+    })
+    await second
+    await other.waitForTeardown?.()
+  })
+
+  it('starts fresh when the role store entry is missing', async () => {
+    const fixture = await roleFixture()
+    const fake = roleRuntime()
+    const identity = roleAgent('session-1')
+    const runner = hostSubagentRunner(fake.runtime, identity.agent)
+    const started = runner.run(roleRequest(fixture))
+    await until(() => fake.rounds.length === 1)
+    fake.rounds[0]?.result.resolve({
+      stopReason: 'completed',
+      output: [{ type: 'text', text: 'v1' }],
+    })
+    await started
+    await runner.waitForTeardown?.()
+    await rm(join(fixture.workspace, '.dsh', 'workflows', 'review-roles.json'), { force: true })
+    const second = runner.run(roleRequest(fixture))
+    await until(() => fake.rounds.length === 2)
+    expect(fake.rounds[1]?.childId).toBe('child-2')
+    fake.rounds[1]?.result.resolve({
+      stopReason: 'completed',
+      output: [{ type: 'text', text: 'v2' }],
+    })
+    await second
+    await runner.waitForTeardown?.()
+  })
+
+  it('fails the round when the stored child cannot be continued', async () => {
+    const fixture = await roleFixture()
+    const fake = roleRuntime({ failSend: 'subagent "child-1" has no supported continuation state' })
+    const identity = roleAgent('session-1')
+    const runner = hostSubagentRunner(fake.runtime, identity.agent)
+    const first = runner.run(roleRequest(fixture))
+    await until(() => fake.rounds.length === 1)
+    fake.rounds[0]?.result.resolve({
+      stopReason: 'completed',
+      output: [{ type: 'text', text: 'v1' }],
+    })
+    await first
+    await runner.waitForTeardown?.()
+    const second = runner.run(roleRequest(fixture))
+    await expect(second).rejects.toThrow(/could not continue review-unit child child-1/u)
+    expect(fake.rounds).toHaveLength(1)
+  })
+
+  it('interrupts the continued child on abort and holds teardown for its settlement', async () => {
+    const fixture = await roleFixture()
+    const fake = roleRuntime()
+    const identity = roleAgent('session-1')
+    const runner = hostSubagentRunner(fake.runtime, identity.agent)
+    const first = runner.run(roleRequest(fixture))
+    await until(() => fake.rounds.length === 1)
+    fake.rounds[0]?.result.resolve({
+      stopReason: 'completed',
+      output: [{ type: 'text', text: 'v1' }],
+    })
+    await first
+    await runner.waitForTeardown?.()
+    const controller = new AbortController()
+    const second = runner.run(roleRequest(fixture), controller.signal)
+    await until(() => fake.sent.length === 1)
+    controller.abort()
+    expect(fake.interrupts).toEqual(['child-1'])
+    const teardown = runner.waitForTeardown?.() ?? Promise.resolve()
+    identity.end({
+      id: 'child-1',
+      stopReason: 'aborted',
+      lastAssistantMessage: [{ type: 'text', text: 'partial' }],
+    })
+    await teardown
+    expect(await second).toMatchObject({ childId: 'child-1', completed: false })
   })
 })

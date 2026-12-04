@@ -381,7 +381,9 @@
       maxBlocks: 8
     reviewers:
       codex:
-        provider: codex-subagent
+        provider: spawn
+        agentOptions:
+          provider: codex-cli
         model: gpt-6.2-astra
         reasoningEffort: xhigh
         fallback: flash

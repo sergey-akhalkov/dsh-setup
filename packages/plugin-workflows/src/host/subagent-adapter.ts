@@ -1,7 +1,18 @@
 import type { Agent } from '@deepseek-ai/dsh-agent'
-import type { SubagentRuntime } from '@deepseek-ai/dsh-subagent'
+import type { SessionId } from '@deepseek-ai/dsh-session'
+import type { SubagentRunEndInfo, SubagentRuntime } from '@deepseek-ai/dsh-subagent'
 import { ConfigError, ProviderStartError, type ReviewSubagentRunner } from './review.js'
 import { buildReviewNotice, deliverReviewNotice } from './review-notice.js'
+import {
+  preserveReviewRoleThread,
+  type ReviewRoleKey,
+  type ReviewRoleThread,
+  readReviewRole,
+  readReviewRoleThread,
+  restoreReviewRoleThread,
+  reviewRoleFingerprint,
+  writeReviewRole,
+} from './review-roles.js'
 
 /**
  * Adapt the DSH subagent runtime to the engine's runner. A parent-delivered
@@ -10,6 +21,12 @@ import { buildReviewNotice, deliverReviewNotice } from './review-notice.js'
  * forwards one structured notice per published activation. Cancellation after
  * publication stops the child with `dispose()`, because the start signal no
  * longer governs a published activation.
+ *
+ * A review request that names its stable unit runs on a durable review role:
+ * the first round starts a native child and persists its identity, and a later
+ * round of the same unit/reviewer/owning root continues that same child and its
+ * provider thread instead of starting a fresh one. Only an in-process provider
+ * continues; an external provider keeps the per-activation path.
  */
 
 interface PendingTeardown {
@@ -23,6 +40,16 @@ interface PendingTeardown {
 interface StartWaiter {
   resolve(): void
   reject(error: unknown): void
+}
+
+interface RoleState {
+  readonly workspace: string
+  readonly key: ReviewRoleKey
+  readonly fingerprint: string
+  readonly childId: string
+  readonly cwd: string
+  /** The validated child-to-thread entry stored with the unit. */
+  readonly thread?: ReviewRoleThread
 }
 
 /**
@@ -44,11 +71,23 @@ function threadMetadataOf(value: unknown): {
   return { threadId: record.threadId, threadReuse: record.threadReuse }
 }
 
+/** The final text of one child settlement, joined for the review verdict. */
+function textOf(
+  blocks: readonly { readonly type: string; readonly text?: string }[] | undefined,
+): string {
+  return (blocks ?? [])
+    .filter((block) => block.type === 'text' && typeof block.text === 'string')
+    .map((block) => block.text ?? '')
+    .join('\n')
+    .trim()
+}
+
 export function hostSubagentRunner(runtime: SubagentRuntime, agent: Agent): ReviewSubagentRunner {
   const pendingTeardowns: PendingTeardown[] = []
   let startState: 'idle' | 'started' | 'failed' = 'idle'
   let startError: unknown
   const startWaiters: StartWaiter[] = []
+  const owner = String(agent.id)
 
   const settleStart = (error?: unknown): void => {
     startState = error === undefined ? 'started' : 'failed'
@@ -80,6 +119,46 @@ export function hostSubagentRunner(runtime: SubagentRuntime, agent: Agent): Revi
     )
     item.attempt = attempt
     return attempt
+  }
+
+  /** The stable role key of a review request; absent for a non-review caller. */
+  const roleKeyOf = (request: {
+    readonly reviewer?: string
+    readonly provider: string
+    readonly role?: { readonly unit: string }
+  }): ReviewRoleKey | undefined =>
+    request.role === undefined
+      ? undefined
+      : { unit: request.role.unit, reviewer: request.reviewer ?? request.provider, owner }
+
+  /** Resolve the role identity a review request names, when its provider is continuable. */
+  const roleTargetOf = (
+    request: {
+      readonly provider: string
+      readonly reviewer?: string
+      readonly model?: string
+      readonly reasoningEffort?: string
+      readonly agentOptions?: Readonly<Record<string, unknown>>
+      readonly cwd?: string
+      readonly role?: { readonly workspace: string; readonly unit: string }
+    },
+    provider: unknown,
+  ): { workspace: string; key: ReviewRoleKey; fingerprint: string; cwd: string } | undefined => {
+    if (request.role === undefined || request.cwd === undefined) return undefined
+    if (
+      typeof (provider as { prepareContinuable?: unknown } | undefined)?.prepareContinuable !==
+      'function'
+    ) {
+      return undefined
+    }
+    const key = roleKeyOf(request)
+    if (key === undefined) return undefined
+    return {
+      workspace: request.role.workspace,
+      key,
+      fingerprint: reviewRoleFingerprint(request),
+      cwd: request.cwd,
+    }
   }
 
   return {
@@ -118,8 +197,9 @@ export function hostSubagentRunner(runtime: SubagentRuntime, agent: Agent): Revi
       // the recovery action, not the provider's bare "no provider" message. A
       // runtime that cannot list providers skips the pre-check and lets the
       // start surface its own error.
+      let provider: unknown
       if (typeof runtime.getProvider === 'function') {
-        const provider = runtime.getProvider(request.provider)
+        provider = runtime.getProvider(request.provider)
         if (provider === undefined) {
           const subject =
             request.reviewer === undefined
@@ -132,6 +212,34 @@ export function hostSubagentRunner(runtime: SubagentRuntime, agent: Agent): Revi
           throw error
         }
       }
+      const role = roleTargetOf(request, provider)
+      // A changed reviewer configuration or a moved checkout is a different
+      // child: the record must always name the configuration that ran.
+      const stored =
+        role === undefined
+          ? undefined
+          : await readReviewRole(role.workspace, role.key).catch(() => undefined)
+      const subject =
+        request.reviewer === undefined
+          ? `provider "${request.provider}"`
+          : `review target "${request.reviewer}" (provider "${request.provider}")`
+      if (
+        role !== undefined &&
+        stored !== undefined &&
+        stored.fingerprint === role.fingerprint &&
+        stored.cwd === role.cwd &&
+        typeof runtime.sendMessage === 'function'
+      ) {
+        return continueRole(
+          {
+            ...role,
+            childId: stored.childId,
+            ...(stored.thread === undefined ? {} : { thread: stored.thread }),
+          },
+          request.prompt,
+          controller,
+        )
+      }
       const options = {
         ...(request.agentOptions ?? {}),
         ...(request.model === undefined ? {} : { model: request.model }),
@@ -139,6 +247,11 @@ export function hostSubagentRunner(runtime: SubagentRuntime, agent: Agent): Revi
           ? {}
           : { reasoningEffort: request.reasoningEffort }),
       }
+      // A review role child is a cataloged native subagent in every display
+      // mode: its row is the execution surface the owner reads and stops, and
+      // later rounds continue that same row. Parent delivery supplies exactly
+      // one native notice, so the engine never forwards a second one.
+      const delivery = role === undefined ? (request.delivery ?? 'caller') : 'parent'
       let activation: Awaited<ReturnType<SubagentRuntime['startActivation']>>
       // An activation that never resolves still owns the review slot and
       // snapshot: track it as a pending teardown until it settles.
@@ -166,7 +279,7 @@ export function hostSubagentRunner(runtime: SubagentRuntime, agent: Agent): Revi
           ...(Object.keys(options).length === 0 ? {} : { agentOptions: options as never }),
           ...(request.cwd === undefined ? {} : { cwd: request.cwd }),
           signal: controller,
-          delivery: request.delivery ?? 'caller',
+          delivery,
         })
         resolveActivation(activation)
         unresolved.dispose = () => activation.dispose()
@@ -176,10 +289,6 @@ export function hostSubagentRunner(runtime: SubagentRuntime, agent: Agent): Revi
         // public message bounded and actionable; the classifier honors a
         // retry-after hint carried on either.
         const providerMessage = error instanceof Error ? error.message : String(error)
-        const subject =
-          request.reviewer === undefined
-            ? `provider "${request.provider}"`
-            : `review target "${request.reviewer}" (provider "${request.provider}")`
         const hint =
           typeof error === 'object' && error !== null
             ? ((error as { retryAfterMs?: unknown }).retryAfterMs ??
@@ -198,6 +307,20 @@ export function hostSubagentRunner(runtime: SubagentRuntime, agent: Agent): Revi
         throw failure
       }
       settleStart()
+      const childId = String(activation.childId)
+      if (role !== undefined && request.role !== undefined) {
+        // Persist the child identity before the verdict: a host restart must be
+        // able to continue this unit's role child. Persistence is best effort.
+        await writeReviewRole(role.workspace, {
+          ...role.key,
+          provider: request.provider,
+          fingerprint: role.fingerprint,
+          childId,
+          name: activation.name,
+          cwd: role.cwd,
+          updatedAt: new Date().toISOString(),
+        }).catch(() => undefined)
+      }
       // A published activation outlives the start signal: cancellation must
       // dispose the child explicitly, whether the abort arrived before or
       // after publication. Teardown is fire-and-forget here; failures stay
@@ -212,15 +335,13 @@ export function hostSubagentRunner(runtime: SubagentRuntime, agent: Agent): Revi
       if (controller.aborted) stop()
       else controller.addEventListener('abort', stop, { once: true })
       // Caller delivery has no service notice; the engine forwards one per
-      // published activation. Other caller deliveries (a subagent step) carry
-      // no notice identity and stay silent.
-      const noticeIdentity = request.delivery === 'caller' ? request.notice : undefined
+      // published activation. A role child is parent-delivered and needs none.
+      const noticeIdentity = delivery === 'caller' ? request.notice : undefined
       // Forwarding is best effort and can never change the activation outcome:
       // a delivery exception is caught here, never handed to the result caller.
       const forward = (facts: Parameters<typeof buildReviewNotice>[2]): void => {
         if (noticeIdentity === undefined) return
         try {
-          const childId = String(activation.childId)
           deliverReviewNotice(agent, buildReviewNotice(childId, noticeIdentity, facts), childId)
         } catch {
           // The workflow classifier owns the provider failure; a notice is not it.
@@ -254,7 +375,7 @@ export function hostSubagentRunner(runtime: SubagentRuntime, agent: Agent): Revi
           })
         }
         return {
-          childId: String(activation.childId),
+          childId,
           completed: result.stopReason === 'completed',
           ...(text === '' ? {} : { text }),
           ...(result.structured === undefined ? {} : { result: result.structured }),
@@ -263,7 +384,110 @@ export function hostSubagentRunner(runtime: SubagentRuntime, agent: Agent): Revi
         }
       } finally {
         controller.removeEventListener('abort', stop)
+        if (role !== undefined) {
+          // Keep the unit's provider thread before the disposable checkout is
+          // removed; losing it costs continuity, never the verdict.
+          await preserveReviewRoleThread(role.workspace, role.key, childId, role.cwd).catch(
+            () => undefined,
+          )
+        }
       }
     },
+  }
+
+  /** Continue one unit's durable child and translate its settlement into a result. */
+  async function continueRole(
+    role: RoleState,
+    prompt: string,
+    controller: AbortSignal,
+  ): Promise<{
+    childId: string
+    completed: boolean
+    text?: string
+    threadId?: string
+    threadReuse?: 'resumed' | 'created'
+  }> {
+    const childId = role.childId
+    const target = childId as SessionId
+    const before = role.thread
+    // The disposable checkout is rebuilt at the unit's stable path: put the
+    // stored thread into it before the child resumes.
+    if (before !== undefined) await restoreReviewRoleThread(role.cwd, before).catch(() => undefined)
+    const end = new Promise<SubagentRunEndInfo>((resolve) => {
+      const off = agent.ctx.on('subagent/end', (info: SubagentRunEndInfo) => {
+        if (String(info.id) !== childId) return
+        off()
+        resolve(info)
+      })
+    })
+    let interrupted = false
+    const stop = (): void => {
+      if (interrupted) return
+      interrupted = true
+      try {
+        runtime.interrupt(target, { kind: 'ancestor', agent })
+      } catch {
+        // A child that already settled needs no interrupt.
+      }
+    }
+    // The round's teardown is the settlement itself; an abort interrupts the
+    // child and waits for that settlement so the checkout is never released
+    // under a running reviewer.
+    const item: PendingTeardown = {
+      dispose: async () => {
+        stop()
+        await end.catch(() => undefined)
+      },
+    }
+    pendingTeardowns.push(item)
+    if (controller.aborted) stop()
+    else controller.addEventListener('abort', stop, { once: true })
+    try {
+      await runtime.sendMessage(agent, target, [{ type: 'text', text: prompt }], {
+        signal: controller,
+      })
+      settleStart()
+      const settled = await end
+      const text = textOf(settled.lastAssistantMessage)
+      // The settled turn already wrote its provider thread into the checkout.
+      const after = await readReviewRoleThread(role.cwd, childId).catch(() => undefined)
+      await preserveReviewRoleThread(role.workspace, role.key, childId, role.cwd).catch(
+        () => undefined,
+      )
+      const thread =
+        after === undefined
+          ? undefined
+          : {
+              threadId: after.threadId,
+              // The adapter resumes the stored thread when it is usable; a
+              // changed cwd/model/effort starts a fresh persistent thread.
+              threadReuse:
+                before !== undefined && after.threadId === before.threadId
+                  ? ('resumed' as const)
+                  : ('created' as const),
+            }
+      return {
+        childId,
+        completed: settled.stopReason === 'completed',
+        ...(text === '' ? {} : { text }),
+        ...(thread === undefined ? {} : thread),
+      }
+    } catch (error) {
+      const providerMessage = error instanceof Error ? error.message : String(error)
+      const failure = new ProviderStartError(
+        `review target "${role.key.reviewer}" (provider "spawn") could not continue review-unit child ${childId}: ${providerMessage.slice(0, 300)}; the review failed without starting a fresh child — remove .dsh/workflows/review-roles.json or repair that child, then re-run the review`,
+        providerMessage,
+      )
+      settleStart(failure)
+      throw failure
+    } finally {
+      controller.removeEventListener('abort', stop)
+      // A settled round needs no teardown wait; an aborted one is held until
+      // its settlement confirms, exactly like a disposable activation.
+      if (!interrupted) {
+        const index = pendingTeardowns.indexOf(item)
+        if (index >= 0) pendingTeardowns.splice(index, 1)
+      }
+    }
   }
 }

@@ -399,7 +399,9 @@ function main(): number {
         for (const expected of [
           'reviewers:',
           'codex:',
-          'provider: codex-subagent',
+          'provider: spawn',
+          'provider: codex-cli',
+          'model: gpt-6.2-astra',
           'reasoningEffort: xhigh',
         ]) {
           if (!row.includes(expected)) throw new Error(`workflows row lacks "${expected}"`)
