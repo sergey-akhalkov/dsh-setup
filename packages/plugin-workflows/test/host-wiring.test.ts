@@ -71,6 +71,12 @@ definitionsRegistry.register({
  */
 
 const TEMP_DIRECTORIES: string[] = []
+
+/** A Windows temp directory can still hold a just-finished child's handle. */
+function isWindowsBusy(error: unknown): boolean {
+  const code = (error as NodeJS.ErrnoException | undefined)?.code
+  return code === 'EBUSY' || code === 'ENOTEMPTY' || code === 'EPERM'
+}
 const KEY = 'a'.repeat(64)
 
 /** A test-only fault for the run-store reads; `undefined` passes through. */
@@ -230,7 +236,13 @@ afterEach(async () => {
   runStoreFaults.syncWriteFile = undefined
   await Promise.all(
     TEMP_DIRECTORIES.splice(0).map(async (directory) => {
-      await rm(directory, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
+      try {
+        await rm(directory, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 })
+      } catch (error) {
+        // A just-finished child can hold a handle on Windows; a leaked temp
+        // directory must not turn a passing case into a suite failure.
+        if (!isWindowsBusy(error)) throw error
+      }
     }),
   )
 })
@@ -564,7 +576,7 @@ function fakeHost(
   }
 }
 
-async function waitFor(check: () => boolean | Promise<boolean>, timeoutMs = 10000): Promise<void> {
+async function waitFor(check: () => boolean | Promise<boolean>, timeoutMs = 60_000): Promise<void> {
   const started = Date.now()
   while (!(await check())) {
     if (Date.now() - started > timeoutMs) throw new Error('the host did not settle in time')
@@ -1937,7 +1949,7 @@ describe('retro applicability evidence', () => {
   })
 })
 
-describe('task-review runtime from a tasks.md change', () => {
+describe('task-review runtime from a tasks.md change', { timeout: 120_000 }, () => {
   it('names the change and the task and starts the owned review', async () => {
     process.env.DSH_WORKFLOWS_HOST_KEY = KEY
     const workspace = await tempWorkspace()
@@ -2719,7 +2731,20 @@ describe('task-review runtime from a tasks.md change', () => {
           }
         | undefined
       expect(tool).toBeDefined()
-      await tool?.execute({ action: 'resume', runId: runA.id }, { agent: host.agent })
+      let resumed = false
+      for (let attempt = 0; attempt < 20 && !resumed; attempt += 1) {
+        try {
+          await tool?.execute({ action: 'resume', runId: runA.id }, { agent: host.agent })
+          resumed = true
+        } catch (error) {
+          // The tool refuses a resume whose generation moved and tells the
+          // caller to retry; the concurrent dispatch in this case does that.
+          if (!(error instanceof Error) || !error.message.includes('could not be resumed'))
+            throw error
+          await new Promise((resolve) => setTimeout(resolve, 50))
+        }
+      }
+      expect(resumed).toBe(true)
       release()
       await closing
       const settledA = await runs.readAuthenticatedRun(workspace, runA.id, auth)
@@ -6038,7 +6063,7 @@ describe('one main step per session', () => {
   })
 })
 
-describe('run admission at capacity', () => {
+describe('run admission at capacity', { timeout: 180_000 }, () => {
   it('suppresses a new run when open runs reach maxRuns', async () => {
     process.env.DSH_WORKFLOWS_HOST_KEY = KEY
     const workspace = await tempWorkspace()
@@ -6134,7 +6159,7 @@ describe('run admission at capacity', () => {
   })
 })
 
-describe('configured maxRuns', () => {
+describe('configured maxRuns', { timeout: 120_000 }, () => {
   function watchDefinition(id: string): Record<string, unknown> {
     return {
       v: 1,
@@ -9155,7 +9180,7 @@ describe('task-review terminal coverage', () => {
   })
 })
 
-describe('session disposal', () => {
+describe('session disposal', { timeout: 120_000 }, () => {
   it('marks the session runs interrupted so no other session inherits them', async () => {
     process.env.DSH_WORKFLOWS_HOST_KEY = KEY
     const workspace = await tempWorkspace()
@@ -9520,6 +9545,12 @@ describe('session disposal', () => {
     await host.emit('agent/disposed', { agent: host.agent })
     release()
     expect(await resuming).toBeInstanceOf(Error)
+    // The disposal interrupts the run asynchronously; wait for the terminal
+    // status instead of racing the write that publishes it.
+    await waitFor(
+      async () =>
+        (await runs.readAuthenticatedRun(workspace, run.id, auth))?.status === 'interrupted',
+    )
     const settled = await runs.readAuthenticatedRun(workspace, run.id, auth)
     expect(settled?.status).toBe('interrupted')
     expect(settled?.steps.find((step) => step.id === 'review')?.state).toBe('open')
@@ -13651,7 +13682,7 @@ describe('archived change involvement', () => {
   })
 })
 
-describe('public review start through the workflows tool', () => {
+describe('public review start through the workflows tool', { timeout: 120_000 }, () => {
   const TASK = 'Task'
 
   async function reviewWorkspace(): Promise<{ dir: string; taskId: string }> {

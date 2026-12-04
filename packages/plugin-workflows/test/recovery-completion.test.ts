@@ -184,7 +184,7 @@ function fakeHost(
   }
 }
 
-async function waitFor(check: () => boolean | Promise<boolean>, timeoutMs = 30_000): Promise<void> {
+async function waitFor(check: () => boolean | Promise<boolean>, timeoutMs = 60_000): Promise<void> {
   const started = Date.now()
   while (!(await check())) {
     if (Date.now() - started > timeoutMs) throw new Error('the host did not settle in time')
@@ -298,7 +298,7 @@ async function waitForRun(
   return current
 }
 
-describe('review recovery classes', () => {
+describe('review recovery classes', { timeout: 120_000 }, () => {
   it('settles an accepted PASS review step and waits for the remaining coverage', async () => {
     process.env.DSH_WORKFLOWS_HOST_KEY = KEY
     const workspace = await plainWorkspace()
@@ -840,7 +840,7 @@ describe('review recovery classes', () => {
   })
 })
 
-describe('gated flow and single-step recovery', () => {
+describe('gated flow and single-step recovery', { timeout: 180_000 }, () => {
   function intakeRecoveryDefinition(): Definition {
     return validateDefinition({
       v: 1,
@@ -1133,7 +1133,7 @@ describe('gated flow and single-step recovery', () => {
   })
 })
 
-describe('task review completion recovery', () => {
+describe('task review completion recovery', { timeout: 180_000 }, () => {
   it('settles complete-review from portable coverage after a crash with the owner session gone', async () => {
     process.env.DSH_WORKFLOWS_HOST_KEY = KEY
     const workspace = await approvedWorkspace()

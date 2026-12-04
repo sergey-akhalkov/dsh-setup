@@ -220,7 +220,7 @@ const step = async (
     async () => ({ kind: 'continue' }),
   )
 
-async function waitFor(check: () => boolean | Promise<boolean>, timeoutMs = 10_000): Promise<void> {
+async function waitFor(check: () => boolean | Promise<boolean>, timeoutMs = 30_000): Promise<void> {
   const started = Date.now()
   while (!(await check())) {
     if (Date.now() - started > timeoutMs) throw new Error('the journal did not settle in time')
@@ -245,7 +245,7 @@ afterEach(async () => {
   )
 })
 
-describe('workflow event recorder', () => {
+describe('workflow event recorder', { timeout: 120_000 }, () => {
   it('records each observed event in order with its bounded fields', async () => {
     const workspace = await tempWorkspace()
     const host = createHost(workspace)

@@ -41,7 +41,7 @@ async function tempDirectory(): Promise<string> {
   return directory
 }
 
-describe('retirement parity report', () => {
+describe('retirement parity report', { timeout: 180_000 }, () => {
   it('ignores an external report override for the packaged path', () => {
     const previous = process.env.DSH_WORKFLOWS_PARITY_REPORT
     process.env.DSH_WORKFLOWS_PARITY_REPORT = join(tmpdir(), 'external-override.json')

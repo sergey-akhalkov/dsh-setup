@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join, relative } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
@@ -18,6 +18,15 @@ import {
   turnEnd,
   turnStart,
 } from './harness.js'
+
+/** Poll a state artifact that the harness writes through real file I/O. */
+async function waitFor(check: () => boolean, timeoutMs = 5_000): Promise<void> {
+  const started = Date.now()
+  while (!check()) {
+    if (Date.now() - started > timeoutMs) throw new Error('the state did not settle in time')
+    await new Promise((resolve) => setTimeout(resolve, 10))
+  }
+}
 
 /**
  * Recommended-default assumptions: the host records one, binds it to the goal
@@ -1031,20 +1040,24 @@ describe('restart re-review', () => {
     const base = await baseTwoAsks()
     try {
       const harness = restartHarness(base)
-      // Two sequential restored-ask reviews settle asynchronously.
+      const withholdingFile = join(
+        goalContinuityStateDirectory(base.workspace, base.sessionId),
+        'withholding.json',
+      )
+      // The re-review writes through real file I/O; poll the artifact instead
+      // of assuming a fixed delay is enough under the parallel suite.
       await harness.flush()
-      await new Promise((resolve) => setTimeout(resolve, 50))
       await harness.flush()
+      await waitFor(
+        () =>
+          assumptionExists(base.workspace, base.sessionId, base.callId) &&
+          existsSync(withholdingFile),
+      )
       expect(assumptionExists(base.workspace, base.sessionId, base.callId)).toBe(true)
       expect(assumptionExists(base.workspace, base.sessionId, base.secondCallId)).toBe(false)
       expect(countCalls(harness, 'resume')).toBe(0)
       expect(harness.goals.goal?.activation).toBe('disarmed')
-      const withholding = JSON.parse(
-        readFileSync(
-          join(goalContinuityStateDirectory(base.workspace, base.sessionId), 'withholding.json'),
-          'utf8',
-        ),
-      ) as { reason?: string }
+      const withholding = JSON.parse(readFileSync(withholdingFile, 'utf8')) as { reason?: string }
       expect(withholding.reason).toBe('pending-decision')
     } finally {
       await base.cleanup()

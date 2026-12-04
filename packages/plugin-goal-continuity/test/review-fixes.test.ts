@@ -119,6 +119,15 @@ async function settle(harness: Harness): Promise<void> {
   await harness.flush()
 }
 
+/** Poll a state artifact that the harness writes through real file I/O. */
+async function waitFor(check: () => boolean, timeoutMs = 5_000): Promise<void> {
+  const started = Date.now()
+  while (!check()) {
+    if (Date.now() - started > timeoutMs) throw new Error('the state did not settle in time')
+    await new Promise((resolve) => setTimeout(resolve, 10))
+  }
+}
+
 /** Base events with one pending agent-initiated ask, no assumption record. */
 async function pendingAskBase(): Promise<{
   workspace: string
@@ -297,6 +306,7 @@ describe('section-1 review fixes', () => {
         config: { resumeAfterRestart: false },
       })
       await settle(harness)
+      await waitFor(() => exists(assumptionPath(base.workspace, base.sessionId, base.callId)))
       expect(exists(assumptionPath(base.workspace, base.sessionId, base.callId))).toBe(true)
       expect(countCalls(harness, 'resume')).toBe(0)
       expect(harness.goals.goal?.activation).toBe('disarmed')

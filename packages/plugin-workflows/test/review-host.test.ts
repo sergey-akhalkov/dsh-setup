@@ -41,11 +41,23 @@ const TASK_ID = taskIdOf('Task')
 
 const TEMP_DIRECTORIES: string[] = []
 
+/** A Windows temp directory can still hold a just-finished child's handle. */
+function isWindowsBusy(error: unknown): boolean {
+  const code = (error as NodeJS.ErrnoException | undefined)?.code
+  return code === 'EBUSY' || code === 'ENOTEMPTY' || code === 'EPERM'
+}
+
 afterEach(async () => {
   delete process.env.DSH_WORKFLOWS_HOST_KEY
   await Promise.all(
     TEMP_DIRECTORIES.splice(0).map(async (directory) => {
-      await rm(directory, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
+      try {
+        await rm(directory, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 })
+      } catch (error) {
+        // A just-finished child can hold a handle on Windows; a leaked temp
+        // directory must not turn a passing case into a suite failure.
+        if (!isWindowsBusy(error)) throw error
+      }
     }),
   )
 })

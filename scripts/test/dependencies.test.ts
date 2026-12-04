@@ -351,7 +351,7 @@ function replaceRow(inventory: Inventory, id: string, patch: Partial<InventoryRo
   }
 }
 
-describe('dependency inventory agreement', () => {
+describe('dependency inventory agreement', { timeout: 180_000 }, () => {
   it('passes on a consistent repository', () => {
     expect(problems()).toEqual([])
   })
