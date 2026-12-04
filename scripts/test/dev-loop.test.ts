@@ -25,6 +25,7 @@ import {
   installArgs,
   linkSpec,
   managedNames,
+  mirroredInstallSpec,
   mirrorPlan,
   parseDevArgs,
   patchBaseText,
@@ -132,6 +133,24 @@ describe('staleRowTargets', () => {
     ])
   })
 
+  it('reads a legacy row id that carries an inline comment', () => {
+    expect(
+      staleRowTargets('- id: dsh-setup-hindsight # keep memory off\n  disabled: true\n', current),
+    ).toEqual([{ id: 'dsh-setup-hindsight', retarget: 'dsh-studio-hindsight' }])
+  })
+
+  it('reads a flow-style legacy row target', () => {
+    expect(staleRowTargets('[{ id: dsh-setup-hindsight, disabled: true }]', current)).toEqual([
+      { id: 'dsh-setup-hindsight', retarget: 'dsh-studio-hindsight' },
+    ])
+  })
+
+  it('reads a legacy row id that follows the disabled flag', () => {
+    expect(staleRowTargets('- disabled: true\n  id: dsh-setup-hindsight\n', current)).toEqual([
+      { id: 'dsh-setup-hindsight', retarget: 'dsh-studio-hindsight' },
+    ])
+  })
+
   it('keeps a retired row id without a counterpart a no-op', () => {
     expect(
       staleRowTargets(
@@ -148,13 +167,37 @@ describe('linkSpec', () => {
   })
 })
 
+describe('mirroredInstallSpec', () => {
+  it('names the dependency for a registry version or range', () => {
+    expect(mirroredInstallSpec('registry-plugin', '1.2.3')).toBe('registry-plugin@1.2.3')
+    expect(mirroredInstallSpec('registry-plugin', '^1.2.3')).toBe('registry-plugin@^1.2.3')
+    expect(mirroredInstallSpec('@scope/registry-plugin', '~2.0.0')).toBe(
+      '@scope/registry-plugin@~2.0.0',
+    )
+  })
+
+  it('keeps a protocol spec as it is', () => {
+    expect(mirroredInstallSpec('huashu-design', 'github:example/huashu#937')).toBe(
+      'github:example/huashu#937',
+    )
+    expect(mirroredInstallSpec('local-plugin', 'link:/repo/packages/plugin-alpha')).toBe(
+      'link:/repo/packages/plugin-alpha',
+    )
+    expect(mirroredInstallSpec('packed-plugin', 'file:./vendor/plugin.tgz')).toBe(
+      'file:./vendor/plugin.tgz',
+    )
+  })
+})
+
 describe('mirrorPlan', () => {
   // A legacy Desktop profile: both spellings of every managed first-party name,
-  // the retired standalone delegation plugin, and unrelated user bundles.
+  // the retired standalone delegation plugin, an unrelated registry dependency,
+  // and unrelated user bundles.
   const DESKTOP = {
     dependencies: {
       '@dsh-setup/setup': 'github:example/setup#abc&path:/packages/setup',
       'huashu-design': 'github:alchaincyf/huashu-design#937',
+      'registry-plugin': '1.2.3',
       '@dsh-setup/plugin-alpha': 'link:/repo/packages/plugin-alpha',
       '@dsh-setup/plugin-delegation-rules': 'github:example/rules#abc',
     },
@@ -184,6 +227,7 @@ describe('mirrorPlan', () => {
     ])
     expect(plan?.installs).toEqual([
       { name: 'huashu-design', spec: 'github:alchaincyf/huashu-design#937' },
+      { name: 'registry-plugin', spec: '1.2.3' },
     ])
   })
 
@@ -194,7 +238,7 @@ describe('mirrorPlan', () => {
     expect(plan?.bundles).not.toContain('@dsh-setup/setup')
     expect(plan?.bundles).not.toContain('@dsh-setup/plugin-delegation-rules')
     expect(plan?.bundles.at(-1)).toBe('@dsh-studio/plugin-beta')
-    expect(plan?.installs.map((entry) => entry.name)).toEqual(['huashu-design'])
+    expect(plan?.installs.map((entry) => entry.name)).toEqual(['huashu-design', 'registry-plugin'])
   })
 
   it('keeps bundles the development profile enabled on its own', () => {
@@ -249,12 +293,12 @@ describe('reconcilePlan', () => {
     const plan = reconcilePlan(
       { [SETUP_PACKAGE_NAME]: 'link:/repo/packages/setup' },
       [SETUP_PACKAGE_NAME],
-      '@dsh-setup/plugin-alpha',
+      '@dsh-studio/plugin-alpha',
       managed,
     )
     expect(plan).toEqual({
       removals: [SETUP_PACKAGE_NAME],
-      addition: '@dsh-setup/plugin-alpha',
+      addition: '@dsh-studio/plugin-alpha',
     })
   })
 
@@ -278,7 +322,7 @@ describe('reconcilePlan', () => {
         'huashu-design': 'github:alchaincyf/huashu-design#abc',
       },
       ['@dsh-setup/plugin-alpha', 'huashu-design'],
-      '@dsh-setup/plugin-beta',
+      '@dsh-studio/plugin-beta',
       managed,
     )
     expect(plan.removals).toEqual(['@dsh-setup/plugin-alpha'])
@@ -287,9 +331,9 @@ describe('reconcilePlan', () => {
 
   it('reuses the same mode without a removal', () => {
     const plan = reconcilePlan(
-      { '@dsh-setup/plugin-alpha': 'link:/repo/packages/plugin-alpha' },
-      ['@dsh-setup/plugin-alpha'],
-      '@dsh-setup/plugin-alpha',
+      { '@dsh-studio/plugin-alpha': 'link:/repo/packages/plugin-alpha' },
+      ['@dsh-studio/plugin-alpha'],
+      '@dsh-studio/plugin-alpha',
       managed,
     )
     expect(plan.removals).toEqual([])
@@ -835,6 +879,8 @@ function createHarness(): Harness {
         dependencies: {
           '@dsh-setup/setup': 'github:example/setup#abc&path:/packages/setup',
           'huashu-design': 'github:example/huashu#937',
+          'registry-plugin': '1.2.3',
+          '@dsh-setup/plugin-delegation-rules': 'github:example/rules#abc',
         },
         dsh: {
           profile: {
@@ -843,6 +889,7 @@ function createHarness(): Harness {
               '@deepseek-ai/dsh-web-app',
               '@deepseek-ai/dsh-experimental-session-search',
               'huashu-design',
+              '@dsh-setup/plugin-delegation-rules',
               '@dsh-setup/setup',
             ],
           },
@@ -1024,6 +1071,12 @@ describe('runDev (fake CLI, no Harness installation)', () => {
       expect(readFileSync(join(harness.stateDir, 'installs.txt'), 'utf8')).toContain(
         'github:example/huashu#937',
       )
+      // A registry dependency is installed by naming it with its range; a bare
+      // version would otherwise resolve to the wrong package.
+      expect(readFileSync(join(harness.stateDir, 'installs.txt'), 'utf8').split('\n')).toContain(
+        'registry-plugin@1.2.3',
+      )
+      expect(manifest.dependencies).not.toHaveProperty('@dsh-setup/plugin-delegation-rules')
       expect(harness.logs).toContain(
         `Harness CLI (override): ${harness.cliLine} (version 0.0.0-test)`,
       )
@@ -1125,11 +1178,14 @@ describe('runDev (fake CLI, no Harness installation)', () => {
 
   it('refuses a stale row target before writing the patch or starting the host', async () => {
     const harness = createHarness()
-    const stalePatch = '- id: dsh-setup-hindsight\n  disabled: true\n'
+    const stalePatch = '- id: dsh-setup-hindsight # keep memory off\n  disabled: true\n'
     const desktopPatchPath = join(harness.home, 'profiles', 'desktop', 'cordis.patch.yml')
     const devPatchPath = join(harness.home, 'profiles', 'dev', 'cordis.patch.yml')
+    const devManifestPath = join(harness.home, 'profiles', 'dev', 'package.json')
     try {
-      // An empty development profile seeded from a legacy Desktop patch.
+      // An absent development profile seeded from a legacy Desktop patch with a
+      // commented opt-out: the guard must parse the seed and refuse before the
+      // development profile is initialized or its patch is written.
       writeFileSync(desktopPatchPath, stalePatch, 'utf8')
       const seeded = await runDev({
         argv: [],
@@ -1149,11 +1205,13 @@ describe('runDev (fake CLI, no Harness installation)', () => {
         'the dev patch still targets the stale row "dsh-setup-hindsight"; retarget it to "dsh-studio-hindsight"',
       )
       expect(readFileSync(desktopPatchPath, 'utf8')).toBe(stalePatch)
-      expect(readFileSync(devPatchPath, 'utf8')).toBe('# template\n[]\n')
+      expect(existsSync(devManifestPath)).toBe(false)
+      expect(existsSync(devPatchPath)).toBe(false)
       expect(existsSync(join(harness.stateDir, 'host.pid'))).toBe(false)
 
       // A reused development profile carrying the same opt-out.
       harness.logs.length = 0
+      mkdirSync(join(harness.home, 'profiles', 'dev'), { recursive: true })
       writeFileSync(devPatchPath, stalePatch, 'utf8')
       const reused = await runDev({
         argv: [],
