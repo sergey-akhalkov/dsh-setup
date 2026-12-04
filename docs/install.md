@@ -381,9 +381,19 @@ Harness for every profile-writing step and run the installer from an external Po
    $env:DSH_HOME = $rehearsal
    ```
 
-   The rehearsal copy still carries the legacy bundles, so remove them there as step 4 describes
-   (with `DSH_HOME` pointing at the copy) and retarget its patch as described under
-   [Retarget profile-patch overrides](#retarget-profile-patch-overrides). For the full setup, run
+   The rehearsal copy still carries the legacy bundles, so remove them there with `DSH_HOME` pointing
+   at the copy and the rehearsal profile named explicitly, and retarget its patch at
+   `profiles/migration-rehearsal/cordis.patch.yml` as described under
+   [Retarget profile-patch overrides](#retarget-profile-patch-overrides); the `desktop` names there
+   belong to the live procedure:
+
+   ```powershell
+   dsh plugin --profile migration-rehearsal remove @dsh-setup/setup
+   dsh plugin --profile migration-rehearsal remove @dsh-setup/plugin-<name>
+   ```
+
+   Repeat the second command for every legacy plugin the refusal named, and remove any
+   already-selected standalone `@dsh-studio/plugin-*` as step 4 describes. For the full setup, run
    `& $installer -DshHome $rehearsal -Profile migration-rehearsal -NoHindsight -NoDesktopShortcut -NoStopApp -NoRestart`.
    For a standalone choice, add only the matching `@dsh-studio/plugin-*` bundles to that profile
    instead, for example
@@ -536,21 +546,32 @@ from the pinned legacy commit, with the app still closed. For a former full-setu
 dsh plugin --profile desktop add "git+https://github.com/sergey-akhalkov/dsh-studio.git#ea463392807ae91f1326de53f1c085521e322e24&path:/packages/setup"
 ```
 
-For a standalone profile, add only each selected `@dsh-setup/plugin-*` package from its own directory;
-never add the full setup to a standalone rollback, because both would mount the same row:
+For a standalone profile, restore each selected `@dsh-setup/plugin-*` package from the commit its
+saved manifest records, using the renamed repository URL and that package's original directory; never
+add the full setup to a standalone rollback, because both would mount the same row:
 
 ```powershell
-dsh plugin --profile desktop add "git+https://github.com/sergey-akhalkov/dsh-studio.git#ea463392807ae91f1326de53f1c085521e322e24&path:/packages/plugin-<name>"
+dsh plugin --profile desktop add "git+https://github.com/sergey-akhalkov/dsh-studio.git#<saved-commit>&path:/<package-directory>"
 ```
 
-Substitute one `<name>` per legacy plugin the restored selection contains.
+Read `<saved-commit>` and `<package-directory>` from the `@dsh-setup/plugin-*` spec in the snapshot's
+`package.json`; its `pnpm-lock.yaml` records the same commit when the spec is not commit-pinned. A
+plugin retired before `v1.1.0` — for example `@dsh-setup/plugin-delegation-rules` — is absent from
+that release tree, so its own recorded commit and original directory are the only correct source.
+Substitute one pair per legacy plugin the restored selection contains.
 
-That commit is the `v1.1.0` release, the last `@dsh-setup/setup`; its own `enginesDsh` range still
-applies. The current installer refuses a legacy source by design, so the direct `dsh plugin add` is
-the rollback path. If the commit is not reachable from the renamed repository, keep your own clone of
-the last 1.x commit and add the matching `packages/setup` or `packages/plugin-<name>` directory
-through the same `dsh plugin add` command. Rehearse the rollback on the throwaway copy from step 3.
-The old market index is not a rollback source; the pinned commit is the recovery.
+The full-setup command's commit is the `v1.1.0` release, the last `@dsh-setup/setup`; its own
+`enginesDsh` range still applies. The current installer refuses a legacy source by design, so the
+direct `dsh plugin add` is the rollback path. If the commit is not reachable from the renamed
+repository, keep your own clone of the last 1.x commit and add the matching `packages/setup` or
+`packages/plugin-<name>` directory through the same `dsh plugin add` command. The old market index is
+not a rollback source; the pinned commit is the recovery.
+
+Rehearse the rollback on the `migration-rehearsal` copy from step 3 before touching the live profile:
+restore the snapshot's `package.json` and `cordis.patch.yml` into `profiles/migration-rehearsal`, then
+repeat the add commands above with `--profile migration-rehearsal`, for example
+`dsh plugin --profile migration-rehearsal add "git+https://github.com/sergey-akhalkov/dsh-studio.git#<commit>&path:/packages/setup"`.
+The `desktop` commands are the live procedure, run only after the rehearsal composes cleanly.
 
 ## Apply local changes from a linked checkout
 

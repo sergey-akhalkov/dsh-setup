@@ -488,7 +488,7 @@ function Assert-SetupManifest($Manifest, [string]$SourceLabel, [string]$Expected
   $version = [string]$Manifest.version
   $null = ConvertTo-DshVersion $version
   Assert-SetupVersionFloor $version $SourceLabel
-  if ($ExpectedVersion -and $version -ne $ExpectedVersion) {
+  if ($ExpectedVersion -and $version -cne $ExpectedVersion) {
     throw "Refusing the setup source '$SourceLabel': its package manifest declares version '$version', but $ExpectedVersion was resolved."
   }
   return $version
@@ -636,7 +636,7 @@ function Resolve-GitSetupSource([string]$ReferenceSpec, [string]$SourceLabel, [s
     if ($LASTEXITCODE -ne 0) {
       throw "Refusing the setup Git source '$SourceLabel': cannot fetch ${url}: $($output -join ' ')"
     }
-    $output = @(& git -C $clone rev-parse --verify "$reference^{commit}" 2>&1)
+    $output = @(& git -C $clone rev-parse --verify --quiet "$reference^{commit}" 2>&1)
     if ($LASTEXITCODE -ne 0) {
       # A fresh clone has the default branch checked out, so a supplied branch
       # name exists only as origin/<branch>; resolve it there and pin the SHA.
@@ -719,13 +719,17 @@ function Resolve-RegistrySetupSpec(
   if (-not $version) {
     throw "Refusing the setup registry spec '$Spec': the registry has no latest version; pass name@version."
   }
-  if ($requestedVersion -and $version -ne $requestedVersion) {
+  if ($requestedVersion -and $version -cne $requestedVersion) {
     throw "Refusing the setup registry spec '$Spec': it resolves $name@$version, but -SetupVersion $requestedVersion was requested. Pin the same version or drop -SetupVersion."
   }
   $entry = $null
   if (Test-HasProperty $metadata 'versions') {
-    $property = $metadata.versions.PSObject.Properties[$version]
-    if ($null -ne $property) { $entry = $property.Value }
+    foreach ($candidate in @($metadata.versions.PSObject.Properties)) {
+      if ($candidate.Name -ceq $version) {
+        $entry = $candidate.Value
+        break
+      }
+    }
   }
   if ($null -eq $entry) {
     throw "Refusing the setup registry spec '$Spec': $name@$version is not published."
@@ -797,7 +801,7 @@ function Resolve-SetupSource([string]$ProfileDirectory, [bool]$Retain) {
     if ($null -ne $entry) {
       $versions = @($entry.versions)
       if ($SetupVersion) {
-        $versions = @($versions | Where-Object { $_.version -eq $SetupVersion })
+        $versions = @($versions | Where-Object { $_.version -ceq $SetupVersion })
       }
       $selected = $versions | Select-Object -First 1
       if ($null -ne $selected) {
@@ -2329,7 +2333,7 @@ try {
     $removals = @($legacyBundles | ForEach-Object { "dsh plugin --profile $Profile remove $_" }) -join '; '
     throw "Refusing the legacy dsh-setup profile ($names). This installer does not migrate the legacy identity and changed no file. Remove each legacy bundle first: $removals. Then rerun: $(Get-InstallerRerunCommand). Install either the full $SetupPackage or the matching @dsh-studio/plugin-* bundle, never both."
   }
-  if ($Profile -eq 'desktop' -and (Test-HarnessHosted)) {
+  if ($Profile -eq 'desktop' -and -not $DryRun -and (Test-HarnessHosted)) {
     throw "Refusing to install into the 'desktop' profile from a shell run by DeepSeek Harness: closing the app would terminate this session. Run install.ps1 from an external PowerShell window, or run 'pnpm dogfood' to verify this checkout against a copy of the profile without touching the live profile."
   }
   $patchPath = Join-Path $profileDirectory 'cordis.patch.yml'
@@ -2600,7 +2604,7 @@ try {
     if ([string]$installedSetup.name -ne $SetupPackage) {
       $problems += "the installed package is '$([string]$installedSetup.name)', not $SetupPackage"
     }
-    if ($installedVersion -ne $SetupVersion) {
+    if ($installedVersion -cne $SetupVersion) {
       $problems += "installed setup version $installedVersion is not the resolved $SetupVersion"
     }
   }

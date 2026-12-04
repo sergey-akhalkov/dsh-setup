@@ -383,6 +383,8 @@ function main(): number {
     return 0
   }
   const pwsh = process.env.PWSH ?? 'pwsh'
+  const windowsRoot = process.env.SystemRoot ?? process.env.WINDIR ?? ''
+  const powershell51 = join(windowsRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
   const versions = readDshVersions()
   const dshVersion = process.env.DSH_VERSION ?? versions.runtime
   const localSetupVersion = readJson<{ version: string }>(join(setupDir, 'package.json')).version
@@ -495,11 +497,14 @@ function main(): number {
     stub: string,
     extraArgs: readonly string[],
     envOverrides: NodeJS.ProcessEnv = {},
+    runner = pwsh,
+    runnerPrefix: readonly string[] = [],
   ) => {
     return shell(
-      pwsh,
+      runner,
       [
         '-NoProfile',
+        ...runnerPrefix,
         '-File',
         join(rootDir, 'install.ps1'),
         '-Profile',
@@ -616,11 +621,12 @@ function main(): number {
     if (failures.length > 0) throw new Error(failures.join('; '))
 
     // A shell run by the running Harness must never let the installer close the
-    // app that hosts it; the refusal has to happen before the profile is read or
-    // changed. A packed source would otherwise be retained inside the profile
-    // before the guard, so the whole profile tree is compared, not just the
-    // manifest. The fake desktop profile makes the guard the only possible
-    // reason for the non-zero exit.
+    // app that hosts it; a normal refusal has to happen before the profile is
+    // read or changed, while a plan-only dry run must still preview the install.
+    // A packed source would otherwise be retained inside the profile before the
+    // guard, so the whole profile tree is compared, not just the manifest. The
+    // fake desktop profile makes the guard the only possible reason for the
+    // non-zero exit.
     step('the installer refuses to restart the Harness hosting it', () => {
       const packed = packSetupArchive({ version: '2.0.0', marker: 'guard' })
       try {
@@ -660,6 +666,19 @@ function main(): number {
         assertRefusalLeftProfileAlone(home, desktopDir, before, 'hosted desktop guard')
         if (existsSync(join(desktopDir, '.dsh-studio-archives'))) {
           throw new Error('the guard retained the packed archive before refusing')
+        }
+        const dryRun = shell(pwsh, [...guardArgs, '-DryRun'], guardEnv, 120_000)
+        if (dryRun.status !== 0) throw fail(dryRun)
+        for (const fragment of ['==> Plan', 'version: 2.0.0', 'Dry run: no changes were made']) {
+          if (!dryRun.stdout.includes(fragment)) {
+            throw new Error(`the hosted dry-run lacks "${fragment}"\n${dryRun.stdout.trim()}`)
+          }
+        }
+        if (hashTree(desktopDir) !== before) {
+          throw new Error('the hosted dry-run changed the desktop profile')
+        }
+        if (existsSync(join(desktopDir, '.dsh-studio-archives'))) {
+          throw new Error('the hosted dry-run retained the packed archive')
         }
       } finally {
         packed.cleanup()
@@ -751,6 +770,92 @@ function main(): number {
       }
     })
 
+    // The index is a list, so a pin must select the entry whose version string
+    // is exactly the requested one: a case-insensitive match would install the
+    // other spelling and silently replace the owner's pin.
+    step('an index entry is selected by an exact version pin', () => {
+      const repository = initFixtureRepo()
+      try {
+        const commitUpperCase = commitSetupManifest(repository, {
+          name: '@dsh-studio/setup',
+          version: '2.1.0-RC.1',
+        })
+        const commitExact = commitSetupManifest(repository, {
+          name: '@dsh-studio/setup',
+          version: '2.1.0-rc.1',
+        })
+        const index = serveFixtures(home, {
+          index: {
+            plugins: [
+              {
+                name: '@dsh-studio/setup',
+                versions: [
+                  {
+                    version: '2.1.0-RC.1',
+                    source: {
+                      type: 'git',
+                      url: repository.url,
+                      commit: commitUpperCase,
+                      path: 'packages/setup',
+                    },
+                  },
+                  {
+                    version: '2.1.0-rc.1',
+                    source: {
+                      type: 'git',
+                      url: repository.url,
+                      commit: commitExact,
+                      path: 'packages/setup',
+                    },
+                  },
+                ],
+              },
+            ],
+          },
+        })
+        try {
+          const copy = join(home, 'install.ps1')
+          cpSync(join(rootDir, 'install.ps1'), copy)
+          const args = [
+            '-NoProfile',
+            '-File',
+            copy,
+            '-Profile',
+            'ci',
+            '-DshHome',
+            home,
+            '-IndexUrl',
+            index.url,
+            '-Repository',
+            repository.url,
+            '-SetupVersion',
+            '2.1.0-rc.1',
+            '-DryRun',
+            '-NoHindsight',
+          ]
+          if (cli !== undefined) args.push('-DshCli', cli)
+          const result = shell(pwsh, args, env, 180_000)
+          if (result.status !== 0) throw fail(result)
+          for (const fragment of [
+            `git+${repository.url}#${commitExact}`,
+            'version: 2.1.0-rc.1',
+            'index lists setup 2.1.0-rc.1',
+          ]) {
+            if (!result.stdout.includes(fragment)) {
+              throw new Error(`the exact index pin lacks "${fragment}"\n${result.stdout.trim()}`)
+            }
+          }
+          if (result.stdout.includes('version: 2.1.0-RC.1')) {
+            throw new Error(`the index pin used the other case\n${result.stdout.trim()}`)
+          }
+        } finally {
+          index.stop()
+        }
+      } finally {
+        rmSync(repository.directory, { recursive: true, force: true })
+      }
+    })
+
     // A checkout beside the script is the local development source; its own
     // manifest is read directly and the plan names it.
     step('this checkout verifies its own setup manifest', () => {
@@ -784,14 +889,6 @@ function main(): number {
     step('the Hindsight-only mode plans without a profile or CLI', () => {
       const hindsightHome = mkdtempSync(join(tmpRoot, 'installer-hindsight-'))
       try {
-        const windowsRoot = process.env.SystemRoot ?? process.env.WINDIR ?? ''
-        const powershell51 = join(
-          windowsRoot,
-          'System32',
-          'WindowsPowerShell',
-          'v1.0',
-          'powershell.exe',
-        )
         const restrictedEnv: NodeJS.ProcessEnv = {
           ...env,
           PATH: `${join(windowsRoot, 'System32')};${windowsRoot}`,
@@ -922,6 +1019,10 @@ function main(): number {
           name: '@dsh-studio/setup',
           version: '2.0.1',
         })
+        const commitRc = commitSetupManifest(repository, {
+          name: '@dsh-studio/setup',
+          version: '2.1.0-rc.1',
+        })
         const served = serveFixtures(home, {
           index: {
             plugins: [
@@ -943,6 +1044,15 @@ function main(): number {
                       type: 'git',
                       url: repository.url,
                       commit: commit200,
+                      path: 'packages/setup',
+                    },
+                  },
+                  {
+                    version: '2.1.0-rc.1',
+                    source: {
+                      type: 'git',
+                      url: repository.url,
+                      commit: commitRc,
                       path: 'packages/setup',
                     },
                   },
@@ -1035,6 +1145,25 @@ function main(): number {
           throw new Error(
             `the run does not report the installed version\n${matching.output.trim()}`,
           )
+        }
+
+        // A prerelease differing only in letter case is a different version,
+        // so the installed manifest must not pass the exact-version check.
+        const caseMismatch = run({
+          installedVersion: '2.1.0-RC.1',
+          setupVersion: '2.1.0-rc.1',
+        })
+        if (caseMismatch.result.status === 0) {
+          throw new Error(
+            `a case-different installed version passed\n${caseMismatch.output.trim()}`,
+          )
+        }
+        for (const fragment of ['2.1.0-RC.1', '2.1.0-rc.1', 'is not the resolved']) {
+          if (!caseMismatch.output.includes(fragment)) {
+            throw new Error(
+              `the case-mismatch failure does not name "${fragment}"\n${caseMismatch.output.trim()}`,
+            )
+          }
         }
 
         const update = run({
@@ -1521,13 +1650,11 @@ function main(): number {
 
     // A Git override is resolved and staged at its commit; a non-default branch
     // exists only as a fetched origin ref in a fresh clone, and the profile
-    // records that commit, not the branch the user passed.
+    // records that commit, not the branch the user passed. Windows PowerShell
+    // 5.1 turns the first absent local ref's stderr into a terminating error,
+    // so both hosts must reach the origin/<branch> fallback.
     step('a Git override on a non-default branch installs from its verified staged commit', () => {
       const repository = initFixtureRepo()
-      const fixture = makeCaseProfile('installer-git-override-', 'ci', {
-        dependencies: {},
-        dsh: { profile: { bundles: [] } },
-      })
       try {
         commitSetupManifest(
           repository,
@@ -1547,36 +1674,60 @@ function main(): number {
           'feature',
         )
         runGit(repository.directory, ['checkout', '-q', 'main'])
-        const result = runInstaller(
-          fixture.caseHome,
-          'ci',
-          fixture.stub,
-          [
-            '-SetupSpec',
-            `git+${repository.url}#feature-install`,
-            '-NoStopApp',
-            '-NoRestart',
-            '-NoDesktopShortcut',
-            '-NoHindsight',
-          ],
-          { STUB_INSTALLED_VERSION: '2.0.0' },
-        )
-        if (result.status !== 0) throw fail(result)
-        const installed = readJson<ProfileManifest>(join(fixture.caseProfile, 'package.json'))
-        const dependency = installed.dependencies?.['@dsh-studio/setup'] ?? ''
-        for (const fragment of [`#${commit}`, '&path:/packages/setup']) {
-          if (!dependency.includes(fragment)) {
-            throw new Error(`the installed Git spec lacks "${fragment}": ${dependency}`)
+        for (const runner of [
+          { label: 'pwsh', command: pwsh, prefix: [] as string[] },
+          {
+            label: 'Windows PowerShell 5.1',
+            command: powershell51,
+            prefix: ['-ExecutionPolicy', 'Bypass'],
+          },
+        ]) {
+          const fixture = makeCaseProfile('installer-git-override-', 'ci', {
+            dependencies: {},
+            dsh: { profile: { bundles: [] } },
+          })
+          try {
+            const result = runInstaller(
+              fixture.caseHome,
+              'ci',
+              fixture.stub,
+              [
+                '-SetupSpec',
+                `git+${repository.url}#feature-install`,
+                '-NoStopApp',
+                '-NoRestart',
+                '-NoDesktopShortcut',
+                '-NoHindsight',
+              ],
+              { STUB_INSTALLED_VERSION: '2.0.0' },
+              runner.command,
+              runner.prefix,
+            )
+            if (result.status !== 0) throw fail(result)
+            const installed = readJson<ProfileManifest>(join(fixture.caseProfile, 'package.json'))
+            const dependency = installed.dependencies?.['@dsh-studio/setup'] ?? ''
+            for (const fragment of [`#${commit}`, '&path:/packages/setup']) {
+              if (!dependency.includes(fragment)) {
+                throw new Error(
+                  `${runner.label}: the installed Git spec lacks "${fragment}": ${dependency}`,
+                )
+              }
+            }
+            if (dependency.includes('#feature-install')) {
+              throw new Error(
+                `${runner.label}: the installed Git spec kept the branch: ${dependency}`,
+              )
+            }
+            if (!result.stdout.includes(`git+${repository.url}#${commit}`)) {
+              throw new Error(
+                `${runner.label}: the plan does not name the staged commit\n${result.stdout.trim()}`,
+              )
+            }
+          } finally {
+            cleanup(fixture.caseHome)
           }
         }
-        if (dependency.includes('#feature-install')) {
-          throw new Error(`the installed Git spec kept the branch: ${dependency}`)
-        }
-        if (!result.stdout.includes(`git+${repository.url}#${commit}`)) {
-          throw new Error(`the plan does not name the staged commit\n${result.stdout.trim()}`)
-        }
       } finally {
-        cleanup(fixture.caseHome)
         rmSync(repository.directory, { recursive: true, force: true })
       }
     })
@@ -1730,7 +1881,8 @@ function main(): number {
     })
 
     // A packed source with a legacy name, a below-floor version, or a version
-    // other than the resolved one is refused before the profile changes.
+    // other than the resolved one — including one differing only in letter
+    // case — is refused before the profile changes.
     step('a legacy, below-floor, or version-mismatched packed archive is refused', () => {
       const legacy = packSetupArchive({
         name: '@dsh-setup/setup',
@@ -1739,25 +1891,36 @@ function main(): number {
       })
       const belowFloor = packSetupArchive({ version: '1.1.0', marker: 'below-floor' })
       const mismatched = packSetupArchive({ version: '2.0.1', marker: 'mismatch' })
+      const caseMismatch = packSetupArchive({ version: '2.1.0-RC.1', marker: 'case-mismatch' })
       try {
         for (const packedCase of [
           {
             label: 'legacy archive',
             archive: legacy.archive,
             extra: [] as string[],
+            env: {},
             fragments: ['@dsh-setup/setup', '@dsh-studio/setup'],
           },
           {
             label: 'below-floor archive',
             archive: belowFloor.archive,
             extra: [] as string[],
+            env: {},
             fragments: ['1.1.0', '2.0.0', '@dsh-studio/setup'],
           },
           {
             label: 'mismatched archive',
             archive: mismatched.archive,
             extra: ['-SetupVersion', '2.0.0'],
+            env: {},
             fragments: ['2.0.1', '2.0.0'],
+          },
+          {
+            label: 'case-mismatched archive',
+            archive: caseMismatch.archive,
+            extra: ['-SetupVersion', '2.1.0-rc.1'],
+            env: { STUB_INSTALLED_VERSION: '2.1.0-RC.1' },
+            fragments: ['2.1.0-RC.1', '2.1.0-rc.1'],
           },
         ]) {
           const fixture = makeCaseProfile('installer-packed-refused-', 'ci', {
@@ -1769,14 +1932,20 @@ function main(): number {
             for (const mode of ['normal', 'dry run'] as const) {
               const extra = [...packedCase.extra, '-NoHindsight']
               if (mode === 'dry run') extra.push('-DryRun')
-              const result = runInstaller(fixture.caseHome, 'ci', fixture.stub, [
-                '-SetupSpec',
-                packedCase.archive,
-                ...extra,
-                '-NoStopApp',
-                '-NoRestart',
-                '-NoDesktopShortcut',
-              ])
+              const result = runInstaller(
+                fixture.caseHome,
+                'ci',
+                fixture.stub,
+                [
+                  '-SetupSpec',
+                  packedCase.archive,
+                  ...extra,
+                  '-NoStopApp',
+                  '-NoRestart',
+                  '-NoDesktopShortcut',
+                ],
+                packedCase.env,
+              )
               expectRefused(result, packedCase.fragments, `${packedCase.label} ${mode}`)
               assertRefusalLeftProfileAlone(
                 fixture.caseHome,
@@ -1796,6 +1965,7 @@ function main(): number {
         legacy.cleanup()
         belowFloor.cleanup()
         mismatched.cleanup()
+        caseMismatch.cleanup()
       }
     })
 
@@ -1850,19 +2020,24 @@ function main(): number {
     // requested; the check runs before the tarball is retained.
     step('an explicit -SetupVersion pin must match the registry-resolved version', () => {
       const archive = packSetupArchive({ version: '2.0.1', marker: 'registry-pin' })
+      const prerelease = packSetupArchive({ version: '2.1.0-rc.1', marker: 'registry-prerelease' })
       const fixture = makeCaseProfile('installer-registry-pin-', 'ci', {
         dependencies: { '@dsh-studio/setup': 'local' },
         dsh: { profile: { bundles: ['@dsh-studio/setup'] } },
       })
       const server = serveFixtures(fixture.caseHome, {
         index: { plugins: [] },
-        archives: { '/archives/pin.tgz': archive.archive },
+        archives: {
+          '/archives/pin.tgz': archive.archive,
+          '/archives/prerelease.tgz': prerelease.archive,
+        },
         registry: {
           '/registry/@dsh-studio/setup': {
             'dist-tags': { latest: '2.0.1' },
             versions: {
               '2.0.0': { dist: { tarball: '__BASE__/archives/pin.tgz' } },
               '2.0.1': { dist: { tarball: '__BASE__/archives/pin.tgz' } },
+              '2.1.0-rc.1': { dist: { tarball: '__BASE__/archives/prerelease.tgz' } },
             },
           },
         },
@@ -1901,6 +2076,40 @@ function main(): number {
           }
         }
 
+        // A prerelease is pinned by its exact spelling: neither case variant may
+        // resolve to the other one, an unpublished exact spelling must not be
+        // found case-insensitively, and every refusal precedes retention.
+        for (const pin of [
+          { spec: '@dsh-studio/setup@2.1.0-rc.1', requested: '2.1.0-RC.1' },
+          { spec: '@dsh-studio/setup@2.1.0-RC.1', requested: '2.1.0-rc.1' },
+          { spec: '@dsh-studio/setup@2.1.0-RC.1', requested: undefined },
+        ] as const) {
+          for (const mode of ['normal', 'dry run'] as const) {
+            const extra = ['-SetupSpec', pin.spec]
+            if (pin.requested !== undefined) extra.push('-SetupVersion', pin.requested)
+            extra.push('-NoHindsight', '-NoStopApp', '-NoRestart', '-NoDesktopShortcut')
+            if (mode === 'dry run') extra.push('-DryRun')
+            const result = runInstaller(fixture.caseHome, 'ci', fixture.stub, extra, {
+              ...registryEnv,
+              STUB_INSTALLED_VERSION: '2.1.0-rc.1',
+            })
+            const expected =
+              pin.requested === undefined
+                ? [pin.spec, 'is not published']
+                : [pin.spec, `-SetupVersion ${pin.requested}`]
+            expectRefused(result, expected, `prerelease case pin ${pin.spec} ${mode}`)
+            assertRefusalLeftProfileAlone(
+              fixture.caseHome,
+              fixture.caseProfile,
+              before,
+              `prerelease case pin ${pin.spec} ${mode}`,
+            )
+            if (existsSync(join(fixture.caseProfile, '.dsh-studio-archives'))) {
+              throw new Error(`prerelease case pin ${pin.spec} ${mode}: retained a refused archive`)
+            }
+          }
+        }
+
         const matching = runInstaller(
           fixture.caseHome,
           'ci',
@@ -1921,6 +2130,7 @@ function main(): number {
         server.stop()
         cleanup(fixture.caseHome)
         archive.cleanup()
+        prerelease.cleanup()
       }
     })
 
@@ -2546,14 +2756,6 @@ function main(): number {
       const noUvHome = mkdtempSync(join(tmpRoot, 'installer-no-uv-'))
       const hindsightHome = mkdtempSync(join(tmpRoot, 'installer-no-uv-hindsight-'))
       try {
-        const windowsRoot = process.env.SystemRoot ?? process.env.WINDIR ?? ''
-        const powershell51 = join(
-          windowsRoot,
-          'System32',
-          'WindowsPowerShell',
-          'v1.0',
-          'powershell.exe',
-        )
         const restrictedEnv: NodeJS.ProcessEnv = {
           ...env,
           PATH: `${join(windowsRoot, 'System32')};${windowsRoot}`,
