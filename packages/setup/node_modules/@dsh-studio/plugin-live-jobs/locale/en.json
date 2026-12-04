@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Live background jobs",
+    "description": "Marks a Session row with the shell's ongoing spinner while that Session owns a running or stopping background job, so an idle agent with live work does not look inactive"
+  }
+}

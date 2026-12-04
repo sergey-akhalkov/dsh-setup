@@ -1,0 +1,16 @@
+{
+  "rule": "task-review",
+  "change": "show-live-jobs-in-session-list",
+  "scope": "task",
+  "taskId": "dba8475e6aebc770",
+  "digest": "487a4a0a42337c371cbe896defef6ecf8e268bc184e708a9927097c43cf45313",
+  "worktreeDigest": "d3bdd6d0628b4c1723b71ba3165139c476836fa1cf491e74542d8eff124be28c",
+  "verdict": "PASS",
+  "findings": [],
+  "target": {
+    "provider": "codex-subagent",
+    "model": "gpt-6.2-astra",
+    "reasoningEffort": "xhigh"
+  },
+  "time": "2026-12-04T17:21:32.646Z"
+}

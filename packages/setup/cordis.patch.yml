@@ -97,6 +97,8 @@
       name: "@dsh-studio/plugin-huashu-design"
     - id: dsh-studio-issue-triage
       name: "@dsh-studio/plugin-issue-triage"
+    - id: dsh-studio-live-jobs
+      name: "@dsh-studio/plugin-live-jobs"
     - id: dsh-studio-loop-guard
       name: "@dsh-studio/plugin-loop-guard"
       config:
