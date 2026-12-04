@@ -17,14 +17,14 @@
 
 ## 3. Documentation and acceptance harnesses (lane 3, owns `docs/**`, `README.md`, `packages/plugin-workflows/test/live-review.manual.ts`, `scripts/manual/**`)
 
-- [ ] 3.1 Rewrite `docs/codex-subagent.md` for the single native path (no external provider, no write path, visible reviews, per-unit reusable reviewer children); verify the rendered commands match the package behavior and no machine path or credential is committed.
-- [ ] 3.2 Update `docs/workflows.md`, `docs/review-approval.md`, `docs/contributing.md`, `docs/install.md`, `docs/plugins.md` and `README.md` for the single path, per-unit role reuse, and the profile-override migration; verify a grep of tracked non-archive docs finds no external Codex review executor, fresh-thread claim, or write-provider claim.
-- [ ] 3.3 Rewrite `packages/plugin-workflows/test/live-review.manual.ts` (and the manual vitest config if needed) to start reviews through the new default and assert the `spawn`/`codex-cli` child, the PASS record `target.provider: spawn`, the answer-only notice, two rounds of one unit reusing one child/thread across cleanup, and a different unit with its own child; verify `scripts/manual/accept-codex-route.mjs` still passes.
+- [x] 3.1 Rewrite `docs/codex-subagent.md` for the single native path (no external provider, no write path, visible reviews, per-unit reusable reviewer children); verify the rendered commands match the package behavior and no machine path or credential is committed.
+- [x] 3.2 Update `docs/workflows.md`, `docs/review-approval.md`, `docs/contributing.md`, `docs/install.md`, `docs/plugins.md` and `README.md` for the single path, per-unit role reuse, and the profile-override migration; verify a grep of tracked non-archive docs finds no external Codex review executor, fresh-thread claim, or write-provider claim.
+- [x] 3.3 Rewrite `packages/plugin-workflows/test/live-review.manual.ts` (and the manual vitest config if needed) to start reviews through the new default and assert the `spawn`/`codex-cli` child, the PASS record `target.provider: spawn`, the answer-only notice, two rounds of one unit reusing one child/thread across cleanup, and a different unit with its own child; verify `scripts/manual/accept-codex-route.mjs` still passes.
 
 ## 4. Integration verification (lane 4, integration-only checks across the owned paths)
 
-- [ ] 4.1 Run the narrow suites (`pnpm exec vitest run packages/plugin-codex-subagent/test`, the workflows reviewer/host-wiring/role suites), `pnpm typecheck` and `pnpm build`; verify all pass.
-- [ ] 4.2 Run `pnpm gen`, `pnpm gen:check`, `pnpm validate:repo` and `pnpm validate:composition`; verify zero drift and no stale provider expectation.
+- [x] 4.1 Run the narrow suites (`pnpm exec vitest run packages/plugin-codex-subagent/test`, the workflows reviewer/host-wiring/role suites), `pnpm typecheck` and `pnpm build`; verify all pass.
+- [x] 4.2 Run `pnpm gen`, `pnpm gen:check`, `pnpm validate:repo` and `pnpm validate:composition`; verify zero drift and no stale provider expectation.
 - [ ] 4.3 Run the rewritten live review harness on the owner's Codex login and record the unit child route/provider, two rounds on one child id/thread across cleanup, a parallel unit on its own child, the PASS record with `target.provider: spawn`, and the compact notice; if login/network is unavailable, record the owner-gated deviation instead of claiming PASS.
 - [ ] 4.4 Run `pnpm reviews:check --change remove-external-codex-provider` and `openspec validate remove-external-codex-provider --strict`; verify both pass before archive.
 
