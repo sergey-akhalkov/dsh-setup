@@ -1,0 +1,16 @@
+{
+  "rule": "task-review",
+  "change": "remove-external-codex-provider",
+  "scope": "task",
+  "taskId": "a6c922181dd68026",
+  "digest": "8b122901284b0386743fadf19ce16350523cd1344ce9690e5c9844ab089c0612",
+  "worktreeDigest": "e478ef51d5a9a66a2630bb50339626f2ba49208aa7bbf42d95e10c075e3fc442",
+  "verdict": "PASS",
+  "findings": [],
+  "target": {
+    "provider": "spawn",
+    "model": "gpt-6.2-astra",
+    "reasoningEffort": "xhigh"
+  },
+  "time": "2026-12-05T08:31:12.797Z"
+}
