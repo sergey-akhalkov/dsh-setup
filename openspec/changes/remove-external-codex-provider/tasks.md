@@ -26,7 +26,7 @@
 - [x] 4.1 Run the narrow suites (`pnpm exec vitest run packages/plugin-codex-subagent/test`, the workflows reviewer/host-wiring/role suites), `pnpm typecheck` and `pnpm build`; verify all pass.
 - [x] 4.2 Run `pnpm gen`, `pnpm gen:check`, `pnpm validate:repo` and `pnpm validate:composition`; verify zero drift and no stale provider expectation.
 - [x] 4.3 Run the rewritten live review harness on the owner's Codex login and record the unit child route/provider, two rounds on one child id/thread across cleanup, a parallel unit on its own child, the PASS record with `target.provider: spawn`, and the compact notice; if login/network is unavailable, record the owner-gated deviation instead of claiming PASS.
-- [ ] 4.4 Run `pnpm reviews:check --change remove-external-codex-provider` and `openspec validate remove-external-codex-provider --strict`; verify both pass before archive.
+- [x] 4.4 Run `pnpm reviews:check --change remove-external-codex-provider` and `openspec validate remove-external-codex-provider --strict`; verify both pass before archive.
 
 ## Workflow follow-up
 
