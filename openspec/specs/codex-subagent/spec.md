@@ -1,84 +1,65 @@
 # codex-subagent Specification
 
 ## Purpose
-Defines the forked Codex subagent provider: installed-CLI discovery through `path` or `PATH`, validation and status, read-only and workspace-write provider instances, app-server execution, and its license, security, and setup boundaries.
+Defines the forked Codex integration: bundled or installed CLI discovery through `codexPath` or `PATH`, validation and status, the hidden internal `codex-cli` route, the visible read-only native subagent, app-server execution, and its license, security, and setup boundaries. The fork registers no external Codex subagent provider and no write path.
 
 ## Requirements
 
 ### Requirement: Forked provider base and license
 
 The bundle SHALL vendor the MIT-licensed `@deepseek-ai/dsh-subagent-codex@0.2.1-rc.3` provider code
-as its base, record the upstream source and license in a NOTICE/README, and document the local patch.
-It MUST NOT depend on the official Codex provider package at runtime.
+as the base of its retained app-server protocol, subprocess lifecycle, cancellation, and teardown
+code, record the upstream source and license in a NOTICE/README, and document the local patch. It
+MUST NOT depend on the official Codex provider package at runtime.
 
 #### Scenario: Upstream base
 
 - **WHEN** the fork package is inspected
-- **THEN** it contains the upstream provider code, its MIT notice, and the recorded upstream version
+- **THEN** it contains the retained upstream app-server code, its MIT notice, and the recorded upstream version
 
 #### Scenario: Local patch record
 
 - **WHEN** a maintainer compares the fork with upstream
-- **THEN** the README names the bundled-binary resolution, the read-only/workspace-write provider wiring, and the rebase procedure
+- **THEN** the README names the bundled-binary resolution, the removal of the external provider instances, the internal `codex-cli` adapter, the visible child, and the rebase procedure
 
 #### Scenario: No official dependency
 
 - **WHEN** the profile does not install the official Codex provider
-- **THEN** the fork still registers its providers
+- **THEN** the fork still registers the hidden `codex-cli` route, the status tool, and the visible tool
 
 ### Requirement: Windows command handling
 
-On Windows the provider SHALL spawn a `.cmd`/`.bat` through `ComSpec` with fixed arguments and an
-`.exe` directly, including the bundled binary. It MUST pass the delegation prompt through the
+On Windows the Codex integration SHALL spawn a `.cmd`/`.bat` through `ComSpec` with fixed arguments
+and an `.exe` directly, including the bundled binary. It MUST pass the turn prompt through the
 app-server stdin rather than a shell. The resolved path and version MUST be available from
 `codex_subagent_status`.
 
 #### Scenario: CMD shim
 
 - **WHEN** the resolved command is a `codex.cmd` npm shim
-- **THEN** the provider starts it through `ComSpec` and the app-server protocol still works
+- **THEN** the integration starts it through `ComSpec` and the app-server protocol still works
 
 #### Scenario: EXE
 
 - **WHEN** the resolved source is `codex.exe`, including the bundled one
-- **THEN** the provider spawns it directly with no shell wrapper
+- **THEN** the integration spawns it directly with no shell wrapper
 
 #### Scenario: Prompt transport
 
-- **WHEN** a review or answer prompt is sent
+- **WHEN** a turn prompt is sent
 - **THEN** it reaches the app-server through stdin and is not interpolated into a command line
 
-### Requirement: Provider instances and status
+### Requirement: Codex subagent status
 
-The fork SHALL register a read-only `codex-subagent` provider and a workspace-write
-`codex-subagent-write` provider, and a `codex_subagent_status` tool that reports the resolved path,
-version, source (`config`, `bundled`, or `PATH`), bundled version, login command, and a paste-ready
-`codexPath` snippet. It MUST NOT write the profile patch or `~/.codex` automatically.
+`codex_subagent_status` SHALL report the resolved CLI path, its `codex --version`, the source
+(`config`, `bundled`, or `PATH`), the installed bundled `@openai/codex` version, the Codex home, the
+exact login command, and a paste-ready `codexPath` row snippet. It MUST make no direct write to the
+profile or `~/.codex`.
 
-#### Scenario: Read-only instance
-
-- **WHEN** a review or answer rule targets `codex-subagent`
-- **THEN** the run uses the read-only instance with `sandbox: read-only`
-
-#### Scenario: Write instance
-
-- **WHEN** a patch rule targets `codex-subagent-write`
-- **THEN** the run uses the workspace-write instance in the rule's isolated worktree; edits made
-  through the Codex tools go through the Codex sandbox, and the worktree-confinement guarantee
-  covers only those operations
-
-#### Scenario: Inherited MCP boundary
-
-- **WHEN** the user's `~/.codex` configuration starts an MCP server (for example Serena) with
-  approved mutation tools or a trusted activation hook
-- **THEN** the provider adds no `mcp_servers.*` app-server override and the child runs that server
-  with the user's own approvals, outside the Codex sandbox and outside the worktree-confinement
-  guarantee
-
-#### Scenario: Status
+#### Scenario: Status report
 
 - **WHEN** `codex_subagent_status` is called
-- **THEN** it reports the path, version, source, bundled version, login command, and a snippet for pinning `codexPath`
+- **THEN** it reports the path, version, source, bundled version, login command, and the pinning snippet
 
 #### Scenario: No profile write
 
@@ -87,7 +68,7 @@ version, source (`config`, `bundled`, or `PATH`), bundled version, login command
 
 ### Requirement: App-server execution
 
-The provider SHALL start the bundled (or selected) Codex with the official `app-server --stdio`
+The adapter SHALL start the bundled (or selected) Codex with the official `app-server --stdio`
 protocol adapter retained from upstream and MUST surface protocol startup failures, non-completed
 runs, cancellation, and timeouts as explicit errors. The bundled `0.170.0` handshake and a completed
 authenticated turn are required acceptance checks.
@@ -95,29 +76,30 @@ authenticated turn are required acceptance checks.
 #### Scenario: Successful run
 
 - **WHEN** the bundled Codex accepts the handshake and is signed in
-- **THEN** the provider completes the delegation and returns the target's output
+- **THEN** the adapter completes the turn and returns the selected final answer
 
 #### Scenario: Protocol mismatch
 
 - **WHEN** the selected Codex rejects the handshake or a request
-- **THEN** the provider reports the protocol failure with the version
+- **THEN** the adapter reports the protocol failure with the version
 
 #### Scenario: Cancellation
 
-- **WHEN** the turn is cancelled or the provider times out
+- **WHEN** the turn is cancelled or the adapter times out
 - **THEN** the app-server process is stopped and the run is reported as aborted
 
 #### Scenario: Coexistence
 
 - **WHEN** the official `codex` provider is also registered
-- **THEN** the fork's provider names remain distinct and both providers can compose
+- **THEN** the fork's integration registers no competing subagent provider and both can compose
 
 ### Requirement: Setup, removal, and documentation
 
 The setup SHALL deliver the fork and install its `@openai/codex` dependency closure. Disable/removal
-SHALL unregister the providers and status tool without deleting records or worktrees. The
-documentation and market card MUST name the bundled version and `codexPath`/PATH overrides, the
-login step, the cost, the provider names, and the MIT attribution.
+SHALL unregister the status tool, the visible tool, and the hidden `codex-cli` route without deleting
+records or worktrees. The documentation and market card MUST name the bundled version and
+`codexPath`/PATH overrides, the login step, the cost, and the MIT attribution, and MUST NOT claim an
+external subagent provider or a Codex write path.
 
 #### Scenario: Setup delivery
 
@@ -127,21 +109,20 @@ login step, the cost, the provider names, and the MIT attribution.
 #### Scenario: Removal
 
 - **WHEN** the row is disabled or uninstalled
-- **THEN** the providers and status tool disappear and Codex-targeted rules report the target as unavailable
+- **THEN** the status tool, the visible tool, and the hidden route disappear and Codex-targeted reviews report the provider as unavailable
 
 #### Scenario: Documentation
 
 - **WHEN** a user reads the documentation or market card
-- **THEN** it names the bundled version, overrides, login, cost, provider names, and MIT notice, and
-  states that user-configured `~/.codex` MCP servers run with their own approvals outside the Codex
-  sandbox and outside the worktree-confinement guarantee
+- **THEN** it names the bundled version, overrides, login, cost, and MIT notice, and states that user-configured `~/.codex` MCP servers run with their own approvals outside the Codex sandbox and outside the worktree-confinement guarantee
 
 ### Requirement: Maintenance and DSH support
 
 The fork SHALL record its upstream version and rebase procedure, pin the bundled Codex version, and
 a DSH support-version or Codex version change MUST include rebasing/updating the fork and re-running
 its app-server acceptance. The copied code MUST stay isolated in this package so an upstream update
-does not touch the generic rules engine.
+does not touch the generic rules engine, and the rebase procedure MUST re-apply the removal of the
+external provider instances.
 
 #### Scenario: DSH bump
 
@@ -157,46 +138,6 @@ does not touch the generic rules engine.
 
 - **WHEN** the fork is updated
 - **THEN** only the fork package's vendored code changes, not the generic engine
-
-### Requirement: Review thread reuse
-
-The Codex provider SHALL reuse one app-server conversation per review key (the change name plus the
-review unit: a task id for a task review, a section key for a lane review, or the phase for a
-whole-scope review). The first review of a key MUST start a thread; the provider MUST persist its
-thread id and later reviews of the same key MUST resume that thread instead of creating an ephemeral
-one. A review for a different key MUST NOT resume another key's thread.
-
-#### Scenario: Second review of the same task
-
-- **WHEN** a task has been reviewed once and is reviewed again for the same key
-- **THEN** the provider resumes the same Codex thread and the target continues the prior review context
-
-#### Scenario: Second review of the same lane
-
-- **WHEN** a lane section is reviewed again after a `FINDINGS` round for the same section key
-- **THEN** the provider resumes the lane's prior thread instead of starting a new conversation
-
-#### Scenario: Different task
-
-- **WHEN** the review belongs to a different task, section, or change
-- **THEN** the provider starts a new thread and does not reuse the other key's conversation
-
-### Requirement: Review conversation confinement
-
-A reused review thread MUST remain confined to the run's working directory and sandbox. The
-persisted thread id MUST stay local scratch and MUST be removed with the delegation state; the
-user's Codex config MUST NOT be used or rewritten for the reuse. A provider restart MUST resume from
-the persisted thread id or report the missing thread and start a new one.
-
-#### Scenario: Persisted state
-
-- **WHEN** the provider restarts between two reviews of one key
-- **THEN** it resumes from the persisted thread id (or reports the missing thread and starts a new one) without touching the user's Codex config
-
-#### Scenario: Confinement
-
-- **WHEN** a reused thread runs a review
-- **THEN** the run's cwd and sandbox still apply
 
 ### Requirement: Bundled Codex binary
 
@@ -222,10 +163,10 @@ path and version.
 
 ### Requirement: Bundled Codex discovery
 
-The provider SHALL resolve Codex from `codexPath`, then the pinned `@openai/codex` platform package,
-then `PATH`, validating with `--version`. `PATH` is tried only when `codexPath` is omitted and no
-bundled binary is discovered; a discovered executable whose `--version` fails is a terminal startup
-error. It MUST report the path and source when none resolves.
+The Codex integration SHALL resolve Codex from `codexPath`, then the pinned `@openai/codex` platform
+package, then `PATH`, validating with `--version`. `PATH` is tried only when `codexPath` is omitted
+and no bundled binary is discovered; a discovered executable whose `--version` fails is a terminal
+startup error. It MUST report the path and source when none resolves.
 
 #### Scenario: Explicit path
 
@@ -235,12 +176,12 @@ error. It MUST report the path and source when none resolves.
 #### Scenario: Bundled binary
 
 - **WHEN** `codexPath` is omitted and the pinned package is installed
-- **THEN** the provider uses the bundled platform binary and records the source as `bundled`
+- **THEN** the integration uses the bundled platform binary and records the source as `bundled`
 
 #### Scenario: PATH fallback
 
 - **WHEN** `codexPath` is omitted, no bundled binary is discovered, and `codex` is on PATH
-- **THEN** the provider uses the PATH command and records the source as `PATH`
+- **THEN** the integration uses the PATH command and records the source as `PATH`
 
 #### Scenario: Missing CLI
 
@@ -249,21 +190,19 @@ error. It MUST report the path and source when none resolves.
 
 #### Scenario: Invalid CLI
 
-- **WHEN** the selected `codexPath` or discovered bundled executable does not exist or `--version`
-  fails
-- **THEN** the provider reports the path and command failure instead of falling back to `PATH` or
-  starting an app-server
+- **WHEN** the selected `codexPath` or discovered bundled executable does not exist or `--version` fails
+- **THEN** the integration reports the path and command failure instead of falling back to `PATH` or starting an app-server
 
 ### Requirement: Codex login
 
-The user SHALL authenticate the bundled Codex once, and the provider MUST use that login without
+The user SHALL authenticate the bundled Codex once, and the integration MUST use that login without
 embedding, copying, or prompting for credentials. The status tool and documentation SHALL give the
 exact login command and the `~/.codex` path.
 
 #### Scenario: Logged in
 
 - **WHEN** `~/.codex` contains a valid ChatGPT login
-- **THEN** a delegation turn completes without a 401
+- **THEN** a Codex turn completes without a 401
 
 #### Scenario: Not logged in
 
@@ -274,7 +213,7 @@ exact login command and the `~/.codex` path.
 
 The fork SHALL install the pinned Codex npm package but MUST NOT sign in, copy auth, or write
 credentials. It MUST spawn with fixed arguments, keep credentials out of records and logs, and
-document that the user's Codex sandbox and config govern the target.
+document that the user's Codex sandbox and config govern the turn.
 
 #### Scenario: No sign-in automation
 
@@ -283,7 +222,7 @@ document that the user's Codex sandbox and config govern the target.
 
 #### Scenario: Fixed spawn arguments
 
-- **WHEN** the provider starts the CLI
+- **WHEN** the integration starts the CLI
 - **THEN** the argument list is fixed and the prompt travels through stdin
 
 #### Scenario: No secret leakage
@@ -295,23 +234,18 @@ document that the user's Codex sandbox and config govern the target.
 
 The fork SHALL register a `codex_subagent` tool that starts a native local spawn child whose model
 route is the internal `codex-cli` adapter and returns the child's name, so the run is cataloged as a
-continuable local child. The child's answer MUST arrive as the native settlement notice; the tool
-MUST NOT use the external `codex-subagent` provider for the visible run and MUST NOT call the OpenAI
-API directly.
+continuable local child. The child's answer MUST arrive as the native settlement notice, and the tool
+MUST NOT call the OpenAI API directly.
 
 #### Scenario: Cataloged run
 
 - **WHEN** an Agent calls `codex_subagent` with a task description, a prompt, and an optional child name
-- **THEN** the tool starts a local child on the `spawn` provider with a complete `codex-cli` route
-  (the documented default when the row leaves model/effort unset) and returns the child's name, and
-  the Session's subagent list shows a continuable local entry with the task description and the child
-  name
+- **THEN** the tool starts a local child on the `spawn` provider with a complete `codex-cli` route (the documented default when the row leaves model/effort unset) and returns the child's name, and the Session's subagent list shows a continuable local entry with the task description and the child name
 
 #### Scenario: Native status and metrics
 
 - **WHEN** the visible child is running or settled
-- **THEN** its catalog row is openable, shows running and completed/failed status, shows active-turn
-  duration, and shows token usage when the Codex app-server reports it
+- **THEN** its catalog row is openable, shows running and completed/failed status, shows active-turn duration, and shows token usage when the Codex app-server reports it
 
 #### Scenario: Notice delivery
 
@@ -321,20 +255,17 @@ API directly.
 #### Scenario: No follow-up
 
 - **WHEN** a message targets the visible child
-- **THEN** the native continuation path admits it and the `codex-cli` adapter runs another Codex turn
-  on the persisted thread, or starts a fresh persistent thread when the stored thread is unusable
+- **THEN** the native continuation path admits it and the `codex-cli` adapter runs another Codex turn on the persisted thread, or starts a fresh persistent thread when the stored thread is unusable
 
 #### Scenario: Read-only
 
 - **WHEN** the tool runs
-- **THEN** it uses the read-only Codex sandbox; write work stays on the external `codex-subagent-write`
-  provider in an isolated worktree
+- **THEN** it uses the read-only Codex sandbox; the integration registers no write route, so no Codex turn edits files
 
 #### Scenario: Root picker unchanged
 
 - **WHEN** an ordinary Session opens its model picker
-- **THEN** Codex does not appear as a selectable model; the `codex-cli` route is internal to the
-  visible child
+- **THEN** Codex does not appear as a selectable model; the `codex-cli` route is internal to the visible child
 
 #### Scenario: No calling agent
 
