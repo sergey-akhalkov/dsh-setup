@@ -89,6 +89,8 @@ export class WorkflowHealth {
   private readonly write: (file: string, text: string) => Promise<void>
   private timer: { dispose(): void } | undefined
   private chain: Promise<void> = Promise.resolve()
+  // A dispose during the awaited startup probe must not arm a timer afterwards.
+  private disposed = false
 
   constructor(options: HealthOptions) {
     this.path = healthPath(options.root)
@@ -111,7 +113,9 @@ export class WorkflowHealth {
 
   /** Write the initial state and arm the 60-second self-check. */
   async start(): Promise<void> {
+    if (this.disposed) return
     await this.selfCheck()
+    if (this.disposed) return
     this.timer = this.schedule(() => {
       void this.selfCheck()
     }, this.intervalMs)
@@ -184,6 +188,7 @@ export class WorkflowHealth {
 
   /** Stop the self-check. A pending write still settles. */
   dispose(): void {
+    this.disposed = true
     this.timer?.dispose()
     this.timer = undefined
   }

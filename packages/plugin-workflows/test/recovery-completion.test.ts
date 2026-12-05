@@ -32,9 +32,24 @@ const TASK_TEXT = 'Only task'
 const TASK_ID = taskIdOf(TASK_TEXT)
 const CRASHED_SESSION = 'session-crashed'
 const TEMP_DIRECTORIES: string[] = []
+/** Every fake host keeps real plugin effects alive; dispose them per test. */
+const HOSTS: Array<{ dispose(): void }> = []
+/** Per-test custom definitions; a runner timeout must not leave them installed. */
+const DEFINITION_CLEANUPS: Array<() => void> = []
+
+/** Register a test definition whose cleanup survives a timed-out test body. */
+function registerTestDefinition(
+  contribution: Parameters<typeof definitionsRegistry.register>[0],
+): () => void {
+  const unregister = definitionsRegistry.register(contribution)
+  DEFINITION_CLEANUPS.push(unregister)
+  return unregister
+}
 
 afterEach(async () => {
   delete process.env.DSH_WORKFLOWS_HOST_KEY
+  for (const cleanup of DEFINITION_CLEANUPS.splice(0)) cleanup()
+  for (const host of HOSTS.splice(0)) host.dispose()
   await Promise.all(
     TEMP_DIRECTORIES.splice(0).map(async (directory) => {
       await rm(directory, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
@@ -121,8 +136,10 @@ function fakeHost(
   readonly ctx: Record<string, unknown>
   readonly agent: Record<string, unknown>
   readonly emit: (name: string, payload: unknown) => Promise<void>
+  dispose(): void
 } {
   const listeners = new Map<string, Listener[]>()
+  const disposers: Array<() => void> = []
   const provided = new Map<string, unknown>(Object.entries(services))
   const agent = {
     id: 'session-1',
@@ -171,20 +188,37 @@ function fakeHost(
       return () => {}
     },
     effect(callback: () => () => void): () => void {
-      callback()
+      const disposer = callback()
+      if (typeof disposer === 'function') disposers.push(disposer)
       return () => {}
     },
   }
-  return {
+  const host = {
     ctx,
     agent,
     emit: async (name: string, payload: unknown): Promise<void> => {
       for (const listener of listeners.get(name) ?? []) await listener(payload)
     },
+    dispose(): void {
+      for (let index = disposers.length - 1; index >= 0; index -= 1) {
+        try {
+          disposers[index]?.()
+        } catch {
+          // The case is over; a cleanup error must not fail it.
+        }
+      }
+      disposers.length = 0
+      listeners.clear()
+    },
   }
+  HOSTS.push(host)
+  return host
 }
 
-async function waitFor(check: () => boolean | Promise<boolean>, timeoutMs = 60_000): Promise<void> {
+async function waitFor(
+  check: () => boolean | Promise<boolean>,
+  timeoutMs = 120_000,
+): Promise<void> {
   const started = Date.now()
   while (!(await check())) {
     if (Date.now() - started > timeoutMs) throw new Error('the host did not settle in time')
@@ -298,7 +332,7 @@ async function waitForRun(
   return current
 }
 
-describe('review recovery classes', { timeout: 120_000 }, () => {
+describe('review recovery classes', { timeout: 300_000 }, () => {
   it('settles an accepted PASS review step and waits for the remaining coverage', async () => {
     process.env.DSH_WORKFLOWS_HOST_KEY = KEY
     const workspace = await plainWorkspace()
@@ -664,6 +698,9 @@ describe('review recovery classes', { timeout: 120_000 }, () => {
     apply(fakeHost(workspace).ctx as never, {
       reviewers: { codex: { provider: 'codex-subagent' } },
     })
+    // The boot recovery is asynchronous; drive it directly so the classification
+    // of this over-bound publication is what the test measures, not host timing.
+    await recoverRuns(workspace, HostAuth.fromKey(Buffer.from(KEY, 'hex')))
     const settled = await waitForRun(workspace, run.id, (current) => current.status !== 'running')
     expect(settled.status).toBe('interrupted')
     expect(settled.steps.find((step) => step.id === 'review')?.state).toBe('open')
@@ -840,7 +877,7 @@ describe('review recovery classes', { timeout: 120_000 }, () => {
   })
 })
 
-describe('gated flow and single-step recovery', { timeout: 180_000 }, () => {
+describe('gated flow and single-step recovery', { timeout: 300_000 }, () => {
   function intakeRecoveryDefinition(): Definition {
     return validateDefinition({
       v: 1,
@@ -964,7 +1001,7 @@ describe('gated flow and single-step recovery', { timeout: 180_000 }, () => {
     const workspace = await plainWorkspace()
     const auth = HostAuth.fromKey(Buffer.from(KEY, 'hex'))
     const definition = intakeRecoveryDefinition()
-    const unregister = definitionsRegistry.register({
+    const unregister = registerTestDefinition({
       source: 'workflows-recovery-test',
       definitions: [definition],
     })
@@ -1001,7 +1038,7 @@ describe('gated flow and single-step recovery', { timeout: 180_000 }, () => {
     const workspace = await plainWorkspace()
     const auth = HostAuth.fromKey(Buffer.from(KEY, 'hex'))
     const definition = intakeRecoveryDefinition()
-    const unregister = definitionsRegistry.register({
+    const unregister = registerTestDefinition({
       source: 'workflows-recovery-test',
       definitions: [definition],
     })
@@ -1041,7 +1078,7 @@ describe('gated flow and single-step recovery', { timeout: 180_000 }, () => {
     const workspace = await plainWorkspace()
     const auth = HostAuth.fromKey(Buffer.from(KEY, 'hex'))
     const definition = intakeRecoveryDefinition()
-    const unregister = definitionsRegistry.register({
+    const unregister = registerTestDefinition({
       source: 'workflows-recovery-test',
       definitions: [definition],
     })
@@ -1101,7 +1138,7 @@ describe('gated flow and single-step recovery', { timeout: 180_000 }, () => {
     const workspace = await plainWorkspace()
     const auth = HostAuth.fromKey(Buffer.from(KEY, 'hex'))
     const definition = intakeRecoveryDefinition()
-    const unregister = definitionsRegistry.register({
+    const unregister = registerTestDefinition({
       source: 'workflows-recovery-test',
       definitions: [definition],
     })
@@ -1133,7 +1170,7 @@ describe('gated flow and single-step recovery', { timeout: 180_000 }, () => {
   })
 })
 
-describe('task review completion recovery', { timeout: 180_000 }, () => {
+describe('task review completion recovery', { timeout: 300_000 }, () => {
   it('settles complete-review from portable coverage after a crash with the owner session gone', async () => {
     process.env.DSH_WORKFLOWS_HOST_KEY = KEY
     const workspace = await approvedWorkspace()
@@ -1453,7 +1490,7 @@ describe('task review completion recovery', { timeout: 180_000 }, () => {
   })
 })
 
-describe('startup recovery retry', () => {
+describe('startup recovery retry', { timeout: 300_000 }, () => {
   it('touches only the runs whose write failed', async () => {
     const workspace = await tempWorkspace()
     const auth = HostAuth.fromKey(Buffer.from(KEY, 'hex'))

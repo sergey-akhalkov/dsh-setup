@@ -7,8 +7,21 @@ import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { GoalBlockReason, GoalOperation, GoalRef, GoalView } from '@deepseek-ai/dsh-goal'
 import type { UserMessage } from '@deepseek-ai/dsh-llm'
 import type { Session, SessionEvent } from '@deepseek-ai/dsh-session'
-import { vi } from 'vitest'
+import { afterEach, vi } from 'vitest'
 import { apply, type Config, goalContinuityStateDirectory } from '../lib/index.js'
+
+/** Every harness context owns a real plugin lifecycle; dispose it per test. */
+const CREATED_CONTEXTS: Context[] = []
+
+afterEach(async () => {
+  for (const ctx of CREATED_CONTEXTS.splice(0)) {
+    try {
+      await ctx.fiber.dispose()
+    } catch {
+      // The case is over; a cleanup error must not fail it.
+    }
+  }
+})
 
 /**
  * Test doubles for the supervisor: a fake live agent, a fake goal service that
@@ -346,6 +359,7 @@ export async function flush(): Promise<void> {
 
 export function createHarness(options: HarnessOptions = {}): Harness {
   const ctx = new Context()
+  CREATED_CONTEXTS.push(ctx)
   const sessionId = options.sessionId ?? `session-${randomUUID()}`
   const workspace = options.workspace ?? mkdtempSync(join(tmpdir(), 'dsh-goal-continuity-'))
   // The supervisor and the checkpoint gate read the committed log; the harness

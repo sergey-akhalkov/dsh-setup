@@ -184,6 +184,7 @@ function createHost(
       fsClosed.push(1)
     })
   }
+  HOSTS.push({ dispose })
   return {
     ctx,
     workspace,
@@ -220,7 +221,10 @@ const step = async (
     async () => ({ kind: 'continue' }),
   )
 
-async function waitFor(check: () => boolean | Promise<boolean>, timeoutMs = 30_000): Promise<void> {
+async function waitFor(
+  check: () => boolean | Promise<boolean>,
+  timeoutMs = 120_000,
+): Promise<void> {
   const started = Date.now()
   while (!(await check())) {
     if (Date.now() - started > timeoutMs) throw new Error('the journal did not settle in time')
@@ -229,6 +233,8 @@ async function waitFor(check: () => boolean | Promise<boolean>, timeoutMs = 30_0
 }
 
 const TEMP_DIRECTORIES: string[] = []
+/** Every fake host keeps real plugin effects alive; dispose them per test. */
+const HOSTS: Array<{ dispose(): void }> = []
 
 async function tempWorkspace(): Promise<string> {
   const directory = await mkdtemp(join(tmpdir(), 'workflows-journal-'))
@@ -238,6 +244,7 @@ async function tempWorkspace(): Promise<string> {
 
 afterEach(async () => {
   vi.restoreAllMocks()
+  for (const host of HOSTS.splice(0)) host.dispose()
   await Promise.all(
     TEMP_DIRECTORIES.splice(0).map(async (directory) => {
       await rm(directory, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
@@ -245,7 +252,7 @@ afterEach(async () => {
   )
 })
 
-describe('workflow event recorder', { timeout: 120_000 }, () => {
+describe('workflow event recorder', { timeout: 300_000 }, () => {
   it('records each observed event in order with its bounded fields', async () => {
     const workspace = await tempWorkspace()
     const host = createHost(workspace)

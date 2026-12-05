@@ -40,6 +40,25 @@ const SNAPSHOTS = join('.dsh', 'workflows', 'snapshots')
 const TASK_ID = taskIdOf('Task')
 
 const TEMP_DIRECTORIES: string[] = []
+/** Plugin effects registered through the inline fake contexts, disposed per test. */
+const EFFECT_CLEANUPS: Array<() => void> = []
+/** Per-test custom definitions; a runner timeout must not leave them installed. */
+const DEFINITION_CLEANUPS: Array<() => void> = []
+
+function registerTestDefinition(
+  contribution: Parameters<typeof definitionsRegistry.register>[0],
+): () => void {
+  const unregister = definitionsRegistry.register(contribution)
+  DEFINITION_CLEANUPS.push(unregister)
+  return unregister
+}
+
+/** Run an effect's callback and keep its cleanup for the afterEach pass. */
+function collectEffect(callback: () => () => void): () => void {
+  const cleanup = callback()
+  if (typeof cleanup === 'function') EFFECT_CLEANUPS.push(cleanup)
+  return () => {}
+}
 
 /** A Windows temp directory can still hold a just-finished child's handle. */
 function isWindowsBusy(error: unknown): boolean {
@@ -49,6 +68,15 @@ function isWindowsBusy(error: unknown): boolean {
 
 afterEach(async () => {
   delete process.env.DSH_WORKFLOWS_HOST_KEY
+  for (const cleanup of DEFINITION_CLEANUPS.splice(0)) cleanup()
+  for (let index = EFFECT_CLEANUPS.length - 1; index >= 0; index -= 1) {
+    try {
+      EFFECT_CLEANUPS[index]?.()
+    } catch {
+      // The case is over; a cleanup error must not fail it.
+    }
+  }
+  EFFECT_CLEANUPS.length = 0
   await Promise.all(
     TEMP_DIRECTORIES.splice(0).map(async (directory) => {
       try {
@@ -342,10 +370,7 @@ function delayedReviewHost(
       listeners.set(name, list)
       return () => {}
     },
-    effect(callback: () => () => void): () => void {
-      callback()
-      return () => {}
-    },
+    effect: collectEffect,
   }
   const emit = async (name: string, ...args: unknown[]): Promise<unknown> => {
     let result: unknown
@@ -467,7 +492,7 @@ describe('native review host admission', () => {
     process.env.DSH_WORKFLOWS_HOST_KEY = KEY
     const workspace = await gitWorkspace()
     const definition = reviewDefinition()
-    const unregister = definitionsRegistry.register({
+    const unregister = registerTestDefinition({
       source: 'workflows-test',
       definitions: [definition],
     })
@@ -519,7 +544,7 @@ describe('native review host admission', () => {
         add(name, listener)
         return () => {}
       },
-      effect: () => () => {},
+      effect: collectEffect,
     }
     const emit = async (name: string, ...args: unknown[]): Promise<unknown> => {
       let result: unknown
@@ -558,7 +583,7 @@ describe('native review host admission', () => {
     const workspace = await gitWorkspace()
     await writeFile(join(workspace, 'openspec/changes/auth/tasks.md'), '- [x] 1.1 Task\n', 'utf8')
     const definition = reviewDefinition()
-    const unregister = definitionsRegistry.register({
+    const unregister = registerTestDefinition({
       source: 'workflows-test',
       definitions: [definition],
     })
@@ -612,10 +637,7 @@ describe('native review host admission', () => {
         add(name, listener)
         return () => {}
       },
-      effect(callback: () => () => void): () => void {
-        callback()
-        return () => {}
-      },
+      effect: collectEffect,
     }
     const emit = async (name: string, ...args: unknown[]): Promise<unknown> => {
       let result: unknown
@@ -710,7 +732,7 @@ describe('native review host admission', () => {
         ],
       }),
     )
-    const unregister = definitionsRegistry.register({
+    const unregister = registerTestDefinition({
       source: 'workflows-test',
       definitions,
     })
@@ -799,7 +821,7 @@ describe('native review host admission', () => {
         },
       ],
     })
-    const unregister = definitionsRegistry.register({
+    const unregister = registerTestDefinition({
       source: 'workflows-test',
       definitions: [definition],
     })
@@ -915,7 +937,7 @@ describe('native review host admission', () => {
         },
       ],
     })
-    const unregister = definitionsRegistry.register({
+    const unregister = registerTestDefinition({
       source: 'workflows-test',
       definitions: [definition],
     })
@@ -1012,7 +1034,7 @@ describe('native review host admission', () => {
         },
       ],
     })
-    const unregister = definitionsRegistry.register({
+    const unregister = registerTestDefinition({
       source: 'workflows-test',
       definitions: [definition],
     })
@@ -1224,7 +1246,7 @@ describe('native review host admission', () => {
           },
         ],
       })
-      const unregister = definitionsRegistry.register({
+      const unregister = registerTestDefinition({
         source: 'workflows-test',
         definitions: [definition],
       })
@@ -1313,7 +1335,7 @@ describe('shared whole-spec review admission', () => {
     process.env.DSH_WORKFLOWS_HOST_KEY = KEY
     const workspace = await gitWorkspace()
     const intake = contributedIntake()
-    const unregister = definitionsRegistry.register({
+    const unregister = registerTestDefinition({
       source: '@dsh-studio/plugin-openspec',
       definitions: [intake],
     })
@@ -1472,7 +1494,7 @@ describe('section review publication through the host', () => {
     process.env.DSH_WORKFLOWS_HOST_KEY = KEY
     const workspace = await sectionWorkspace()
     const definition = reviewDefinition()
-    const unregister = definitionsRegistry.register({
+    const unregister = registerTestDefinition({
       source: 'workflows-test',
       definitions: [definition],
     })
@@ -1552,7 +1574,7 @@ describe('section review publication through the host', () => {
     process.env.DSH_WORKFLOWS_HOST_KEY = KEY
     const workspace = await sectionWorkspace()
     const definition = reviewDefinition()
-    const unregister = definitionsRegistry.register({
+    const unregister = registerTestDefinition({
       source: 'workflows-test',
       definitions: [definition],
     })
@@ -1607,7 +1629,7 @@ describe('section review publication through the host', () => {
     process.env.DSH_WORKFLOWS_HOST_KEY = KEY
     const workspace = await sectionWorkspace()
     const definition = reviewDefinition()
-    const unregister = definitionsRegistry.register({
+    const unregister = registerTestDefinition({
       source: 'workflows-test',
       definitions: [definition],
     })
@@ -1661,7 +1683,7 @@ describe('section review publication through the host', () => {
     process.env.DSH_WORKFLOWS_HOST_KEY = KEY
     const workspace = await sectionWorkspace()
     const definition = reviewDefinition()
-    const unregister = definitionsRegistry.register({
+    const unregister = registerTestDefinition({
       source: 'workflows-test',
       definitions: [definition],
     })
@@ -1715,7 +1737,7 @@ describe('review round settlement', () => {
     process.env.DSH_WORKFLOWS_HOST_KEY = KEY
     const workspace = await gitWorkspace()
     const definition = settlementDefinition('settle')
-    const unregister = definitionsRegistry.register({
+    const unregister = registerTestDefinition({
       source: 'workflows-test',
       definitions: [definition],
     })
@@ -1878,7 +1900,7 @@ describe('review round settlement', () => {
     process.env.DSH_WORKFLOWS_HOST_KEY = KEY
     const workspace = await sectionWorkspace()
     const definition = reviewDefinition()
-    const unregister = definitionsRegistry.register({
+    const unregister = registerTestDefinition({
       source: 'workflows-test',
       definitions: [definition],
     })
@@ -1976,7 +1998,7 @@ describe('review round settlement', () => {
       // worktree under the mutation guard.
       await writeFile(join(workspace, '.gitignore'), '.dsh/\n!.dsh/\n', 'utf8')
       const definition = reviewDefinition()
-      const unregister = definitionsRegistry.register({
+      const unregister = registerTestDefinition({
         source: 'workflows-test',
         definitions: [definition],
       })
@@ -2015,7 +2037,7 @@ describe('review round settlement', () => {
     const workspace = await sectionWorkspace()
     await writeFile(join(workspace, '.gitignore'), '.dsh/\n!.dsh/\n', 'utf8')
     const definition = reviewDefinition()
-    const unregister = definitionsRegistry.register({
+    const unregister = registerTestDefinition({
       source: 'workflows-test',
       definitions: [definition],
     })
@@ -2088,7 +2110,7 @@ describe('review round settlement', () => {
     process.env.DSH_WORKFLOWS_HOST_KEY = KEY
     const workspace = await gitWorkspace()
     const definition = settlementDefinition('settle')
-    const unregister = definitionsRegistry.register({
+    const unregister = registerTestDefinition({
       source: 'workflows-test',
       definitions: [definition],
     })
@@ -2328,7 +2350,7 @@ describe('review round settlement', () => {
     process.env.DSH_WORKFLOWS_HOST_KEY = KEY
     const workspace = await sectionWorkspace()
     const definition = reviewDefinition()
-    const unregister = definitionsRegistry.register({
+    const unregister = registerTestDefinition({
       source: 'workflows-test',
       definitions: [definition],
     })
@@ -2407,7 +2429,7 @@ describe('review round settlement', () => {
     process.env.DSH_WORKFLOWS_HOST_KEY = KEY
     const workspace = await gitWorkspace()
     const definition = settlementDefinition('settle')
-    const unregister = definitionsRegistry.register({
+    const unregister = registerTestDefinition({
       source: 'workflows-test',
       definitions: [definition],
     })

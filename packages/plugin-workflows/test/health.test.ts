@@ -80,6 +80,29 @@ describe('workflow health', () => {
     expect(test.writes.at(-1)?.file).toContain('health.json')
   })
 
+  it('does not arm the self-check when disposed during startup', async () => {
+    let release: (value: boolean) => void = () => undefined
+    const probe = new Promise<boolean>((resolve) => {
+      release = resolve
+    })
+    const scheduled: number[] = []
+    const health = new WorkflowHealth({
+      root: '/workspace/.dsh/workflows',
+      triggerCount: 9,
+      probe: () => probe,
+      schedule: () => {
+        scheduled.push(1)
+        return { dispose: () => undefined }
+      },
+      write: async () => {},
+    })
+    const starting = health.start()
+    health.dispose()
+    release(true)
+    await starting
+    expect(scheduled).toEqual([])
+  })
+
   it('distinguishes listener-down, journal-readonly, waiting, and healthy', async () => {
     const test = harness()
     await test.health.start()

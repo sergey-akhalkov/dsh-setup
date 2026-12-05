@@ -51,6 +51,7 @@ export declare class WorkflowHealth {
     private readonly write;
     private timer;
     private chain;
+    private disposed;
     constructor(options: HealthOptions);
     /** Write the initial state and arm the 60-second self-check. */
     start(): Promise<void>;

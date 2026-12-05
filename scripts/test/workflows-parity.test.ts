@@ -30,8 +30,21 @@ import {
  */
 
 const cleanups: Array<() => Promise<void>> = []
+const BASELINE_FILE = join(
+  import.meta.dirname,
+  '..',
+  '..',
+  'packages',
+  'plugin-workflows',
+  'test',
+  'parity-baseline.ts',
+)
+const BASELINE_ORIGINAL = readFileSync(BASELINE_FILE, 'utf8')
 
 afterEach(async () => {
+  // A timed-out case must not leave the tracked baseline mutated for the
+  // retry or another worker reading the same checkout.
+  writeFileSync(BASELINE_FILE, BASELINE_ORIGINAL, 'utf8')
   for (const cleanup of cleanups.splice(0)) await cleanup()
 })
 

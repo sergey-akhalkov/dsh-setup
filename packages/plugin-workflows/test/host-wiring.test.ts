@@ -72,6 +72,19 @@ definitionsRegistry.register({
 
 const TEMP_DIRECTORIES: string[] = []
 
+/** Every fake host keeps real plugin effects alive; dispose them per test. */
+const HOSTS: Array<{ dispose(): void }> = []
+/** Per-test custom definitions; a runner timeout must not leave them installed. */
+const DEFINITION_CLEANUPS: Array<() => void> = []
+
+function registerTestDefinition(
+  contribution: Parameters<typeof definitionsRegistry.register>[0],
+): () => void {
+  const unregister = definitionsRegistry.register(contribution)
+  DEFINITION_CLEANUPS.push(unregister)
+  return unregister
+}
+
 /** A Windows temp directory can still hold a just-finished child's handle. */
 function isWindowsBusy(error: unknown): boolean {
   const code = (error as NodeJS.ErrnoException | undefined)?.code
@@ -234,6 +247,8 @@ afterEach(async () => {
   runStoreFaults.pauseTargetFor = undefined
   runStoreFaults.onTargetPaused = undefined
   runStoreFaults.syncWriteFile = undefined
+  for (const cleanup of DEFINITION_CLEANUPS.splice(0)) cleanup()
+  for (const host of HOSTS.splice(0)) host.dispose()
   await Promise.all(
     TEMP_DIRECTORIES.splice(0).map(async (directory) => {
       try {
@@ -291,9 +306,11 @@ function fakeHost(
   emitAgent(name: string, ...args: unknown[]): void
   addChild(id: string, cwd: string): void
   fireFs(error?: Error): void
+  dispose(): void
 } {
   const listeners = new Map<string, Listener[]>()
   const agentListeners = new Map<string, Listener[]>()
+  const disposers: Array<() => void> = []
   const children = new Map<string, Record<string, unknown>>()
   const provided = new Map<string, unknown>()
   const fsWatchers: Array<(error?: Error) => void> = []
@@ -532,11 +549,12 @@ function fakeHost(
       return () => {}
     },
     effect(callback: () => () => void): () => void {
-      callback()
+      const disposer = callback()
+      if (typeof disposer === 'function') disposers.push(disposer)
       return () => {}
     },
   }
-  return {
+  const host = {
     ctx,
     agent,
     commands,
@@ -545,7 +563,7 @@ function fakeHost(
     steers,
     removed,
     toolExecutions,
-    fireFs(error) {
+    fireFs(error?: Error) {
       for (const changed of fsWatchers) changed(error)
     },
     addChild(id: string, cwd: string): void {
@@ -554,10 +572,10 @@ function fakeHost(
         session: { id, header: { version: 1, id, createdAt: Date.now(), cwd } },
       })
     },
-    emitAgent(name, ...args): void {
+    emitAgent(name: string, ...args: unknown[]): void {
       for (const listener of agentListeners.get(name) ?? []) listener(...args)
     },
-    async emit(name, ...args): Promise<unknown> {
+    async emit(name: string, ...args: unknown[]): Promise<unknown> {
       // A pre-execute dispatch is a waterfall: each listener's `next` continues
       // into the next listener, and the outermost decision wins.
       if (name === 'tools/pre-execute') {
@@ -573,7 +591,22 @@ function fakeHost(
       for (const listener of listeners.get(name) ?? []) result = await listener(...args)
       return result
     },
+    dispose(): void {
+      for (let index = disposers.length - 1; index >= 0; index -= 1) {
+        try {
+          disposers[index]?.()
+        } catch {
+          // The case is over; a cleanup error must not fail it.
+        }
+      }
+      disposers.length = 0
+      listeners.clear()
+      agentListeners.clear()
+      fsWatchers.length = 0
+    },
   }
+  HOSTS.push(host)
+  return host
 }
 
 async function waitFor(check: () => boolean | Promise<boolean>, timeoutMs = 60_000): Promise<void> {
@@ -2658,7 +2691,7 @@ describe('task-review runtime from a tasks.md change', { timeout: 120_000 }, () 
     const barrier = new Promise<void>((resolve) => {
       release = resolve
     })
-    const unregister = definitionsRegistry.register({
+    const unregister = registerTestDefinition({
       source: '@dsh-studio/test-fencing',
       definitions: [fenceDefinition()],
     })
@@ -2705,7 +2738,7 @@ describe('task-review runtime from a tasks.md change', { timeout: 120_000 }, () 
     const barrier = new Promise<void>((resolve) => {
       release = resolve
     })
-    const unregister = definitionsRegistry.register({
+    const unregister = registerTestDefinition({
       source: '@dsh-studio/test-fencing',
       definitions: [fenceDefinition()],
     })
@@ -2768,7 +2801,7 @@ describe('task-review runtime from a tasks.md change', { timeout: 120_000 }, () 
     const barrier = new Promise<void>((resolve) => {
       release = resolve
     })
-    const unregister = definitionsRegistry.register({
+    const unregister = registerTestDefinition({
       source: '@dsh-studio/test-fencing',
       definitions: [fenceDefinition()],
     })
@@ -5009,7 +5042,7 @@ describe('pre-execute trigger gates', () => {
         },
       ],
     }
-    const dispose = definitionsRegistry.register({
+    const dispose = registerTestDefinition({
       source: '@acme/plugin',
       definitions: [definition],
       triggers: [],
@@ -6510,7 +6543,7 @@ describe('configured maxRuns', { timeout: 120_000 }, () => {
   it('starts a review through the pre-execute trigger at the run limit and still suppresses a non-review run', async () => {
     process.env.DSH_WORKFLOWS_HOST_KEY = KEY
     const workspace = await tempWorkspace()
-    const unregister = definitionsRegistry.register({
+    const unregister = registerTestDefinition({
       source: 'workflows-test',
       definitions: [
         reviewDefinition('pre-execute-review', {
@@ -9599,6 +9632,12 @@ describe('session disposal', { timeout: 120_000 }, () => {
     release()
     const result = await resuming
     expect(result.kind).toBe('error')
+    // The disposal listener launches the persistence asynchronously; wait for
+    // the terminal status instead of racing the write that publishes it.
+    await waitFor(
+      async () =>
+        (await runs.readAuthenticatedRun(workspace, run.id, auth))?.status === 'interrupted',
+    )
     const settled = await runs.readAuthenticatedRun(workspace, run.id, auth)
     expect(settled?.status).toBe('interrupted')
     expect(settled?.steps.find((step) => step.id === 'review')?.state).toBe('open')
@@ -11416,7 +11455,7 @@ describe('turn-close condition wiring', () => {
       '# Proposal\n',
       'utf8',
     )
-    const dispose = definitionsRegistry.register({
+    const dispose = registerTestDefinition({
       source: '@acme/conditional',
       definitions: CONDITION_WIRING_DEFINITIONS,
       triggers: [],
@@ -13804,7 +13843,7 @@ describe('public review start through the workflows tool', { timeout: 120_000 },
       JSON.stringify({ version: 1, archiveGate: true, taskRule: 'focused-rereview' }),
       'utf8',
     )
-    const unregister = definitionsRegistry.register({
+    const unregister = registerTestDefinition({
       source: 'workflows-test',
       definitions: [
         {
@@ -13946,7 +13985,7 @@ describe('public review start through the workflows tool', { timeout: 120_000 },
     const dir = await sectionWorkspace('- [x] 1.1 Task\n- [x] 1.2 Second\n')
     const stub = reviewerStub()
     const host = fakeHost(dir, { subagents: stub.runtime })
-    const unregister = definitionsRegistry.register({
+    const unregister = registerTestDefinition({
       source: 'workflows-overlap-test',
       definitions: [
         {

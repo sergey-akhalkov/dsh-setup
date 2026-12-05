@@ -14,7 +14,7 @@ import type {
   SubagentProvider,
   SubagentResult,
 } from '@deepseek-ai/dsh-subagent'
-import { expect, vi } from 'vitest'
+import { afterEach, expect, vi } from 'vitest'
 import { apply, type BlockReviewConfig, type Config } from '../lib/index.js'
 
 /** Reviewer tools the preset is expected to mount and the gate to allow. */
@@ -69,6 +69,19 @@ export interface FakeReviewerChild {
   agent: Agent
   restrictions: Array<{ allow?: readonly string[] }>
 }
+
+/** Every harness context owns a real plugin lifecycle; dispose it per test. */
+const CREATED_CONTEXTS: Context[] = []
+
+afterEach(async () => {
+  for (const ctx of CREATED_CONTEXTS.splice(0)) {
+    try {
+      await ctx.fiber.dispose()
+    } catch {
+      // The case is over; a cleanup error must not fail it.
+    }
+  }
+})
 
 /**
  * Test doubles for the block-review gate: a fake goal service, a fake subagent
@@ -185,6 +198,7 @@ export class BlockReviewHarness {
   ): Promise<{ harness: BlockReviewHarness; cleanup: () => Promise<void> }> {
     const workspace = existingWorkspace ?? (await mkdtemp(join(tmpdir(), 'dsh-goal-review-')))
     const harness = new BlockReviewHarness(workspace, config, options, goal)
+    CREATED_CONTEXTS.push(harness.ctx)
     return {
       harness,
       cleanup: async () => {
