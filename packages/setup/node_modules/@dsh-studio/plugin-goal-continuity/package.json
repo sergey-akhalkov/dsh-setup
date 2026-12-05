@@ -1,6 +1,6 @@
 {
   "name": "@dsh-studio/plugin-goal-continuity",
-  "version": "2.1.0",
+  "version": "3.0.0",
   "description": "Goal continuity: re-arms a disarmed active goal after recoverable harness stops, resumes after a loop-guard reset, extends the round cap within bounds, and reviews every proposed block with an independent read-only subagent before it can end the run",
   "license": "MIT",
   "icon": "./icon.svg",

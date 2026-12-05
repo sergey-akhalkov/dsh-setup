@@ -1,6 +1,6 @@
 {
   "name": "@dsh-studio/plugin-codex-subagent",
-  "version": "2.1.0",
+  "version": "3.0.0",
   "description": "MIT-attributed fork of the Codex subagent provider that runs a pinned bundled Codex CLI (codexPath override, then bundled @openai/codex, then PATH), with the internal codex-cli LLM adapter, a read-only visible codex_subagent child, and a codex_subagent_status tool",
   "license": "MIT",
   "icon": "./icon.svg",

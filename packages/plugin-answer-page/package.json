@@ -1,6 +1,6 @@
 {
   "name": "@dsh-studio/plugin-answer-page",
-  "version": "2.1.0",
+  "version": "3.0.0",
   "description": "Answer-page skill and one short always-on trigger section from a pinned answer-me-with-html release: the model writes a compact Markdown draft and renders one self-contained HTML page inside the workspace, offline",
   "license": "MIT",
   "icon": "./icon.svg",

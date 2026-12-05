@@ -1,6 +1,6 @@
 {
   "name": "@dsh-studio/plugin-exploratory-testing",
-  "version": "2.1.0",
+  "version": "3.0.0",
   "description": "Opt-in exploratory testing: state-driven focus selection, a read-only cycle change, and an outcome change for classified findings, regression tests, spec corrections, and knowledge capture",
   "license": "MIT",
   "icon": "./icon.svg",

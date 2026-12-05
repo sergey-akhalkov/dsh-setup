@@ -626,13 +626,15 @@ describe('durable review roles', () => {
       roleRequest(second, { role: { workspace: first.workspace, unit: 'review:auth:task:two' } }),
     )
     await until(() => fake.rounds.length === 2)
-    const [roundA, roundB] = fake.rounds
-    expect(roundA?.childId).toBe('child-1')
-    expect(roundB?.childId).toBe('child-2')
-    roundA?.result.resolve({ stopReason: 'completed', output: [{ type: 'text', text: 'a1' }] })
-    roundB?.result.resolve({ stopReason: 'completed', output: [{ type: 'text', text: 'b1' }] })
-    expect(await unitA).toMatchObject({ childId: 'child-1', text: 'a1' })
-    expect(await unitB).toMatchObject({ childId: 'child-2', text: 'b1' })
+    // Two units start concurrently; key each round by its own checkout rather
+    // than by the order the fake recorded them.
+    const roundA = fake.rounds.find((round) => round.spec.cwd === first.cwd)
+    const roundB = fake.rounds.find((round) => round.spec.cwd === second.cwd)
+    if (roundA === undefined || roundB === undefined) throw new Error('test rounds missing')
+    roundA.result.resolve({ stopReason: 'completed', output: [{ type: 'text', text: 'a1' }] })
+    roundB.result.resolve({ stopReason: 'completed', output: [{ type: 'text', text: 'b1' }] })
+    expect(await unitA).toMatchObject({ childId: roundA.childId, text: 'a1' })
+    expect(await unitB).toMatchObject({ childId: roundB.childId, text: 'b1' })
     await runner.waitForTeardown?.()
 
     // The later round of each unit continues its own child, in parallel.
@@ -649,19 +651,21 @@ describe('durable review roles', () => {
       }),
     )
     await until(() => fake.sent.length === 2)
-    expect(fake.sent.map((entry) => entry.target).sort()).toEqual(['child-1', 'child-2'])
+    expect(fake.sent.map((entry) => entry.target).sort()).toEqual(
+      [roundA.childId, roundB.childId].sort(),
+    )
     identity.end({
-      id: 'child-1',
+      id: roundA.childId,
       stopReason: 'completed',
       lastAssistantMessage: [{ type: 'text', text: 'a2' }],
     })
     identity.end({
-      id: 'child-2',
+      id: roundB.childId,
       stopReason: 'completed',
       lastAssistantMessage: [{ type: 'text', text: 'b2' }],
     })
-    expect(await againA).toMatchObject({ childId: 'child-1', text: 'a2' })
-    expect(await againB).toMatchObject({ childId: 'child-2', text: 'b2' })
+    expect(await againA).toMatchObject({ childId: roundA.childId, text: 'a2' })
+    expect(await againB).toMatchObject({ childId: roundB.childId, text: 'b2' })
   })
 
   it('never continues another root session’s child', async () => {

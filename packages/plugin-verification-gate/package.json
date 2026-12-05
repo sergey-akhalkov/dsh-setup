@@ -1,6 +1,6 @@
 {
   "name": "@dsh-studio/plugin-verification-gate",
-  "version": "2.1.0",
+  "version": "3.0.0",
   "description": "Legacy verification gate, disabled by default once the workflows verify definition owns the close; while enabled it refuses a code-changing turn until one configured check succeeds after the last edit",
   "license": "MIT",
   "icon": "./icon.svg",

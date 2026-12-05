@@ -1,6 +1,6 @@
 {
   "name": "@dsh-studio/plugin-dependencies",
-  "version": "2.1.0",
+  "version": "3.0.0",
   "description": "Dependency dashboard: a validated inventory of the setup's third-party pins, a bounded read-only update check, and a grouped Settings page that hands an ordered update plan to the current session",
   "license": "MIT",
   "icon": "./icon.svg",

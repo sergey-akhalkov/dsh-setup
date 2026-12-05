@@ -1,6 +1,6 @@
 {
   "name": "@dsh-studio/plugin-workflows",
-  "version": "2.1.0",
+  "version": "3.0.0",
   "description": "Workflow observability: a read-only Workflows view over shadow triggers, a bounded per-session event journal, and runs projected from existing local records",
   "license": "MIT",
   "icon": "./icon.svg",

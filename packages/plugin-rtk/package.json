@@ -1,6 +1,6 @@
 {
   "name": "@dsh-studio/plugin-rtk",
-  "version": "2.1.0",
+  "version": "3.0.0",
   "description": "RTK token-workflow guidance: a default-on routing rule plus an on-demand rtk skill for bulky shell output",
   "license": "MIT",
   "icon": "./icon.svg",

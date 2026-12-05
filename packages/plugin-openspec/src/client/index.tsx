@@ -3343,6 +3343,7 @@ export const PANEL_CSS = `
   /* The date is a peer fact: two 8px tag paddings plus the tag row's 10px gap. */
   gap: 26px;
   min-width: 0;
+  font: var(--dsw-font-xxs-12);
 }
 .dsh-openspec-commit-ref {
   display: inline-flex;
