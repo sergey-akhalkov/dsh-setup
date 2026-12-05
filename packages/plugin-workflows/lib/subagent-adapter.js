@@ -1,6 +1,6 @@
 import { ConfigError, ProviderStartError } from './review.js';
 import { buildReviewNotice, deliverReviewNotice } from './review-notice.js';
-import { preserveReviewRoleThread, readReviewRole, readReviewRoleThread, restoreReviewRoleThread, reviewRoleFingerprint, writeReviewRole, } from './review-roles.js';
+import { preserveReviewRoleThread, readReviewRole, restoreReviewRoleThread, reviewRoleFingerprint, writeReviewRole, } from './review-roles.js';
 /**
  * The provider's trusted thread evidence. The runtime seam is schema-agnostic,
  * so a provider that reuses review threads carries these extra result fields;
@@ -235,7 +235,10 @@ export function hostSubagentRunner(runtime, agent) {
                 activation = await runtime.startActivation({
                     provider: request.provider,
                     label: (request.label ?? `workflows ${request.provider}`).slice(0, 120),
-                    parent: agent,
+                    // A role child is created under the owning root, not the invoking
+                    // delegate: DSH delivers the settlement notice to the direct parent,
+                    // which must survive the delegate that happened to start the review.
+                    parent: role === undefined ? agent : rootAgent,
                     prompt: [{ type: 'text', text: request.prompt }],
                     ...(request.schema === undefined ? {} : { outputSchema: request.schema }),
                     ...(Object.keys(options).length === 0 ? {} : { agentOptions: options }),
@@ -424,27 +427,17 @@ export function hostSubagentRunner(runtime, agent) {
             const ended = await end;
             const text = textOf(ended.lastAssistantMessage);
             // The settled turn already wrote its provider thread into the checkout.
-            const after = await readReviewRoleThread(role.cwd, childId).catch(() => undefined);
             await preserveReviewRoleThread(role.workspace, role.key, childId, role.cwd).catch(() => undefined);
-            const thread = 
-            // Thread evidence is confirmed only by a completed adapter turn: the
-            // restored entry alone also exists when the child failed before Codex
-            // ever started, and a failed round must not claim a resume.
-            after === undefined || ended.stopReason !== 'completed'
-                ? undefined
-                : {
-                    threadId: after.threadId,
-                    // The adapter resumes the stored thread when it is usable; a
-                    // changed cwd/model/effort starts a fresh persistent thread.
-                    threadReuse: before !== undefined && after.threadId === before.threadId
-                        ? 'resumed'
-                        : 'created',
-                };
+            // A native continuation cannot prove which thread the adapter used for
+            // this turn: the cached entry may name a thread the adapter rejected (a
+            // changed route, a failed resume, a transient store read). Omit the
+            // attempt-specific fields rather than publish unconfirmed provenance; the
+            // cached mapping still drives continuity and the caller's records stay
+            // evidence-free for thread reuse.
             return {
                 childId,
                 completed: ended.stopReason === 'completed',
                 ...(text === '' ? {} : { text }),
-                ...(thread === undefined ? {} : thread),
             };
         }
         catch (error) {

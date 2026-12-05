@@ -5,7 +5,11 @@ import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { SubagentRuntime } from '@deepseek-ai/dsh-subagent'
 import { afterEach, describe, expect, it } from 'vitest'
 import { classifyFailure } from '../src/host/review-queue.ts'
-import { type ReviewRoleEntry, writeReviewRole } from '../src/host/review-roles.ts'
+import {
+  type ReviewRoleEntry,
+  restoreReviewRoleThread,
+  writeReviewRole,
+} from '../src/host/review-roles.ts'
 import { hostSubagentRunner } from '../src/host/subagent-adapter.ts'
 
 interface Captured {
@@ -552,14 +556,33 @@ describe('durable review roles', () => {
       stopReason: 'completed',
       lastAssistantMessage: [{ type: 'text', text: 'verdict two' }],
     })
-    expect(await second).toMatchObject({
+    // The cached mapping drove the restore, but a native continuation cannot
+    // prove the turn's thread: the result carries no confirmed thread fields.
+    expect(await second).toEqual({
       childId: 'child-1',
       completed: true,
       text: 'verdict two',
-      threadId: 'thread-1',
-      threadReuse: 'resumed',
     })
     expect(fake.rounds).toHaveLength(1)
+  })
+
+  it('does not overwrite a shared thread map it cannot read', async () => {
+    const fixture = await roleFixture()
+    const mapPath = join(fixture.cwd, '.dsh', 'delegation', 'codex-visible-threads.json')
+    // A directory makes the map read fail with a non-ENOENT error.
+    await mkdir(mapPath, { recursive: true })
+    await expect(
+      restoreReviewRoleThread(fixture.cwd, {
+        sessionId: 'child-1',
+        threadId: 'thread-1',
+        cwd: fixture.cwd,
+        sandbox: 'read-only',
+        model: null,
+        effort: null,
+        timestamp: '2026-12-05T00:00:00.000Z',
+      }),
+    ).resolves.toBeUndefined()
+    expect((await stat(mapPath)).isDirectory()).toBe(true)
   })
 
   it('starts a fresh child when the reviewer configuration changes', async () => {
@@ -968,6 +991,9 @@ describe('durable review roles', () => {
     const runner = hostSubagentRunner(fake.runtime, delegate.agent)
     const first = runner.run(roleRequest(fixture))
     await until(() => fake.rounds.length === 1)
+    // The role child is created under the owning root, so its settlement
+    // notice reaches the root even after the starting delegate is gone.
+    expect(fake.rounds[0]?.spec.parent).toBe(root.agent)
     fake.rounds[0]?.result.resolve({
       stopReason: 'completed',
       output: [{ type: 'text', text: 'v1' }],

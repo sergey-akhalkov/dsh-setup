@@ -284,8 +284,12 @@ export async function restoreReviewRoleThread(
     if (isRecord(parsed) && Array.isArray(parsed.threads)) {
       threads = parsed.threads.filter((entry) => parseThread(entry)?.sessionId !== thread.sessionId)
     }
-  } catch {
-    // A missing map is a fresh checkout: write only this child's entry.
+  } catch (error) {
+    // Only a missing map is a fresh checkout. Any other read failure leaves the
+    // shared map untouched: overwriting it would erase other children's
+    // mappings. The child then starts a fresh thread rather than corrupting
+    // another child's continuity.
+    if ((error as NodeJS.ErrnoException)?.code !== 'ENOENT') return
   }
   await mkdir(dirname(path), { recursive: true })
   await writeFile(
