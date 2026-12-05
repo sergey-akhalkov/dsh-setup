@@ -877,6 +877,66 @@ describe('durable review roles', () => {
     expect((await roleStore(fixture.workspace)).roles[0]).toMatchObject({ childId: 'child-2' })
   })
 
+  it('starts fresh when the stored thread names another child', async () => {
+    const fixture = await roleFixture()
+    const fake = roleRuntime()
+    const identity = roleAgent('session-1')
+    const runner = hostSubagentRunner(fake.runtime, identity.agent)
+    const started = runner.run(roleRequest(fixture))
+    await until(() => fake.rounds.length === 1)
+    fake.rounds[0]?.result.resolve({
+      stopReason: 'completed',
+      output: [{ type: 'text', text: 'v1' }],
+    })
+    await started
+    await runner.waitForTeardown?.()
+    const storePath = join(fixture.workspace, '.dsh', 'workflows', 'review-roles.json')
+    const raw = JSON.parse(await readFile(storePath, 'utf8')) as {
+      roles: Array<{ thread: { sessionId: string } }>
+    }
+    const role = raw.roles[0]
+    if (role === undefined) throw new Error('test role missing')
+    role.thread.sessionId = 'another-child'
+    await writeFile(storePath, JSON.stringify(raw), 'utf8')
+    const second = runner.run(roleRequest(fixture))
+    await until(() => fake.rounds.length === 2)
+    expect(fake.sent).toHaveLength(0)
+    expect(fake.rounds[1]?.childId).toBe('child-2')
+    fake.rounds[1]?.result.resolve({
+      stopReason: 'completed',
+      output: [{ type: 'text', text: 'v2' }],
+    })
+    await second
+    await runner.waitForTeardown?.()
+  })
+
+  it('starts fresh when the stored child is absent from its creator catalog', async () => {
+    const fixture = await roleFixture()
+    const fake = roleRuntime({
+      failSend: 'subagent is absent from its creator catalog',
+      failCode: 'UNAUTHORIZED',
+    })
+    const identity = roleAgent('session-1')
+    const runner = hostSubagentRunner(fake.runtime, identity.agent)
+    const first = runner.run(roleRequest(fixture))
+    await until(() => fake.rounds.length === 1)
+    fake.rounds[0]?.result.resolve({
+      stopReason: 'completed',
+      output: [{ type: 'text', text: 'v1' }],
+    })
+    await first
+    await runner.waitForTeardown?.()
+    const second = runner.run(roleRequest(fixture))
+    await until(() => fake.rounds.length === 2)
+    expect(fake.rounds[1]?.childId).toBe('child-2')
+    fake.rounds[1]?.result.resolve({
+      stopReason: 'completed',
+      output: [{ type: 'text', text: 'v2' }],
+    })
+    expect(await second).toMatchObject({ childId: 'child-2', text: 'v2' })
+    await runner.waitForTeardown?.()
+  })
+
   it('releases teardown when an abort lands before the prompt is accepted', async () => {
     const fixture = await roleFixture()
     const fake = roleRuntime({ holdSend: true })

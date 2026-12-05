@@ -197,6 +197,7 @@ interface RoleEntry {
 }
 
 interface ReviewRecordFile {
+  rule?: string
   verdict?: string
   digest?: string
   section?: string
@@ -458,21 +459,29 @@ describe('live review role child through the built bundles (manual)', () => {
           const child = children.find((entry) => entry.id === String(target))
           if (child === undefined) throw new Error(`unknown review role child ${String(target)}`)
           sends.push({ childId: child.id })
-          const turn = await runTurn(
-            child,
-            content.map((block) => block.text).join('\n'),
-            options?.signal,
-          )
-          for (const listener of [...childEndListeners]) {
-            listener({
-              id: child.id,
-              stopReason: 'completed',
-              lastAssistantMessage: [
-                { type: 'reasoning', text: turn.transcript },
-                { type: 'text', text: turn.answer },
-              ],
-            })
-          }
+          const prompt = content.map((block) => block.text).join('\n')
+          // DSH admits the prompt before the turn settles: return the receipt,
+          // then publish the settlement when the turn completes. Emitting it
+          // before admission would be discarded as a stale settlement.
+          void (async () => {
+            try {
+              const turn = await runTurn(child, prompt, options?.signal)
+              for (const listener of [...childEndListeners]) {
+                listener({
+                  id: child.id,
+                  stopReason: 'completed',
+                  lastAssistantMessage: [
+                    { type: 'reasoning', text: turn.transcript },
+                    { type: 'text', text: turn.answer },
+                  ],
+                })
+              }
+            } catch {
+              for (const listener of [...childEndListeners]) {
+                listener({ id: child.id, stopReason: 'error' })
+              }
+            }
+          })()
           return 'message-1'
         },
         interrupt: (target: unknown) => {
@@ -696,19 +705,38 @@ describe('live review role child through the built bundles (manual)', () => {
         '# Tasks\n\n## 1. Live lane\n\n- [x] 1.1 Set lane.txt to the single line `banner=live`\n- [x] 1.2 Confirm lane.txt contains `banner=live`\n\n## 2. Second lane\n\n- [x] 2.1 Set flag.txt to the single line `flag=live`\n- [ ] 2.2 Confirm flag.txt contains `flag=live`\n',
         'utf8',
       )
+      // Delete the disposable checkout's thread map after round one: round two
+      // must still resume the same Codex thread from the unit role store, not
+      // from a checkout file that happened to survive.
+      await rm(join(firstRole.cwd, '.dsh', 'delegation', 'codex-visible-threads.json'), {
+        force: true,
+      })
       await start('1')
       await start('2')
+      // Wait for the second round's record, not just any two files: section 1's
+      // old record may still be on disk when section 2 finishes first.
       await waitFor(async () => {
         const list = await records()
         const failed = list.find((record) => record.verdict === 'ERROR')
         if (failed !== undefined) {
           throw new Error(`the live review settled an ERROR record: ${JSON.stringify(failed)}`)
         }
-        return list.length === 2
+        const continued = list.some(
+          (record) =>
+            record.section === '1' &&
+            record.verdict === 'PASS' &&
+            record.digest !== firstRecord.digest,
+        )
+        const other = list.some((record) => record.section === '2' && record.verdict === 'PASS')
+        return continued && other
       })
       const settledRecords = await records()
-      const secondRound = settledRecords.find((record) => record.section === '1')
-      const otherUnit = settledRecords.find((record) => record.section === '2')
+      const secondRound = settledRecords.find(
+        (record) => record.section === '1' && record.digest !== firstRecord.digest,
+      )
+      const otherUnit = settledRecords.find(
+        (record) => record.section === '2' && record.verdict === 'PASS',
+      )
       expect(secondRound?.verdict, JSON.stringify(settledRecords)).toBe('PASS')
       expect(otherUnit?.verdict, JSON.stringify(settledRecords)).toBe('PASS')
       expect(secondRound?.digest).not.toBe(firstRecord.digest)
@@ -779,6 +807,15 @@ describe('live review role child through the built bundles (manual)', () => {
             starts,
             sends,
             roles: finalRoles,
+            recordEvidence: [...settledRecords, ...(await approvalRecords())].map((record) => ({
+              rule: record.rule,
+              section: record.section,
+              digest: record.digest,
+              verdict: record.verdict,
+              provider: record.target?.provider,
+              model: record.target?.model,
+              reasoningEffort: record.target?.reasoningEffort,
+            })),
             firstDigest: firstRecord.digest,
             secondDigest: secondRound?.digest,
             otherDigest: otherUnit?.digest,

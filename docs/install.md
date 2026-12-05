@@ -509,9 +509,12 @@ they load as no-ops:
 
 A reviewer override is not retargeted either: an entry that still names the removed
 `codex-subagent` or `codex-subagent-write` provider must become `provider: spawn` with
-`agentOptions: { provider: codex-cli }`, or be removed so the shipped default applies. The review
-otherwise fails at run time naming the target and the provider. Historical review approvals that
-name `codex-subagent` stay valid.
+`agentOptions: { provider: codex-cli }`. The review otherwise fails at run time naming the target and
+the provider. A configuration patch replaces the whole workflows `config` object, so a profile that
+keeps any other workflows override must carry that updated `reviewers.codex` entry; deleting only the
+entry from a retained override leaves `codex` unconfigured, while removing the whole workflows
+override restores the shipped default. Historical review approvals that name `codex-subagent` stay
+valid.
 
 ### Re-add the market source and install
 

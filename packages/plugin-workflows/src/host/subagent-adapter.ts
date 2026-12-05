@@ -233,6 +233,16 @@ export function hostSubagentRunner(runtime: SubagentRuntime, agent: Agent): Revi
       const needsStoredThread =
         typeof request.agentOptions?.provider === 'string' &&
         request.agentOptions.provider === 'codex-cli'
+      // The stored thread must belong to this child and this checkout; a
+      // well-formed entry naming another child would restore a thread the
+      // Codex adapter cannot resume for the reviewer.
+      const storedThread =
+        stored !== undefined &&
+        stored.thread !== undefined &&
+        stored.thread.sessionId === stored.childId &&
+        stored.thread.cwd === role?.cwd
+          ? stored.thread
+          : undefined
       const subject =
         request.reviewer === undefined
           ? `provider "${request.provider}"`
@@ -242,7 +252,7 @@ export function hostSubagentRunner(runtime: SubagentRuntime, agent: Agent): Revi
         stored !== undefined &&
         stored.fingerprint === role.fingerprint &&
         stored.cwd === role.cwd &&
-        (!needsStoredThread || stored.thread !== undefined) &&
+        (!needsStoredThread || storedThread !== undefined) &&
         typeof runtime.sendMessage === 'function'
       ) {
         try {
@@ -250,7 +260,7 @@ export function hostSubagentRunner(runtime: SubagentRuntime, agent: Agent): Revi
             {
               ...role,
               childId: stored.childId,
-              ...(stored.thread === undefined ? {} : { thread: stored.thread }),
+              ...(storedThread === undefined ? {} : { thread: storedThread }),
             },
             request.prompt,
             request.provider,
@@ -265,7 +275,10 @@ export function hostSubagentRunner(runtime: SubagentRuntime, agent: Agent): Revi
             typeof error === 'object' && error !== null
               ? (error as { code?: unknown }).code
               : undefined
-          if (code !== 'NOT_RESUMABLE' && code !== 'DUPLICATE_CHILD') {
+          const message = error instanceof Error ? error.message : String(error)
+          const catalogAbsent =
+            code === 'UNAUTHORIZED' && message.includes('absent from its creator catalog')
+          if (code !== 'NOT_RESUMABLE' && code !== 'DUPLICATE_CHILD' && !catalogAbsent) {
             settleStart(error)
             throw error
           }

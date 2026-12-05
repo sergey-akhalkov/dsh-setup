@@ -100,10 +100,14 @@ resumed run continues that child and its thread when it is still usable.
 
 A profile that still configures a reviewer with `provider: codex-subagent` or
 `provider: codex-subagent-write` must change that entry to `provider: spawn` with
-`agentOptions: { provider: codex-cli }`, or remove the override so the shipped default applies.
-Otherwise the review fails at run time with the target id, the provider name, and the remedy — no
-external Codex provider is registered to catch it. A profile that never overrode `reviewers.codex`
-needs no change.
+`agentOptions: { provider: codex-cli }`. Otherwise the review fails at run time with the target id,
+the provider name, and the remedy — no external Codex provider is registered to catch it. A profile
+that never overrode `reviewers.codex` needs no change.
+
+A configuration patch replaces the whole `dsh-studio-workflows` config object. If a profile keeps any
+other workflows override (queue, timeouts, display, ...), its patch must include the updated
+`reviewers.codex` entry: deleting only that entry from a retained override leaves `codex`
+unconfigured. Removing the entire workflows override restores the shipped default.
 
 The package registers no subagent provider at all, so a profile that separately installs the stock
 `@deepseek-ai/dsh-subagent-codex` provider is unaffected; nothing in this setup uses it.
@@ -204,10 +208,13 @@ maps to at most one Codex turn; the adapter disables automatic retries and has n
 
 Codex runs the child in the fixed **read-only** sandbox under its non-interactive approvals. DSH
 approvals do not cover Codex commands, and DSH's sandbox does not extend inside Codex, so the
-read-only Codex sandbox is the permission boundary. The integration registers no write route or
-write provider, so no Codex turn edits files; the former `codex-subagent-write` capability stays
-removed. Token usage appears only when the pinned app-server reports usable counts; the adapter never
-estimates or invents totals, and native status and duration remain available when usage is absent.
+read-only Codex sandbox is the permission boundary for Codex-sandboxed operations. The integration
+registers no write route or write provider, so no Codex-sandboxed operation edits files; the former
+`codex-subagent-write` capability stays removed. A user-configured MCP server named in `~/.codex`
+runs outside that sandbox with its own permissions and approvals, so a write-capable MCP server is
+outside this read-only guarantee. Token usage appears only when the pinned app-server reports usable
+counts; the adapter never estimates or invents totals, and native status and duration remain
+available when usage is absent.
 The durable child transcript can contain command output, file content, or diffs Codex read, so it is
 as sensitive as any native tool transcript; the adapter adds no credential and writes none to the
 thread store or logs. Child `stderr` is drained and never forwarded, and failure diagnostics use
@@ -267,10 +274,12 @@ The live acceptance has two paths, neither part of `pnpm test` or CI:
 
 - The manual adapter harness
   [`packages/plugin-codex-subagent/test/live-acceptance.manual.ts`](../packages/plugin-codex-subagent/test/live-acceptance.manual.ts),
-  run with `pnpm exec vitest run --config scripts/manual/vitest.config.ts`. It drives the internal
-  `codex-cli` adapter and the status tool against the real bundled binary with the owner's login,
-  plus a signed-out case on an isolated `CODEX_HOME`. It records the adapter-level turn and
-  authentication; abort and usage checks live in the package unit tests.
+  run with `pnpm exec vitest run --config scripts/manual/vitest.config.ts packages/plugin-codex-subagent/test/live-acceptance.manual.ts`.
+  It drives the internal `codex-cli` adapter and the status tool against the real bundled binary with
+  the owner's login, plus a signed-out case on an isolated `CODEX_HOME`. It records the adapter-level
+  turn and authentication; abort and usage checks live in the package unit tests. The unfiltered
+  manual config also selects the workflow review harness, which starts paid review turns, so name the
+  adapter file explicitly.
 - The host acceptance [`scripts/manual/accept-codex-route.mjs`](../scripts/manual/accept-codex-route.mjs),
   run with `node scripts/manual/accept-codex-route.mjs`. It creates a throwaway `DSH_HOME`, installs
   the built `@dsh-studio/plugin-codex-subagent` package into a profile from the shipped `headless`
