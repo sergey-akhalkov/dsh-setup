@@ -222,11 +222,17 @@ export function hostSubagentRunner(runtime: SubagentRuntime, agent: Agent): Revi
       }
       const role = roleTargetOf(request, provider)
       // A changed reviewer configuration or a moved checkout is a different
-      // child: the record must always name the configuration that ran.
+      // child: the record must always name the configuration that ran. The
+      // codex-cli route also needs its stored thread entry: a partial entry
+      // written before the first settlement would otherwise continue a child
+      // with no thread to resume.
       const stored =
         role === undefined
           ? undefined
           : await readReviewRole(role.workspace, role.key).catch(() => undefined)
+      const needsStoredThread =
+        typeof request.agentOptions?.provider === 'string' &&
+        request.agentOptions.provider === 'codex-cli'
       const subject =
         request.reviewer === undefined
           ? `provider "${request.provider}"`
@@ -236,6 +242,7 @@ export function hostSubagentRunner(runtime: SubagentRuntime, agent: Agent): Revi
         stored !== undefined &&
         stored.fingerprint === role.fingerprint &&
         stored.cwd === role.cwd &&
+        (!needsStoredThread || stored.thread !== undefined) &&
         typeof runtime.sendMessage === 'function'
       ) {
         try {
@@ -250,10 +257,18 @@ export function hostSubagentRunner(runtime: SubagentRuntime, agent: Agent): Revi
             controller,
           )
         } catch (error) {
-          // An unusable stored child is not a live round: the spec starts a
-          // fresh child for this unit/root and the fresh start replaces the
-          // entry. A cancelled round is not "unusable" and fails as such.
           if (controller.aborted) throw error
+          // Only a proven-missing or unusable stored child starts fresh: the
+          // spec's recovery case. A capacity or live protocol failure fails the
+          // round and keeps the stored child, so a retry can continue it.
+          const code =
+            typeof error === 'object' && error !== null
+              ? (error as { code?: unknown }).code
+              : undefined
+          if (code !== 'NOT_RESUMABLE' && code !== 'DUPLICATE_CHILD') {
+            settleStart(error)
+            throw error
+          }
         }
       }
       const options = {
@@ -432,9 +447,14 @@ export function hostSubagentRunner(runtime: SubagentRuntime, agent: Agent): Revi
     if (before !== undefined) await restoreReviewRoleThread(role.cwd, before).catch(() => undefined)
     let settled = false
     let off: (() => boolean) | undefined
+    // The settlement must belong to the activation that consumed the accepted
+    // prompt. A closing manual follow-up can settle after this listener is
+    // registered but before admission; that end is stale and is ignored.
+    let accepted = false
     const end = new Promise<SubagentRunEndInfo>((resolve) => {
       off = agent.ctx.on('subagent/end', (info: SubagentRunEndInfo) => {
         if (String(info.id) !== childId) return
+        if (!accepted) return
         off?.()
         settled = true
         resolve(info)
@@ -450,24 +470,30 @@ export function hostSubagentRunner(runtime: SubagentRuntime, agent: Agent): Revi
         // A child that already settled needs no interrupt.
       }
     }
-    // The round's teardown is the settlement itself; an abort interrupts the
-    // child and waits for that settlement so the checkout is never released
-    // under a running reviewer. Only an accepted prompt can settle, so a
-    // pre-acceptance failure never holds the item.
+    // The round's teardown waits on admission first: a prompt rejected before
+    // acceptance can never settle, so its teardown releases immediately rather
+    // than holding the review slot and snapshot until a host restart.
+    let admission: Promise<unknown> | undefined
     const item: PendingTeardown = {
       dispose: async () => {
         stop()
+        if (admission === undefined) return
+        const outcome = await admission.then(
+          () => 'accepted' as const,
+          () => 'rejected' as const,
+        )
+        if (outcome === 'rejected') return
         await end.catch(() => undefined)
       },
     }
     pendingTeardowns.push(item)
     if (controller.aborted) stop()
     else controller.addEventListener('abort', stop, { once: true })
-    let accepted = false
     try {
-      await runtime.sendMessage(agent, target, [{ type: 'text', text: prompt }], {
+      admission = runtime.sendMessage(agent, target, [{ type: 'text', text: prompt }], {
         signal: controller,
       })
+      await admission
       accepted = true
       settleStart()
       const ended = await end
