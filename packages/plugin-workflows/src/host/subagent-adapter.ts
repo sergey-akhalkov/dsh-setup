@@ -88,14 +88,17 @@ export function hostSubagentRunner(runtime: SubagentRuntime, agent: Agent): Revi
   let startError: unknown
   const startWaiters: StartWaiter[] = []
   // The owning review unit is bound to its subagent tree root, not to a
-  // delegate that happened to invoke the review tool.
-  const owner = ((): string => {
+  // delegate that happened to invoke the review tool. DSH publishes
+  // `subagent/end` on the root scope, so settlement and cancellation both
+  // address that root while admission may still come from the delegate.
+  const rootAgent = ((): Agent => {
     try {
-      return String(runtime.rootOf?.(agent)?.id ?? agent.id)
+      return runtime.rootOf?.(agent) ?? agent
     } catch {
-      return String(agent.id)
+      return agent
     }
   })()
+  const owner = String(rootAgent.id)
 
   const settleStart = (error?: unknown): void => {
     startState = error === undefined ? 'started' : 'failed'
@@ -465,7 +468,7 @@ export function hostSubagentRunner(runtime: SubagentRuntime, agent: Agent): Revi
     // registered but before admission; that end is stale and is ignored.
     let accepted = false
     const end = new Promise<SubagentRunEndInfo>((resolve) => {
-      off = agent.ctx.on('subagent/end', (info: SubagentRunEndInfo) => {
+      off = rootAgent.ctx.on('subagent/end', (info: SubagentRunEndInfo) => {
         if (String(info.id) !== childId) return
         if (!accepted) return
         off?.()
@@ -478,7 +481,7 @@ export function hostSubagentRunner(runtime: SubagentRuntime, agent: Agent): Revi
       if (interrupted) return
       interrupted = true
       try {
-        runtime.interrupt(target, { kind: 'ancestor', agent })
+        runtime.interrupt(target, { kind: 'ancestor', agent: rootAgent })
       } catch {
         // A child that already settled needs no interrupt.
       }
@@ -517,7 +520,10 @@ export function hostSubagentRunner(runtime: SubagentRuntime, agent: Agent): Revi
         () => undefined,
       )
       const thread =
-        after === undefined
+        // Thread evidence is confirmed only by a completed adapter turn: the
+        // restored entry alone also exists when the child failed before Codex
+        // ever started, and a failed round must not claim a resume.
+        after === undefined || ended.stopReason !== 'completed'
           ? undefined
           : {
               threadId: after.threadId,

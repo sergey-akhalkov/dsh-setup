@@ -131,18 +131,43 @@ function rolesPath(workspace: string): string {
   return join(workspace, REVIEW_ROLES_STATE)
 }
 
-/** Read every valid role entry; a missing, corrupt, or foreign file is empty. */
-async function readRoles(workspace: string): Promise<ReviewRoleEntry[]> {
+type RoleState =
+  | { readonly state: 'ok'; readonly roles: ReviewRoleEntry[] }
+  | { readonly state: 'unavailable' }
+
+/**
+ * Read the store with the distinction a merge needs: a missing store is empty,
+ * while a transient read failure is unavailable and must never be rewritten.
+ */
+async function readRoleState(workspace: string): Promise<RoleState> {
+  let text: string
   try {
-    const parsed = JSON.parse(await readFile(rolesPath(workspace), 'utf8')) as unknown
-    if (!isRecord(parsed) || !Array.isArray(parsed.roles)) return []
-    return parsed.roles.flatMap((entry) => {
-      const role = parseRole(entry)
-      return role === undefined ? [] : [role]
-    })
-  } catch {
-    return []
+    text = await readFile(rolesPath(workspace), 'utf8')
+  } catch (error) {
+    return (error as NodeJS.ErrnoException)?.code === 'ENOENT'
+      ? { state: 'ok', roles: [] }
+      : { state: 'unavailable' }
   }
+  try {
+    const parsed = JSON.parse(text) as unknown
+    if (!isRecord(parsed) || !Array.isArray(parsed.roles)) return { state: 'ok', roles: [] }
+    return {
+      state: 'ok',
+      roles: parsed.roles.flatMap((entry) => {
+        const role = parseRole(entry)
+        return role === undefined ? [] : [role]
+      }),
+    }
+  } catch {
+    // A corrupt payload has no recoverable entries; a later write replaces it.
+    return { state: 'ok', roles: [] }
+  }
+}
+
+/** Read every valid role entry; a missing, corrupt, or unreadable store is empty. */
+async function readRoles(workspace: string): Promise<ReviewRoleEntry[]> {
+  const state = await readRoleState(workspace)
+  return state.state === 'ok' ? state.roles : []
 }
 
 /** Resolve the durable role for one unit/reviewer/root, if it is stored and valid. */
@@ -183,7 +208,12 @@ async function writeRoles(workspace: string, roles: readonly ReviewRoleEntry[]):
 /** Merge one role entry into the store, replacing the matching unit/reviewer/root. */
 export async function writeReviewRole(workspace: string, entry: ReviewRoleEntry): Promise<void> {
   await withRoleLock(workspace, async () => {
-    const roles = (await readRoles(workspace)).filter(
+    const current = await readRoleState(workspace)
+    // A transient read failure must not replace entries another unit saved: the
+    // next round of this unit falls back to a fresh child instead of erasing
+    // the store.
+    if (current.state === 'unavailable') return
+    const roles = current.roles.filter(
       (role) =>
         role.unit !== entry.unit || role.reviewer !== entry.reviewer || role.owner !== entry.owner,
     )
@@ -223,7 +253,9 @@ export async function preserveReviewRoleThread(
   const thread = await readReviewRoleThread(cwd, childId)
   if (thread === undefined) return
   await withRoleLock(workspace, async () => {
-    const roles = await readRoles(workspace)
+    const current = await readRoleState(workspace)
+    if (current.state === 'unavailable') return
+    const roles = current.roles
     const role = roles.find(
       (entry) =>
         entry.unit === key.unit && entry.reviewer === key.reviewer && entry.owner === key.owner,

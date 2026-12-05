@@ -1,10 +1,11 @@
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { SubagentRuntime } from '@deepseek-ai/dsh-subagent'
 import { afterEach, describe, expect, it } from 'vitest'
 import { classifyFailure } from '../src/host/review-queue.ts'
+import { type ReviewRoleEntry, writeReviewRole } from '../src/host/review-roles.ts'
 import { hostSubagentRunner } from '../src/host/subagent-adapter.ts'
 
 interface Captured {
@@ -935,6 +936,75 @@ describe('durable review roles', () => {
     })
     expect(await second).toMatchObject({ childId: 'child-2', text: 'v2' })
     await runner.waitForTeardown?.()
+  })
+
+  it('never reports a resumed thread for a failed continuation round', async () => {
+    const fixture = await roleFixture()
+    const fake = roleRuntime()
+    const identity = roleAgent('session-1')
+    const runner = hostSubagentRunner(fake.runtime, identity.agent)
+    const first = runner.run(roleRequest(fixture))
+    await until(() => fake.rounds.length === 1)
+    fake.rounds[0]?.result.resolve({
+      stopReason: 'completed',
+      output: [{ type: 'text', text: 'v1' }],
+    })
+    await first
+    await runner.waitForTeardown?.()
+    const second = runner.run(roleRequest(fixture))
+    await until(() => fake.sent.length === 1)
+    // The child fails before Codex reports a thread; the restored entry is not
+    // proof that a resume happened.
+    identity.end({ id: 'child-1', stopReason: 'error' })
+    expect(await second).toEqual({ childId: 'child-1', completed: false })
+  })
+
+  it('settles a delegate-continued round on the owning root context', async () => {
+    const fixture = await roleFixture()
+    const fake = roleRuntime()
+    const root = roleAgent('root-1')
+    ;(fake.runtime as unknown as { rootOf?: () => unknown }).rootOf = () => root.agent
+    const delegate = roleAgent('delegate-1')
+    const runner = hostSubagentRunner(fake.runtime, delegate.agent)
+    const first = runner.run(roleRequest(fixture))
+    await until(() => fake.rounds.length === 1)
+    fake.rounds[0]?.result.resolve({
+      stopReason: 'completed',
+      output: [{ type: 'text', text: 'v1' }],
+    })
+    await first
+    await runner.waitForTeardown?.()
+    // The unit is keyed to the root, so a delegate's later round reuses it.
+    expect((await roleStore(fixture.workspace)).roles[0]).toMatchObject({ owner: 'root-1' })
+    const second = runner.run(roleRequest(fixture, { prompt: 'round two' }))
+    await until(() => fake.sent.length === 1)
+    root.end({
+      id: 'child-1',
+      stopReason: 'completed',
+      lastAssistantMessage: [{ type: 'text', text: 'round two verdict' }],
+    })
+    expect(await second).toMatchObject({ childId: 'child-1', text: 'round two verdict' })
+  })
+
+  it('does not replace the role store when it cannot be read', async () => {
+    const workspace = await mkdtemp(join(tmpdir(), 'workflows-role-store-'))
+    roleRoots.push(workspace)
+    const storePath = join(workspace, '.dsh', 'workflows', 'review-roles.json')
+    // A directory makes the read fail with a non-ENOENT error.
+    await mkdir(storePath, { recursive: true })
+    const entry: ReviewRoleEntry = {
+      unit: 'review:unit',
+      reviewer: 'codex',
+      owner: 'session-1',
+      provider: 'spawn',
+      fingerprint: 'f',
+      childId: 'child-1',
+      name: 'agent-1',
+      cwd: workspace,
+      updatedAt: '2026-12-05T00:00:00.000Z',
+    }
+    await expect(writeReviewRole(workspace, entry)).resolves.toBeUndefined()
+    expect((await stat(storePath)).isDirectory()).toBe(true)
   })
 
   it('releases teardown when an abort lands before the prompt is accepted', async () => {

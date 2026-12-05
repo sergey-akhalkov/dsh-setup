@@ -90,20 +90,41 @@ function parseRole(value) {
 function rolesPath(workspace) {
     return join(workspace, REVIEW_ROLES_STATE);
 }
-/** Read every valid role entry; a missing, corrupt, or foreign file is empty. */
-async function readRoles(workspace) {
+/**
+ * Read the store with the distinction a merge needs: a missing store is empty,
+ * while a transient read failure is unavailable and must never be rewritten.
+ */
+async function readRoleState(workspace) {
+    let text;
     try {
-        const parsed = JSON.parse(await readFile(rolesPath(workspace), 'utf8'));
+        text = await readFile(rolesPath(workspace), 'utf8');
+    }
+    catch (error) {
+        return error?.code === 'ENOENT'
+            ? { state: 'ok', roles: [] }
+            : { state: 'unavailable' };
+    }
+    try {
+        const parsed = JSON.parse(text);
         if (!isRecord(parsed) || !Array.isArray(parsed.roles))
-            return [];
-        return parsed.roles.flatMap((entry) => {
-            const role = parseRole(entry);
-            return role === undefined ? [] : [role];
-        });
+            return { state: 'ok', roles: [] };
+        return {
+            state: 'ok',
+            roles: parsed.roles.flatMap((entry) => {
+                const role = parseRole(entry);
+                return role === undefined ? [] : [role];
+            }),
+        };
     }
     catch {
-        return [];
+        // A corrupt payload has no recoverable entries; a later write replaces it.
+        return { state: 'ok', roles: [] };
     }
+}
+/** Read every valid role entry; a missing, corrupt, or unreadable store is empty. */
+async function readRoles(workspace) {
+    const state = await readRoleState(workspace);
+    return state.state === 'ok' ? state.roles : [];
 }
 /** Resolve the durable role for one unit/reviewer/root, if it is stored and valid. */
 export async function readReviewRole(workspace, key) {
@@ -128,7 +149,13 @@ async function writeRoles(workspace, roles) {
 /** Merge one role entry into the store, replacing the matching unit/reviewer/root. */
 export async function writeReviewRole(workspace, entry) {
     await withRoleLock(workspace, async () => {
-        const roles = (await readRoles(workspace)).filter((role) => role.unit !== entry.unit || role.reviewer !== entry.reviewer || role.owner !== entry.owner);
+        const current = await readRoleState(workspace);
+        // A transient read failure must not replace entries another unit saved: the
+        // next round of this unit falls back to a fresh child instead of erasing
+        // the store.
+        if (current.state === 'unavailable')
+            return;
+        const roles = current.roles.filter((role) => role.unit !== entry.unit || role.reviewer !== entry.reviewer || role.owner !== entry.owner);
         roles.push(entry);
         await writeRoles(workspace, roles);
     });
@@ -159,7 +186,10 @@ export async function preserveReviewRoleThread(workspace, key, childId, cwd) {
     if (thread === undefined)
         return;
     await withRoleLock(workspace, async () => {
-        const roles = await readRoles(workspace);
+        const current = await readRoleState(workspace);
+        if (current.state === 'unavailable')
+            return;
+        const roles = current.roles;
         const role = roles.find((entry) => entry.unit === key.unit && entry.reviewer === key.reviewer && entry.owner === key.owner);
         if (role === undefined || role.childId !== childId)
             return;
